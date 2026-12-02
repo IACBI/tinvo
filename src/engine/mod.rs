@@ -3519,12 +3519,17 @@ impl Engine {
         let tr = &self.transport;
         let end = self.entry_end() as f64 / 6.0;
         // A track still to resolve may have fired what new clips put in the
-        // past: its clips still to come are those not passed by now.
+        // past: its clips still to come are those not passed by now, nor
+        // fired, unless another entry is under the playhead.
         let gone = if self.clips_pending == 0 { 0 } else { self.pulses_gone(self.now, false) };
         let clips = (0..self.track_count)
-            .filter_map(
-                |t| if self.clips_pending & 1 << t == 0 { self.clip_due(t) } else { self.clip_due_from(t, gone) },
-            )
+            .filter_map(|t| {
+                if self.clips_pending & 1 << t == 0 {
+                    self.clip_due(t)
+                } else {
+                    self.clip_due_from(t, self.pending_from(t, gone))
+                }
+            })
             .map(|(_, _, p)| p as f64 / 6.0);
         self.clocks().map(|k| tr.step_position(k.pulse, k.division)).chain(clips).fold(end, f64::min)
     }
@@ -3648,6 +3653,13 @@ impl Engine {
         if how == Resolve::Jumped {
             self.tracks[t].clip_onset = None;
         }
+        // A clip heard starting in this entry has started, wherever a tempo
+        // change since put its pulse.
+        if let Some((a, p, f)) = self.tracks[t].clip_onset {
+            if a == j && f <= at as f64 {
+                q = q.max((u64::from(p) + 1).min(len));
+            }
+        }
         // What fired in this entry stays started, unless the entry is
         // another now.
         if how == Resolve::Edited {
@@ -3706,8 +3718,7 @@ impl Engine {
 
     /// Starts the clips due on frame `now`, before a tempo change moves what
     /// is still to come: rounded up to it, the playhead is a little short of
-    /// them there, and a slower tempo would put them frames later. A step's
-    /// hits are queued before, so they keep their frames.
+    /// them there, and a slower tempo would put them frames later.
     fn start_clips_due_now(&mut self) {
         if !self.song_mode || !self.transport.is_playing() {
             return;
@@ -3715,11 +3726,17 @@ impl Engine {
         let e = self.entry_now();
         let Some(j) = e.entry else { return };
         let gone = if self.clips_pending == 0 { 0 } else { self.pulses_gone(self.now, false) };
-        for t in 0..self.track_count {
-            // New clips still to resolve: those not passed by now.
-            let pending = self.clips_pending & 1 << t != 0;
-            let from = if pending { gone } else { self.tracks[t].clip_next.saturating_sub(e.start) };
-            let mut due = self.clip_due_from(t, from);
+        for t in (0..self.track_count).filter(|&t| self.clips_pending & 1 << t != 0) {
+            // Still to resolve, it may hold another list by the time it does:
+            // only that this pulse passed now is kept, for the clip there then.
+            let mut from = self.pending_from(t, gone);
+            while let Some((_, _, pulse)) = self.clip_due_from(t, from).filter(|d| d.0 <= self.now) {
+                self.tracks[t].clip_onset = Some((j, (pulse - e.start) as u16, self.now as f64));
+                from = pulse + 1 - e.start;
+            }
+        }
+        for t in (0..self.track_count).filter(|&t| self.clips_pending & 1 << t == 0) {
+            let mut due = self.clip_due(t);
             while let Some((_, k, pulse)) = due.filter(|d| d.0 <= self.now) {
                 self.tracks[t].clip_next = pulse + 1;
                 self.tracks[t].clip_onset = Some((j, (pulse - e.start) as u16, self.now as f64));
@@ -3729,6 +3746,17 @@ impl Engine {
                 due = self.clip_due_from(t, pulse + 1 - e.start);
             }
         }
+    }
+
+    /// Where in the entry playing the clips of track `t`, still to resolve,
+    /// are still to come: past the pulses `gone`, what fired (unless
+    /// another entry is under the playhead now) and what was heard starting.
+    fn pending_from(&self, t: usize, gone: u64) -> u64 {
+        let e = self.entry_now();
+        let tr = &self.tracks[t];
+        let fired = if self.clips_moved { 0 } else { tr.clip_next.saturating_sub(e.start) };
+        let heard = tr.clip_onset.filter(|o| Some(o.0) == e.entry).map_or(0, |o| u64::from(o.1) + 1);
+        gone.max(fired).max(heard)
     }
 
     /// Pulses of the entry playing passed by frame `at`, from its start:
@@ -9658,10 +9686,17 @@ mod tests {
             let mut e = clip_engine(&[0, 0], &[Edit::SetTempo(299.0)], &clips, &a);
             e.handle(Command::PlaySong { entry: 0 });
             let mut out = run(&mut e, 401);
-            e.set_clips(0, Some(ClipList::build(&clips, |_| Some(Arc::clone(&a)))));
             e.apply(Edit::SetTempo(20.0));
             out.extend(run(&mut e, 1000));
             assert_eq!(first_sound(&out), Some(401));
+            // With new clips in the same callback, too.
+            let mut e = clip_engine(&[0, 0], &[Edit::SetTempo(299.0)], &clips, &a);
+            e.handle(Command::PlaySong { entry: 0 });
+            let mut out = run(&mut e, 401);
+            e.set_clips(0, Some(ClipList::build(&clips, |_| Some(Arc::clone(&a)))));
+            e.apply(Edit::SetTempo(20.0));
+            out.extend(run(&mut e, 1000));
+            assert_eq!(first_sound(&out), Some(401), "with new clips");
         }
 
         #[test]
@@ -9726,6 +9761,79 @@ mod tests {
             let out = left(&run(&mut e, 3000));
             let at = first_sound(&out.iter().flat_map(|&x| [x, x]).collect::<Vec<_>>()).expect("the clip again");
             close(&out[at..at + 1000], &signal(ENTRY)[..1000], "from its start");
+        }
+
+        #[test]
+        fn a_pattern_cut_short_and_given_back_leaves_the_clip_playing_on() {
+            let a = audio(ENTRY, 48_000);
+            let clips = [clip(0, 6, ENTRY)];
+            let through = |edit: bool| {
+                let point = Edit::SetTempoPoint { index: 0, bpm: Some(120.0) };
+                let mut e = clip_engine(&[0, 0], &[point], &clips, &a);
+                e.handle(Command::PlaySong { entry: 0 });
+                let mut out = run(&mut e, 8000);
+                if edit {
+                    e.apply(Edit::SetPatternLength { pattern: 0, len: 1 });
+                    e.apply(Edit::SetPatternLength { pattern: 0, len: 16 });
+                }
+                out.extend(run(&mut e, 4000));
+                left(&out)
+            };
+            close(&through(true), &through(false), "the clip, on");
+        }
+
+        #[test]
+        fn a_list_there_only_between_two_commands_leaves_the_clip_playing_on() {
+            let a = audio(ENTRY, 48_000);
+            let clips = [clip(0, 3, ENTRY)];
+            let list = |c: &[ClipData]| Some(ClipList::build(c, |_| Some(Arc::clone(&a))));
+            let through = |edit: bool| {
+                let mut e = clip_engine(&[0, 0], &[], &clips, &a);
+                e.handle(Command::PlaySong { entry: 0 });
+                let mut out = run(&mut e, 6000);
+                if edit {
+                    e.set_clips(0, list(&[clips[0].clone(), clip(0, 6, ENTRY)]));
+                }
+                e.apply(Edit::SetTempo(60.0));
+                if edit {
+                    e.set_clips(0, list(&clips));
+                }
+                out.extend(run(&mut e, 4000));
+                left(&out)
+            };
+            close(&through(true), &through(false), "the clip, on");
+        }
+
+        #[test]
+        fn new_clips_on_a_clip_s_frame_leave_it_and_the_next_one_where_they_were() {
+            let a = audio(ENTRY, 48_000);
+            // At 299 BPM pulse 2 is on frame 803, pulse 3 on frame 1204.
+            let clips = [clip(0, 2, 100), clip(0, 3, 2000)];
+            let through = |again: bool| {
+                let mut e = clip_engine(&[0, 0], &[Edit::SetTempo(299.0)], &clips, &a);
+                e.handle(Command::PlaySong { entry: 0 });
+                let mut out = run(&mut e, 803);
+                if again {
+                    e.set_clips(0, Some(ClipList::build(&clips, |_| Some(Arc::clone(&a)))));
+                }
+                e.apply(Edit::SetTempo(20.0));
+                out.extend(run(&mut e, 20_000));
+                left(&out)
+            };
+            close(&through(true), &through(false), "both clips");
+        }
+
+        #[test]
+        fn another_pattern_under_the_playhead_and_a_tempo_drop_on_a_clip_s_frame_start_it_there() {
+            let a = audio(ENTRY, 48_000);
+            let clips = [clip(0, 1, 2000)];
+            let mut e = clip_engine(&[0, 0], &[Edit::SetTempo(299.0)], &clips, &a);
+            e.handle(Command::PlaySong { entry: 0 });
+            let mut out = run(&mut e, 401);
+            e.apply(Edit::SetSongEntry { index: 0, pattern: 1 });
+            e.apply(Edit::SetTempo(20.0));
+            out.extend(run(&mut e, 1000));
+            assert_eq!(first_sound(&out), Some(401));
         }
 
         #[test]
