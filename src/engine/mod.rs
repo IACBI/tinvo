@@ -3658,12 +3658,11 @@ impl Engine {
         let mut q = self.pulses_gone(at, true);
         if how == Resolve::Jumped {
             self.tracks[t].clip_onset = None;
+            self.tracks[t].clip_mark = None;
         }
         // What started (or, still to resolve, passed) in this entry, by the
-        // frame it did: started, wherever a tempo change since put its pulse,
-        // unless the playhead has gone back before it.
-        let near = self.transport.position_at(at) * 6.0 - e.start as f64 + 1.0;
-        let kept = |o: Option<(u16, u16, f64)>| o.filter(|&(a, p, f)| a != j || f <= at as f64 && f64::from(p) < near);
+        // frame it did: started, wherever a tempo change since put its pulse.
+        let kept = |o: Option<(u16, u16, f64)>| o.filter(|&(a, _, f)| a != j || f <= at as f64);
         let (onset, mark) = (kept(self.tracks[t].clip_onset), kept(std::mem::take(&mut self.tracks[t].clip_mark)));
         for (_, p, _) in [onset, mark].into_iter().flatten().filter(|o| o.0 == j) {
             q = q.max((u64::from(p) + 1).min(len));
@@ -3848,6 +3847,17 @@ impl Engine {
             Edit::RemoveTrack(i) if self.track_count < count => {
                 let i = u32::from(i);
                 self.clips_pending = below(i) | (bits >> (i + 1)) << i;
+            }
+            // The entry playing ends before where a clip started in it: that
+            // start is no longer on the song.
+            Edit::SetPatternLength { .. } | Edit::SetPatternDivision { .. } | Edit::SetSongEntry { .. } => {
+                if let Some(j) = self.entry_now().entry {
+                    let len = self.pattern_pulses(self.song[usize::from(j)]);
+                    let past = |o: Option<(u16, u16, f64)>| o.filter(|&(a, p, _)| a != j || u64::from(p) < len);
+                    for t in &mut self.tracks[..self.track_count] {
+                        (t.clip_onset, t.clip_mark) = (past(t.clip_onset), past(t.clip_mark));
+                    }
+                }
             }
             // Entries moved under the playhead: where clips started on the
             // song is no longer where they are.
@@ -9880,6 +9890,35 @@ mod tests {
             };
             // A clip that started at pulse 18 and ended changes nothing after.
             close(&after(&[clip(0, 18, 1000)]), &after(&[]), "the new clip");
+        }
+
+        #[test]
+        fn swing_straightened_and_a_tempo_drop_on_a_clip_s_frame_start_new_clips_there() {
+            let a = audio(ENTRY, 48_000);
+            let clips = [clip(0, 7, 2000)];
+            // At 299 BPM pulse 7 is 2809.36 frames in, so on frame 2809.
+            let mut e = clip_engine(&[0, 0], &[Edit::SetTempo(299.0), Edit::SetSwing(75.0)], &[], &a);
+            e.handle(Command::PlaySong { entry: 0 });
+            let mut out = run(&mut e, 2809);
+            e.set_clips(0, Some(ClipList::build(&clips, |_| Some(Arc::clone(&a)))));
+            e.apply(Edit::SetSwing(50.0));
+            e.apply(Edit::SetTempo(20.0));
+            out.extend(run(&mut e, 1000));
+            assert_eq!(first_sound(&out), Some(2809));
+        }
+
+        #[test]
+        fn a_pulse_passed_before_stop_is_forgotten_by_the_next_play() {
+            let a = audio(ENTRY, 48_000);
+            let clips = [clip(0, 6, 1000)];
+            let mut e = clip_engine(&[0, 0], &[], &clips, &a);
+            e.handle(Command::PlaySong { entry: 0 });
+            run(&mut e, 6 * PULSE);
+            e.set_clips(0, Some(ClipList::build(&clips, |_| Some(Arc::clone(&a)))));
+            e.apply(Edit::SetTempo(60.0));
+            e.handle(Command::Stop);
+            e.handle(Command::PlaySong { entry: 1 });
+            assert_eq!(first_sound(&run(&mut e, 2000)), None);
         }
 
         #[test]
