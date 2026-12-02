@@ -180,9 +180,9 @@ impl ClipAudio {
 
 /// Half the width of the low-pass kernel, in zero crossings.
 const KERNEL_HALF: usize = 8;
-/// Its cutoff as a fraction of the output's Nyquist frequency. What lies
-/// above the output's Nyquist frequency is turned down, by 30 dB or more
-/// from 1.1 times it; nearer, some folds back.
+/// Its cutoff as a fraction of the output's Nyquist frequency: what lies
+/// above the output's Nyquist frequency is turned down, not cut off, so
+/// some folds back, most of it from just above that frequency.
 const CUTOFF: f64 = 0.9;
 /// The highest sample rate a clip's file may have: reading one far above
 /// the output's takes a tap of the low-pass for each of its frames.
@@ -426,6 +426,8 @@ struct Voice {
     ramp: u32,
     /// Frames left of its fade out, once cut off.
     fade: u32,
+    /// Nothing of it has been heard yet: cut off now, it leaves no fade.
+    fresh: bool,
 }
 
 /// Plays an audio track's clips: at most one at a time, and one being
@@ -472,24 +474,35 @@ impl Player {
     /// any more.
     pub fn replace(&mut self, new: Option<Box<ClipList>>, retire: &mut impl FnMut(Box<ClipList>)) {
         let cur = self.list.take();
-        let carried = match (self.voice, &cur, &new) {
-            (Some(v), Some(c), Some(n)) => c
-                .clips
-                .get(v.clip)
-                .and_then(|was| n.clips().iter().position(|c| c.same_as(was)).filter(|&k| v.pos < n.clips()[k].len)),
-            _ => None,
+        // Where `new` holds what `v` plays from `list`, still reaching `v`'s place.
+        let held = |list: Option<&ClipList>, v: &Voice| {
+            let was = list?.clips.get(v.clip)?;
+            let n = new.as_deref()?;
+            n.clips().iter().position(|c| c.same_as(was)).filter(|&k| v.pos < n.clips()[k].len)
         };
-        if let (Some(k), Some(v)) = (carried, &mut self.voice) {
-            v.clip = k;
-        } else if let Some(v) = self.voice.take() {
-            // It fades from here, in place of a fade there was: one at a time.
-            self.tail = Some(Voice { old: true, fade: self.declick, ..v });
-            if let Some(l) = self.old.take() {
-                retire(l);
+        if let Some(v) = self.voice {
+            if let Some(k) = held(cur.as_deref(), &v) {
+                self.voice = Some(Voice { clip: k, ..v });
+            } else if v.fresh {
+                self.voice = None;
+            } else {
+                // It fades from here, in place of a fade there was: one at a time.
+                self.voice = None;
+                self.tail = Some(Voice { old: true, fade: self.declick, ..v });
+                if let Some(l) = self.old.take() {
+                    retire(l);
+                }
+                self.old = cur;
+                self.list = new;
+                return;
             }
-            self.old = cur;
-            self.list = new;
-            return;
+        } else if let Some(t) = self.tail.filter(|t| t.old && t.fade == self.declick) {
+            // Cut off by a list replaced since the last callback, and no fade
+            // of it heard yet: it plays on if this list holds it again.
+            if let Some(k) = held(self.old.as_deref(), &t) {
+                self.voice = Some(Voice { clip: k, old: false, fade: 0, ..t });
+                self.tail = None;
+            }
         }
         // No voice reads `cur` now; a fade from it goes on from it.
         match &mut self.tail {
@@ -522,7 +535,7 @@ impl Player {
         }
         self.silence();
         let ramp = if pos > 0.0 { self.declick } else { 0 };
-        self.voice = Some(Voice { clip: k, old: false, pos, inc, ramp, fade: 0 });
+        self.voice = Some(Voice { clip: k, old: false, pos, inc, ramp, fade: 0, fresh: true });
     }
 
     /// Song entry `index` was inserted: the clips from there on move one
@@ -559,7 +572,7 @@ impl Player {
 
     /// Cuts off what plays.
     pub fn silence(&mut self) {
-        if let Some(v) = self.voice.take() {
+        if let Some(v) = self.voice.take().filter(|v| !v.fresh) {
             self.tail = Some(Voice { fade: self.declick, ..v });
         }
     }
@@ -595,6 +608,7 @@ fn sound(c: &Placed, v: &mut Voice, out: &mut [f32], declick: u32, tail: bool) -
     let Some(a) = &c.audio else { return false };
     let frames = a.frames() as f64;
     let d = declick as f32;
+    v.fresh &= out.is_empty();
     for f in out.chunks_exact_mut(2) {
         let src = c.start + v.pos;
         if v.pos >= c.len || src >= frames {
@@ -699,6 +713,8 @@ mod tests {
         let mut p = Player::new(48_000.0);
         p.replace(Some(list(&[(0, 0), (1, 0), (2, 0)])), &mut |_| panic!("nothing to give back"));
         p.play(2, 0.0);
+        // Heard, so a cut fades.
+        p.render(&mut [0.0; 2 * 10]);
         p.remove_entry(0);
         assert_eq!(p.playing().map(|(k, _)| k), Some(1));
         assert_eq!(p.list().unwrap().clips()[1].at(), (1, 0));
@@ -717,6 +733,7 @@ mod tests {
         let mut p = Player::new(48_000.0);
         p.replace(Some(list(&[(0, 0)])), &mut |_| panic!("nothing to give back"));
         p.play(0, 0.0);
+        p.render(&mut [0.0; 2 * 10]);
         let mut back = 0;
         p.replace(Some(list(&[(0, 5)])), &mut |_| back += 1);
         assert_eq!(back, 0, "the old list plays on while it fades");
@@ -833,5 +850,37 @@ mod tests {
         assert!(ClipAudio::new(vec![vec![0.0; 4]], MAX_RATE + 1).unwrap_err().contains("192000 Hz"));
         let (wav, _) = wav::encode(&[0.0; 4], 1, 384_000, wav::SampleFormat::Pcm16, 0).unwrap();
         assert!(read_limited(&mut std::io::Cursor::new(&wav), 100).unwrap_err().contains("384000 Hz"));
+    }
+
+    #[test]
+    fn a_clip_cut_and_given_back_before_it_is_heard_fading_plays_on() {
+        let a = audio(1000);
+        let one = || ClipList::build(&[ClipData::new("a".into(), 0, 0, 1000)], |_| Some(Arc::clone(&a)));
+        let render = |again: bool| {
+            let mut p = Player::new(48_000.0);
+            p.replace(Some(one()), &mut |_| {});
+            p.play(0, 0.0);
+            let mut out = vec![0.0; 2 * 300];
+            p.render(&mut out[..2 * 100]);
+            if again {
+                p.replace(None, &mut |_| {});
+                p.replace(Some(one()), &mut |_| {});
+            }
+            p.render(&mut out[2 * 100..]);
+            out
+        };
+        assert_eq!(render(true), render(false));
+    }
+
+    #[test]
+    fn a_clip_cut_before_it_is_heard_leaves_no_fade() {
+        let mut p = Player::new(48_000.0);
+        p.replace(Some(list(&[(0, 0)])), &mut |_| {});
+        p.play(0, 0.0);
+        p.silence();
+        let mut out = vec![0.0; 2 * 300];
+        p.render(&mut out);
+        assert!(out.iter().all(|&x| x == 0.0));
+        assert!(!p.is_active());
     }
 }

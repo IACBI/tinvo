@@ -1014,6 +1014,8 @@ fn command_cost(cmd: &Command) -> u32 {
         Command::SetPluginParam { .. } => 4,
         // A look through the song's entries, at most.
         Command::SetClips { .. } => 16,
+        // A walk through every audio track's clips.
+        Command::Edit(Edit::InsertSongEntry { .. } | Edit::RemoveSongEntry(_)) => 512,
         _ => 1,
     }
 }
@@ -3504,7 +3506,12 @@ impl Engine {
     fn pending_position(&self) -> f64 {
         let tr = &self.transport;
         let end = self.entry_end() as f64 / 6.0;
-        let clips = (0..self.track_count).filter_map(|t| self.clip_due(t)).map(|(_, _, p)| p as f64 / 6.0);
+        // A track still to resolve has no clip due yet: what it fired before
+        // may be in the past.
+        let clips = (0..self.track_count)
+            .filter(|&t| self.clips_pending & 1 << t == 0)
+            .filter_map(|t| self.clip_due(t))
+            .map(|(_, _, p)| p as f64 / 6.0);
         self.clocks().map(|k| tr.step_position(k.pulse, k.division)).chain(clips).fold(end, f64::min)
     }
 
@@ -3668,8 +3675,8 @@ impl Engine {
         let playing = p.playing().map(|(k, _)| k);
         match found {
             // Played up to here, the clip playing is where it is, whatever
-            // the tempo did meanwhile.
-            Some((k, _, _)) if how != Resolve::Jumped && playing == Some(k) => {}
+            // the tempo did meanwhile. Moved, the song around it is another.
+            Some((k, _, _)) if how == Resolve::Edited && playing == Some(k) => {}
             Some((k, pos, frames)) if pos < frames => p.play(k, pos),
             _ => p.silence(),
         }
@@ -3710,6 +3717,11 @@ impl Engine {
             Edit::SetPatternLength { .. } | Edit::SetPatternDivision { .. } => (true, false),
             _ => (false, false),
         };
+        // Tracks after one inserted or removed change places, and their bits
+        // with them: every track resolves instead.
+        if self.clips_pending != 0 && matches!(edit, Edit::InsertTrack { .. } | Edit::RemoveTrack(_)) {
+            self.clips_pending = u64::MAX;
+        }
         self.apply_edit_inner(edit);
         if moves && self.transport.is_playing() {
             self.clips_pending = u64::MAX;
@@ -9475,6 +9487,61 @@ mod tests {
                 e.handle(Command::PlaySong { entry: 0 });
                 assert_eq!(run_in(&mut e, 30_000, size), reference, "buffer size {size}");
             }
+        }
+
+        #[test]
+        fn play_and_stop_in_one_callback_leave_nothing_to_hear() {
+            let a = audio(50_000, 48_000);
+            let mut e = clip_engine(&[0], &[], &[clip(0, 0, 50_000)], &a);
+            e.handle(Command::PlaySong { entry: 0 });
+            e.handle(Command::Stop);
+            assert_eq!(first_sound(&run(&mut e, 1000)), None);
+        }
+
+        #[test]
+        fn new_clips_in_the_past_do_not_hold_back_a_tempo_change() {
+            let a = audio(2 * ENTRY, 48_000);
+            let origin = |clips_first: bool| {
+                let mut e = clip_engine(&[0, 0], &[], &[], &a);
+                e.handle(Command::PlaySong { entry: 0 });
+                run(&mut e, 30 * PULSE + 500);
+                if clips_first {
+                    e.set_clips(0, Some(ClipList::build(&[clip(0, 6, 2 * ENTRY)], |_| Some(Arc::clone(&a)))));
+                }
+                e.apply(Edit::SetTempo(90.0));
+                run(&mut e, 100);
+                e.transport.origin()
+            };
+            assert_eq!(origin(true), origin(false));
+        }
+
+        #[test]
+        fn new_clips_resolve_on_the_track_they_were_for_after_a_track_before_it_goes() {
+            let a = audio(2 * ENTRY, 48_000);
+            let mut edits = vec![Edit::AddTrack(InstrumentKind::Kick), Edit::AddTrack(InstrumentKind::Audio)];
+            edits.extend((0..2).map(|i| Edit::InsertSongEntry { index: i, pattern: 0 }));
+            let mut e = engine(&edits);
+            e.handle(Command::PlaySong { entry: 0 });
+            run(&mut e, 30 * PULSE);
+            e.set_clips(1, Some(ClipList::build(&[clip(0, 6, 2 * ENTRY)], |_| Some(Arc::clone(&a)))));
+            e.apply(Edit::RemoveTrack(0));
+            let out = left(&run(&mut e, 2000));
+            // The kick has nothing to play; the clip, 24 pulses in, plays on from there.
+            close(&out[144..], &signal(2 * ENTRY)[24 * PULSE + 144..24 * PULSE + 2000], "the clip, sought");
+        }
+
+        #[test]
+        fn an_entry_inserted_before_the_playhead_moves_the_clip_playing_to_where_it_now_is() {
+            let a = audio(3 * ENTRY, 48_000);
+            let mut e = clip_engine(&[0, 0], &[], &[clip(0, 0, 3 * ENTRY)], &a);
+            e.handle(Command::PlaySong { entry: 0 });
+            run(&mut e, ENTRY + ENTRY / 2);
+            // The playhead stays halfway through entry 1, which is now the
+            // clip's own.
+            e.apply(Edit::InsertSongEntry { index: 0, pattern: 0 });
+            let out = left(&run(&mut e, 2000));
+            let s = signal(3 * ENTRY);
+            close(&out[144..], &s[ENTRY / 2 + 144..ENTRY / 2 + 2000], "halfway into the clip");
         }
 
         #[test]
