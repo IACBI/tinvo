@@ -426,7 +426,9 @@ struct Voice {
     ramp: u32,
     /// Frames left of its fade out, once cut off.
     fade: u32,
-    /// Nothing of it has been heard yet: cut off now, it leaves no fade.
+    /// Nothing of it has been heard yet: a voice cut off now leaves no
+    /// fade, and a fade new clips cut off (not Stop) is taken back by new
+    /// clips holding it again.
     fresh: bool,
 }
 
@@ -488,7 +490,7 @@ impl Player {
             } else {
                 // It fades from here, in place of a fade there was: one at a time.
                 self.voice = None;
-                self.tail = Some(Voice { old: true, fade: self.declick, ..v });
+                self.tail = Some(Voice { old: true, fade: self.declick, fresh: true, ..v });
                 if let Some(l) = self.old.take() {
                     retire(l);
                 }
@@ -496,11 +498,11 @@ impl Player {
                 self.list = new;
                 return;
             }
-        } else if let Some(t) = self.tail.filter(|t| t.old && t.fade == self.declick) {
+        } else if let Some(t) = self.tail.filter(|t| t.old && t.fresh) {
             // Cut off by a list replaced since the last callback, and no fade
             // of it heard yet: it plays on if this list holds it again.
             if let Some(k) = held(self.old.as_deref(), &t) {
-                self.voice = Some(Voice { clip: k, old: false, fade: 0, ..t });
+                self.voice = Some(Voice { clip: k, old: false, fade: 0, fresh: false, ..t });
                 self.tail = None;
             }
         }
@@ -573,7 +575,7 @@ impl Player {
     /// Cuts off what plays.
     pub fn silence(&mut self) {
         if let Some(v) = self.voice.take().filter(|v| !v.fresh) {
-            self.tail = Some(Voice { fade: self.declick, ..v });
+            self.tail = Some(Voice { fade: self.declick, fresh: false, ..v });
         }
     }
 
@@ -882,5 +884,22 @@ mod tests {
         p.render(&mut out);
         assert!(out.iter().all(|&x| x == 0.0));
         assert!(!p.is_active());
+    }
+
+    #[test]
+    fn new_clips_never_take_back_what_stop_cut_off() {
+        let a = audio(1000);
+        let one = |len| ClipList::build(&[ClipData::new("a".into(), 0, 0, len)], |_| Some(Arc::clone(&a)));
+        let mut p = Player::new(48_000.0);
+        p.replace(Some(one(1000)), &mut |_| {});
+        p.play(0, 0.0);
+        p.render(&mut [0.0; 2 * 100]);
+        p.silence();
+        p.replace(None, &mut |_| {});
+        p.replace(Some(one(1000)), &mut |_| {});
+        assert_eq!(p.playing(), None, "stopped stays stopped");
+        let mut out = vec![0.0; 2 * 300];
+        p.render(&mut out);
+        assert!(out[0] > 0.0 && out[2 * 150..].iter().all(|&x| x == 0.0), "the fade Stop began");
     }
 }
