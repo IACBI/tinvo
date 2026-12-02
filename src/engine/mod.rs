@@ -1450,6 +1450,10 @@ struct Track {
     /// (entry, pulse), and the frame it started on, as it played. After a
     /// tempo change the song's layout no longer says when that was.
     clip_onset: Option<(u16, u16, f64)>,
+    /// An audio track still to resolve: a pulse (entry, pulse) that passed
+    /// on a frame just before a tempo change, for whichever clip is there
+    /// once it resolves.
+    clip_mark: Option<(u16, u16, f64)>,
 }
 
 /// Whether tracks of `kind` play in stereo.
@@ -1498,6 +1502,7 @@ impl Track {
             ramping: false,
             clip_next: 0,
             clip_onset: None,
+            clip_mark: None,
         }
     }
 
@@ -1546,6 +1551,7 @@ impl Track {
         self.ramping = false;
         self.clip_next = 0;
         self.clip_onset = None;
+        self.clip_mark = None;
     }
 
     /// Writes an automation value (`None`: the base value) to `target`.
@@ -3653,12 +3659,14 @@ impl Engine {
         if how == Resolve::Jumped {
             self.tracks[t].clip_onset = None;
         }
-        // A clip heard starting in this entry has started, wherever a tempo
-        // change since put its pulse.
-        if let Some((a, p, f)) = self.tracks[t].clip_onset {
-            if a == j && f <= at as f64 {
-                q = q.max((u64::from(p) + 1).min(len));
-            }
+        // What started (or, still to resolve, passed) in this entry, by the
+        // frame it did: started, wherever a tempo change since put its pulse,
+        // unless the playhead has gone back before it.
+        let near = self.transport.position_at(at) * 6.0 - e.start as f64 + 1.0;
+        let kept = |o: Option<(u16, u16, f64)>| o.filter(|&(a, p, f)| a != j || f <= at as f64 && f64::from(p) < near);
+        let (onset, mark) = (kept(self.tracks[t].clip_onset), kept(std::mem::take(&mut self.tracks[t].clip_mark)));
+        for (_, p, _) in [onset, mark].into_iter().flatten().filter(|o| o.0 == j) {
+            q = q.max((u64::from(p) + 1).min(len));
         }
         // What fired in this entry stays started, unless the entry is
         // another now.
@@ -3677,10 +3685,10 @@ impl Engine {
         // as the transport rounds it: as the transport put it, or, before its
         // origin or in an entry before, from where this entry started and the
         // song's layout, both ends rounded on the song's timeline.
-        let onset = self.tracks[t].clip_onset;
         let tr = &self.transport;
         let elapsed = |c: &crate::clip::Placed| -> f64 {
-            if let Some((_, _, f)) = onset.filter(|&(a, p, _)| (a, p) == (c.entry, c.pulse)) {
+            if let Some((_, _, f)) = [mark, onset].into_iter().flatten().find(|&(a, p, _)| (a, p) == (c.entry, c.pulse))
+            {
                 return at as f64 - f;
             }
             let p = e.start + u64::from(c.pulse);
@@ -3731,7 +3739,7 @@ impl Engine {
             // only that this pulse passed now is kept, for the clip there then.
             let mut from = self.pending_from(t, gone);
             while let Some((_, _, pulse)) = self.clip_due_from(t, from).filter(|d| d.0 <= self.now) {
-                self.tracks[t].clip_onset = Some((j, (pulse - e.start) as u16, self.now as f64));
+                self.tracks[t].clip_mark = Some((j, (pulse - e.start) as u16, self.now as f64));
                 from = pulse + 1 - e.start;
             }
         }
@@ -3755,7 +3763,13 @@ impl Engine {
         let e = self.entry_now();
         let tr = &self.tracks[t];
         let fired = if self.clips_moved { 0 } else { tr.clip_next.saturating_sub(e.start) };
-        let heard = tr.clip_onset.filter(|o| Some(o.0) == e.entry).map_or(0, |o| u64::from(o.1) + 1);
+        let heard = [tr.clip_onset, tr.clip_mark]
+            .into_iter()
+            .flatten()
+            .filter(|o| Some(o.0) == e.entry)
+            .map(|o| u64::from(o.1) + 1)
+            .max()
+            .unwrap_or(0);
         gone.max(fired).max(heard)
     }
 
@@ -3840,6 +3854,7 @@ impl Engine {
             Edit::InsertSongEntry { index, .. } | Edit::RemoveSongEntry(index) if under(index) && applied => {
                 for t in &mut self.tracks[..self.track_count] {
                     t.clip_onset = None;
+                    t.clip_mark = None;
                 }
             }
             _ => {}
@@ -9834,6 +9849,37 @@ mod tests {
             e.apply(Edit::SetTempo(20.0));
             out.extend(run(&mut e, 1000));
             assert_eq!(first_sound(&out), Some(401));
+        }
+
+        #[test]
+        fn a_list_there_only_between_two_commands_leaves_an_ended_clip_ended() {
+            let a = audio(ENTRY, 48_000);
+            let clips = [clip(0, 6, 1000)];
+            let list = |c: &[ClipData]| Some(ClipList::build(c, |_| Some(Arc::clone(&a))));
+            let mut e = clip_engine(&[0, 0], &[], &clips, &a);
+            e.handle(Command::PlaySong { entry: 0 });
+            run(&mut e, 12 * PULSE);
+            e.set_clips(0, list(&[clips[0].clone(), clip(0, 12, 1000)]));
+            e.apply(Edit::SetTempo(60.0));
+            e.set_clips(0, list(&clips));
+            assert_eq!(first_sound(&run(&mut e, 4000)), None);
+        }
+
+        #[test]
+        fn a_playhead_gone_back_does_not_take_a_later_clip_for_started() {
+            let a = audio(ENTRY, 48_000);
+            let after = |first: &[ClipData]| {
+                let point = Edit::SetTempoPoint { index: 0, bpm: Some(120.0) };
+                let mut e = clip_engine(&[0, 0], &[point], first, &a);
+                e.handle(Command::PlaySong { entry: 0 });
+                run(&mut e, 20 * PULSE);
+                e.apply(Edit::SetPatternLength { pattern: 0, len: 1 });
+                e.apply(Edit::SetSongEntry { index: 0, pattern: 1 });
+                e.set_clips(0, Some(ClipList::build(&[clip(0, 12, 1000)], |_| Some(Arc::clone(&a)))));
+                left(&run(&mut e, 10_000))
+            };
+            // A clip that started at pulse 18 and ended changes nothing after.
+            close(&after(&[clip(0, 18, 1000)]), &after(&[]), "the new clip");
         }
 
         #[test]
