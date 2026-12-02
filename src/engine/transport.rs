@@ -294,10 +294,7 @@ impl Transport {
 
     fn move_origin(&mut self, now: u64, pending: f64) {
         if self.playing {
-            // An event due on this very frame, its position rounded up to it,
-            // stays on it: the frame is where it is heard.
-            let due = self.frame_at(pending) <= now;
-            self.origin = if due { pending } else { self.position_at(now).min(pending) };
+            self.origin = self.position_at(now).min(pending);
             self.origin_frame = now;
             self.origin_frac = 0.0;
         }

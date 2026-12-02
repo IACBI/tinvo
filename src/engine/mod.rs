@@ -1897,6 +1897,9 @@ pub struct Engine {
     song_frames_ok: bool,
     /// The frame the entry playing started on, unrounded.
     entry_frame: f64,
+    /// The frame the entry playing began on, if it began late: after an
+    /// entry an edit cut short. No clip in it starts before then.
+    entry_began: u64,
     /// Audio tracks to resolve before the callback renders, one bit each
     /// ([`Engine::settle_clips`]), and whether an edit put another entry
     /// under the playhead.
@@ -2007,6 +2010,7 @@ impl Engine {
             song_frames: [0.0; MAX_SONG + 1],
             song_frames_ok: false,
             entry_frame: 0.0,
+            entry_began: 0,
             clips_pending: 0,
             clips_moved: false,
         })
@@ -3178,6 +3182,7 @@ impl Engine {
             self.tracks[t].clip_next = 0;
         }
         self.entry_frame = self.transport.exact_frame(0.0);
+        self.entry_began = 0;
         for t in 0..self.track_count {
             self.resolve_clips(t, at, Resolve::Jumped);
         }
@@ -3234,6 +3239,7 @@ impl Engine {
         if !self.transport.is_playing() || (!self.tempo_lane() && (bpm, slope) == (f64::from(self.tempo), 0.0)) {
             return;
         }
+        self.start_clips_due_now();
         let e = self.entry_now();
         let (start, slope) = self.entry_tempo(&e);
         let pending = self.pending_position();
@@ -3545,6 +3551,7 @@ impl Engine {
         // Clips play on into the entry after theirs; anywhere else, what
         // plays is what the song laid out plays there.
         self.entry_frame = self.transport.exact_frame(e.start as f64 / 6.0);
+        self.entry_began = self.cursor;
         let on = next <= end && e.entry.is_some() && e.entry == before.map(|b| b + 1);
         if !on {
             for t in 0..self.track_count {
@@ -3666,10 +3673,11 @@ impl Engine {
             }
             let p = e.start + u64::from(c.pulse);
             let since_entry = at as f64 - self.entry_frame.round();
+            let began = self.entry_began as f64;
             if c.entry == j && p as f64 / 6.0 >= tr.origin() {
-                at as f64 - tr.pulse_frame(p) as f64
+                at as f64 - (tr.pulse_frame(p) as f64).max(began)
             } else if c.entry == j {
-                at as f64 - (self.entry_frame + self.frames_into(usize::from(j), c.pulse)).round()
+                at as f64 - (self.entry_frame + self.frames_into(usize::from(j), c.pulse)).round().max(began)
             } else {
                 let a = usize::from(c.entry);
                 let onset = (self.song_frames[a] + self.frames_into(a, c.pulse)).round();
@@ -3693,6 +3701,33 @@ impl Engine {
             Some((k, ..)) if how == Resolve::Edited && playing == Some(k) => {}
             Some((k, pos, frames, _)) if pos < frames => p.play(k, pos),
             _ => p.silence(),
+        }
+    }
+
+    /// Starts the clips due on frame `now`, before a tempo change moves what
+    /// is still to come: rounded up to it, the playhead is a little short of
+    /// them there, and a slower tempo would put them frames later. A step's
+    /// hits are queued before, so they keep their frames.
+    fn start_clips_due_now(&mut self) {
+        if !self.song_mode || !self.transport.is_playing() {
+            return;
+        }
+        let e = self.entry_now();
+        let Some(j) = e.entry else { return };
+        let gone = if self.clips_pending == 0 { 0 } else { self.pulses_gone(self.now, false) };
+        for t in 0..self.track_count {
+            // New clips still to resolve: those not passed by now.
+            let pending = self.clips_pending & 1 << t != 0;
+            let from = if pending { gone } else { self.tracks[t].clip_next.saturating_sub(e.start) };
+            let mut due = self.clip_due_from(t, from);
+            while let Some((_, k, pulse)) = due.filter(|d| d.0 <= self.now) {
+                self.tracks[t].clip_next = pulse + 1;
+                self.tracks[t].clip_onset = Some((j, (pulse - e.start) as u16, self.now as f64));
+                if let Some(p) = self.tracks[t].instrument.player() {
+                    p.play(k, 0.0);
+                }
+                due = self.clip_due_from(t, pulse + 1 - e.start);
+            }
         }
     }
 
@@ -3813,6 +3848,7 @@ impl Engine {
                         self.follow_tempo();
                     }
                 } else {
+                    self.start_clips_due_now();
                     let pending = self.pending_position();
                     self.transport.set_tempo(self.tempo, self.sample_rate, self.now, pending);
                     self.set_tempo_now(self.tempo);
@@ -9676,6 +9712,20 @@ mod tests {
             let plain = through(false);
             assert!(first_sound(&plain).is_some(), "the clip plays");
             close(&through(true), &plain, "the clip, on");
+        }
+
+        #[test]
+        fn a_loop_going_back_late_after_an_entry_cut_short_plays_its_clip_from_the_start() {
+            let a = audio(ENTRY, 48_000);
+            let clips = [clip(0, 0, 1000)];
+            let mut e = clip_engine(&[0], &[Edit::SetSwing(75.0), Edit::SetLoop(Some((0, 0)))], &clips, &a);
+            e.handle(Command::PlaySong { entry: 0 });
+            run(&mut e, 8000);
+            // The entry is a step long now, so it went back a while ago.
+            e.apply(Edit::SetPatternLength { pattern: 0, len: 1 });
+            let out = left(&run(&mut e, 3000));
+            let at = first_sound(&out.iter().flat_map(|&x| [x, x]).collect::<Vec<_>>()).expect("the clip again");
+            close(&out[at..at + 1000], &signal(ENTRY)[..1000], "from its start");
         }
 
         #[test]
