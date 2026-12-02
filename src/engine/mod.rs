@@ -3586,7 +3586,8 @@ impl Engine {
             while let Some((f, k, pulse)) = self.clip_due(t).filter(|d| d.0 <= frame) {
                 let e = self.entry_now();
                 self.tracks[t].clip_next = pulse + 1;
-                self.tracks[t].clip_onset = e.entry.map(|j| (j, (pulse - e.start) as u16, f as f64));
+                // Late, after an entry that ended early, it starts now.
+                self.tracks[t].clip_onset = e.entry.map(|j| (j, (pulse - e.start) as u16, f.max(frame) as f64));
                 if let Some(p) = self.tracks[t].instrument.player() {
                     p.play(k, 0.0);
                 }
@@ -3752,8 +3753,12 @@ impl Engine {
             Edit::SetPatternLength { .. } | Edit::SetPatternDivision { .. } => (true, false),
             _ => (false, false),
         };
-        let count = self.track_count;
+        let (count, entries) = (self.track_count, self.song_len);
         self.apply_edit_inner(edit);
+        // A refused edit moves nothing.
+        let applied =
+            !matches!(edit, Edit::InsertSongEntry { .. } | Edit::RemoveSongEntry(_)) || self.song_len != entries;
+        let other = other && applied;
         // Tracks after one inserted or removed change places, and their bits
         // with them.
         let bits = self.clips_pending;
@@ -3769,7 +3774,7 @@ impl Engine {
             }
             // Entries moved under the playhead: where clips started on the
             // song is no longer where they are.
-            Edit::InsertSongEntry { index, .. } | Edit::RemoveSongEntry(index) if under(index) => {
+            Edit::InsertSongEntry { index, .. } | Edit::RemoveSongEntry(index) if under(index) && applied => {
                 for t in &mut self.tracks[..self.track_count] {
                     t.clip_onset = None;
                 }
@@ -9463,6 +9468,23 @@ mod tests {
         assert_eq!(PlayPosition::unpack(u32::MAX), None);
     }
 
+    #[test]
+    fn a_tempo_drop_on_the_frame_a_step_rounds_to_plays_the_step_there() {
+        // At 299 BPM step 1 is 2408.03 frames in, so on frame 2408, the
+        // playhead just short of it there.
+        let edits = [
+            Edit::AddTrack(InstrumentKind::Kick),
+            Edit::SetTempo(299.0),
+            Edit::SetStep { track: 0, pattern: 0, step: 1, value: step(60) },
+        ];
+        let mut e = engine(&edits);
+        e.handle(Command::Play);
+        let mut out = run(&mut e, 2408);
+        e.apply(Edit::SetTempo(20.0));
+        out.extend(run(&mut e, 1000));
+        assert_eq!(first_sound(&out), Some(2408));
+    }
+
     mod clips {
         use super::*;
         use crate::clip::{ClipAudio, ClipData, ClipList};
@@ -9590,6 +9612,70 @@ mod tests {
                 left(&out)
             };
             close(&through(true), &through(false), "the clip, on");
+        }
+
+        #[test]
+        fn a_tempo_drop_on_a_clip_s_frame_starts_it_there() {
+            let a = audio(ENTRY, 48_000);
+            let clips = [clip(0, 1, 2000)];
+            // At 299 BPM pulse 1 is 401.34 frames in, so on frame 401.
+            let mut e = clip_engine(&[0, 0], &[Edit::SetTempo(299.0)], &clips, &a);
+            e.handle(Command::PlaySong { entry: 0 });
+            let mut out = run(&mut e, 401);
+            e.set_clips(0, Some(ClipList::build(&clips, |_| Some(Arc::clone(&a)))));
+            e.apply(Edit::SetTempo(20.0));
+            out.extend(run(&mut e, 1000));
+            assert_eq!(first_sound(&out), Some(401));
+        }
+
+        #[test]
+        fn a_list_given_back_after_stop_and_play_starts_the_clip_again() {
+            let a = audio(ENTRY, 48_000);
+            let clips = [clip(0, 0, ENTRY)];
+            let mut e = clip_engine(&[0, 0], &[], &clips, &a);
+            e.handle(Command::PlaySong { entry: 0 });
+            run(&mut e, 10_000);
+            e.set_clips(0, None);
+            e.handle(Command::Stop);
+            e.handle(Command::PlaySong { entry: 0 });
+            e.set_clips(0, Some(ClipList::build(&clips, |_| Some(Arc::clone(&a)))));
+            let out = left(&run(&mut e, 2000));
+            // The old voice fades under the first 144 frames.
+            close(&out[144..], &signal(ENTRY)[144..2000], "from the start");
+        }
+
+        #[test]
+        fn a_refused_entry_edit_leaves_an_ended_clip_ended() {
+            let a = audio(ENTRY, 48_000);
+            let clips = [clip(0, 6, 1000)];
+            let mut e = clip_engine(&[0, 0], &[], &clips, &a);
+            e.handle(Command::PlaySong { entry: 0 });
+            run(&mut e, 8000);
+            e.apply(Edit::SetTempo(60.0));
+            run(&mut e, 100);
+            e.apply(Edit::InsertSongEntry { index: 0, pattern: 255 });
+            assert_eq!(first_sound(&run(&mut e, 4000)), None);
+        }
+
+        #[test]
+        fn a_clip_started_late_by_an_entry_cut_short_plays_on_through_a_no_op_edit() {
+            let a = audio(ENTRY, 48_000);
+            let clips = [clip(1, 0, 1000)];
+            let through = |edit: bool| {
+                let mut e = clip_engine(&[0, 0], &[Edit::SetSwing(75.0)], &clips, &a);
+                e.handle(Command::PlaySong { entry: 0 });
+                let mut out = run(&mut e, 8000);
+                e.apply(Edit::SetPatternLength { pattern: 0, len: 1 });
+                out.extend(run(&mut e, 100));
+                if edit {
+                    e.apply(Edit::SetSongEntry { index: 1, pattern: 0 });
+                }
+                out.extend(run(&mut e, 3000));
+                left(&out)
+            };
+            let plain = through(false);
+            assert!(first_sound(&plain).is_some(), "the clip plays");
+            close(&through(true), &plain, "the clip, on");
         }
 
         #[test]

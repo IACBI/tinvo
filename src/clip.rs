@@ -577,6 +577,10 @@ impl Player {
         if let Some(v) = self.voice.take().filter(|v| !v.fresh) {
             self.tail = Some(Voice { fade: self.declick, fresh: false, ..v });
         }
+        // Stopped, no new clips take back what fades.
+        if let Some(t) = &mut self.tail {
+            t.fresh = false;
+        }
     }
 
     /// Takes back the list a faded voice played from, once nothing does.
