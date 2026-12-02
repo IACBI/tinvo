@@ -3830,6 +3830,7 @@ impl Engine {
             _ => (false, false),
         };
         let (count, entries) = (self.track_count, self.song_len);
+        let was = j.map_or(0, |j| self.song[j]);
         self.apply_edit_inner(edit);
         // A refused edit moves nothing.
         let applied =
@@ -3848,15 +3849,17 @@ impl Engine {
                 let i = u32::from(i);
                 self.clips_pending = below(i) | (bits >> (i + 1)) << i;
             }
-            // The entry playing ends before where a clip started in it: that
-            // start is no longer on the song.
-            Edit::SetPatternLength { .. } | Edit::SetPatternDivision { .. } | Edit::SetSongEntry { .. } => {
-                if let Some(j) = self.entry_now().entry {
-                    let len = self.pattern_pulses(self.song[usize::from(j)]);
-                    let past = |o: Option<(u16, u16, f64)>| o.filter(|&(a, p, _)| a != j || u64::from(p) < len);
-                    for t in &mut self.tracks[..self.track_count] {
-                        (t.clip_onset, t.clip_mark) = (past(t.clip_onset), past(t.clip_mark));
-                    }
+            // Another pattern under the playhead: a start ahead of it in the
+            // pattern before is not on the song.
+            Edit::SetSongEntry { index, .. }
+                if j == Some(usize::from(index)) && self.song[usize::from(index)] != was =>
+            {
+                let e = self.entry_now();
+                let ahead = self.transport.position_at(self.now) * 6.0 - e.start as f64;
+                let kept =
+                    |o: Option<(u16, u16, f64)>| o.filter(|&(a, p, _)| Some(a) != e.entry || f64::from(p) <= ahead);
+                for t in &mut self.tracks[..self.track_count] {
+                    (t.clip_onset, t.clip_mark) = (kept(t.clip_onset), kept(t.clip_mark));
                 }
             }
             // Entries moved under the playhead: where clips started on the
@@ -9919,6 +9922,18 @@ mod tests {
             e.handle(Command::Stop);
             e.handle(Command::PlaySong { entry: 1 });
             assert_eq!(first_sound(&run(&mut e, 2000)), None);
+        }
+
+        #[test]
+        fn a_pattern_cut_short_and_given_back_leaves_an_ended_clip_ended() {
+            let a = audio(ENTRY, 48_000);
+            let point = Edit::SetTempoPoint { index: 0, bpm: Some(120.0) };
+            let mut e = clip_engine(&[0, 0], &[point], &[clip(0, 6, 1000)], &a);
+            e.handle(Command::PlaySong { entry: 0 });
+            run(&mut e, 8000);
+            e.apply(Edit::SetPatternLength { pattern: 0, len: 1 });
+            e.apply(Edit::SetPatternLength { pattern: 0, len: 16 });
+            assert_eq!(first_sound(&run(&mut e, 4000)), None);
         }
 
         #[test]
