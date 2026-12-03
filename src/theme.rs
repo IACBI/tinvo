@@ -74,6 +74,9 @@ roles! {
     Entry "entry" [fg(BrightCyan)] [fg(Green)] "a song entry";
     EntryLoop "entry_loop" [fg(BrightGreen)] [fg(Blue).bold()] "a song entry in the loop region";
     Marker "marker" [fg(BrightMagenta).bold()] [fg(Magenta).bold()] "a song marker and its name";
+    Clip "clip" [fg(Cyan)] [fg(Blue)] "an audio clip's waveform in the clip view";
+    ClipStart "clip_start" [fg(BrightYellow).bold()] [fg(Magenta).bold()] "where a clip starts, in the clip view";
+    ClipSelected "clip_selected" [fg(BrightGreen)] [fg(Green).bold()] "the clip under the cursor, in the clip view";
     Warning "warning" [fg(Yellow)] [fg(Red)] "what to do when a view is empty";
     Mute "mute" [fg(Black).on(Red)] [fg(BrightWhite).on(Red)] "M of a muted track";
     Solo "solo" [fg(Black).on(Yellow)] [fg(Black).on(Yellow)] "S of a soloed track";
@@ -236,10 +239,11 @@ mod tests {
     #[test]
     fn roles_seen_side_by_side_differ_in_both_themes() {
         // Each group is drawn in one view, where its roles must tell apart.
-        let groups: [&[Role]; 3] = [
+        let groups: [&[Role]; 4] = [
             &[Role::Dim, Role::Beat, Role::Note, Role::Chord, Role::Drum, Role::Chance],
             &[Role::Dim, Role::Beat, Role::Point, Role::Value],
             &[Role::Dim, Role::Entry, Role::EntryLoop, Role::Marker],
+            &[Role::Dim, Role::Beat, Role::Entry, Role::Clip, Role::ClipStart, Role::ClipSelected, Role::Warning],
         ];
         for name in BUILT_IN {
             let theme = Theme::built_in(name).unwrap();

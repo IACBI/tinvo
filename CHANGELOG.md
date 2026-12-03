@@ -12,7 +12,13 @@ Author: 𝓐.𝓒.𝓑
   - Clips play while the song plays, not a single pattern. Inserting or removing a song entry takes its clips with it, also while playing (the clip then under the playhead plays from where it would be), and undo brings them back. New clips or a tempo change leave the clip playing as it is.
   - Export, stems and `tinvo render` include them. Their files share the project's sample budget, are never written over by an export or a save, and a WAV export is refused while one is missing.
   - An audio track takes no steps, parts, MIDI channel or MIDI out.
-  - For now clips come from `clip` lines in the project file; the clip view, to place and edit them in the editor, comes next.
+- The clip view (`'`): the song across in columns (a 16th each by default; `/` steps through 1/32 to a whole note), a row for each audio track, each clip drawn as how loud it plays in each column, in block characters, and where it starts in a colour of its own. The title names the clip under the cursor, its length, where in its file it starts, its gain and fades.
+  - `Enter` places a WAV file at the cursor, in place of a clip starting there; `Del` removes the clip under the cursor.
+  - `,` `.` move it a column; `[` `]` move its start a column, trimming its file or bringing it back so what it plays stays where it was; `{` `}` move its end by a column's time, up to its file's end; `(` `)` and `<` `>` step its fade-in and fade-out from none through 5 ms to 10 s; `-` `=` turn it down or up to the next whole decibel.
+  - Each change is an undo step, and quick repeats of one change on one clip make one step. `PgUp` `PgDn` go from clip to clip, also to one that starts in the same column as another. `Space` plays the song from the cursor's entry, and the mouse moves the cursor.
+  - A clip whose file is missing shows as `?` where it starts (unless another starts in the same column); it can be removed, not changed. The title counts the clips past their entry's end, which play nowhere.
+  - A settings file that already gives `'` to another action keeps it there, and the clip view has no key until the settings page gives it one.
+  - `a` then `0` adds an audio track. The grid's row for one says how many clips it holds.
 - An `audio` bench scenario: 16 audio tracks playing stereo clips resampled through sinc.
 
 ### Changed
