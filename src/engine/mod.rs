@@ -38,6 +38,7 @@ use crate::mix::{self, Mix, send};
 use crate::rt::AtomicF32;
 use crate::rt::mailbox::Mailbox;
 use crate::rt::spsc::{Consumer, Producer};
+use crate::stream::StreamPort;
 use crate::strip::{self, StereoStrip, Strip, track_param};
 use std::fmt;
 use std::sync::Arc;
@@ -1454,6 +1455,10 @@ struct Track {
     /// on a frame just before a tempo change, for whichever clip is there
     /// once it resolves.
     clip_mark: Option<(u16, u16, f64)>,
+    /// Its streamed clips come through lanes `2 * stream_pair` and the one
+    /// after of the engine's [`StreamPort`]: its own for good, moving with
+    /// it when tracks move or it fades out.
+    stream_pair: u16,
 }
 
 /// Whether tracks of `kind` play in stereo.
@@ -1503,6 +1508,7 @@ impl Track {
             clip_next: 0,
             clip_onset: None,
             clip_mark: None,
+            stream_pair: 0,
         }
     }
 
@@ -1911,6 +1917,8 @@ pub struct Engine {
     /// under the playhead.
     clips_pending: u64,
     clips_moved: bool,
+    /// Where audio tracks' streamed clips come from (none until attached).
+    streams: StreamPort,
 }
 
 /// What brings the song to where [`Engine::resolve_clips`] looks.
@@ -1939,7 +1947,8 @@ impl Engine {
     pub fn new(sample_rate: f32, shared: Arc<Shared>, commands: Option<Consumer<Command>>) -> Box<Self> {
         crate::sample::init();
         crate::dsp::wavetable::prepare();
-        let tracks: Vec<Track> = (0..MAX_TRACKS).map(|_| Track::new(InstrumentKind::Synth, sample_rate)).collect();
+        let track = |pair: usize| Track { stream_pair: pair as u16, ..Track::new(InstrumentKind::Synth, sample_rate) };
+        let tracks: Vec<Track> = (0..MAX_TRACKS).map(track).collect();
         Box::new(Self {
             sample_rate,
             now: 0,
@@ -1972,9 +1981,7 @@ impl Engine {
             group_count: 0,
             route_l: [0.0; BLOCK],
             route_r: [0.0; BLOCK],
-            fading: (0..MAX_FADING)
-                .map(|_| Fading { track: Track::new(InstrumentKind::Synth, sample_rate), left: 0 })
-                .collect(),
+            fading: (0..MAX_FADING).map(|i| Fading { track: track(MAX_TRACKS + i), left: 0 }).collect(),
             fading_count: 0,
             fade_frames: ((REMOVE_FADE_TIME * sample_rate) as u32).max(1),
             fade_buf: [0.0; BLOCK],
@@ -2019,6 +2026,7 @@ impl Engine {
             entry_began: 0,
             clips_pending: 0,
             clips_moved: false,
+            streams: StreamPort::none(),
         })
     }
 
@@ -2420,6 +2428,33 @@ impl Engine {
                 self.held_count -= 1;
             } else {
                 k += 1;
+            }
+        }
+    }
+
+    /// Streams audio tracks' long clips through `port` (an offline render's
+    /// reads blocks as they are needed).
+    pub fn attach_streams(&mut self, port: StreamPort) {
+        self.streams = port;
+    }
+
+    /// The first streamed block an offline render could not read, with why.
+    pub fn stream_error(&self) -> Option<&str> {
+        self.streams.error()
+    }
+
+    /// Asks for what every audio track's streamed voices need, playing or
+    /// fading out, and lets go of what other tracks asked for.
+    fn sync_streams(&mut self) {
+        let Self { tracks, fading, streams, .. } = self;
+        for t in tracks.iter_mut().chain(fading.iter_mut().map(|f| &mut f.track)) {
+            let pair = usize::from(t.stream_pair);
+            match t.instrument.player() {
+                Some(p) => p.sync(streams, pair),
+                None => {
+                    streams.stop(2 * pair);
+                    streams.stop(2 * pair + 1);
+                }
             }
         }
     }
@@ -4471,6 +4506,8 @@ impl Engine {
             self.commands = Some(rx);
         }
         self.settle_clips();
+        self.streams.begin();
+        self.sync_streams();
         self.plan_latency();
         self.midi.latency = self.latency() as u64;
         if first {
@@ -4904,6 +4941,7 @@ impl Engine {
             fade_buf,
             retired,
             stereo_buf,
+            streams,
             ..
         } = self;
         let tracks = &mut tracks[..*track_count];
@@ -4918,7 +4956,7 @@ impl Engine {
         for ((t, buf), st) in tracks.iter_mut().zip(track_bufs.iter_mut()).zip(track_stereo.iter_mut()) {
             if t.instrument.is_stereo() {
                 let st = &mut st[2 * a..2 * b];
-                t.instrument.render_stereo(st);
+                t.instrument.render_stereo(st, streams, usize::from(t.stream_pair));
                 let k = &mut t.sends[send::KEY];
                 if k.current() != 0.0 || k.target() != 0.0 {
                     for (y, f) in key.iter_mut().zip(st.chunks_exact(2)) {
@@ -4984,7 +5022,7 @@ impl Engine {
                 let st = &mut stereo_buf[..2 * n];
                 let (live, rest) = st.split_at_mut(2 * sounding);
                 rest.fill(0.0);
-                f.track.instrument.render_stereo(live);
+                f.track.instrument.render_stereo(live, streams, usize::from(f.track.stream_pair));
                 f.track.strip.process(live, key);
                 if !f.track.chain.is_empty() || f.track.align.is_active() {
                     f.track.chain.process(live, key, &mut |x| retire_insert(retired, x));
@@ -10217,6 +10255,72 @@ mod tests {
             let mut e = clip_engine(&[0], &[Edit::SetPatternLength { pattern: 0, len: 4 }], &[clip(0, 30, 1000)], &a);
             e.handle(Command::PlaySong { entry: 0 });
             assert_eq!(first_sound(&run(&mut e, ENTRY)), None);
+        }
+
+        /// The left channel of `e` playing `frames`, the streamer reading
+        /// after each callback of `size`.
+        fn streamed_run(e: &mut Engine, streamer: &crate::stream::Streamer, frames: usize, size: usize) -> Vec<f32> {
+            let mut out = Vec::with_capacity(2 * frames);
+            while out.len() < 2 * frames {
+                out.extend(run(e, size.min(frames - out.len() / 2)));
+                streamer.step();
+            }
+            out
+        }
+
+        #[test]
+        fn a_streamed_clip_plays_on_the_song_as_one_in_memory_does() {
+            let streamer = crate::stream::Streamer::manual();
+            let n = 3 * ENTRY;
+            let data = vec![signal(n), signal(n).into_iter().rev().collect()];
+            let (st, mem) = crate::clip::testing::both("engine-song.wav", data, 44_100, &streamer);
+            // The second clip cuts the first off, from further into the file.
+            let clips = [clip(0, 5, n), ClipData { start: 20_000, ..clip(1, 30, n - 20_000) }];
+            let play = |a: &Arc<ClipAudio>, streamed: bool| {
+                let mut e = clip_engine(&[0, 0, 0], &[], &clips, a);
+                if streamed {
+                    e.attach_streams(streamer.port());
+                }
+                e.handle(Command::PlaySong { entry: 0 });
+                streamed_run(&mut e, &streamer, 3 * ENTRY, 512)
+            };
+            let (whole, streamed) = (play(&mem, false), play(&st, true));
+            assert!(first_sound(&whole).is_some());
+            assert!(whole == streamed, "the same frames");
+            assert_eq!(streamer.stats().dropouts(), 0);
+        }
+
+        #[test]
+        fn a_track_streaming_as_it_goes_lets_go_of_its_lanes_once_faded() {
+            let streamer = crate::stream::Streamer::manual();
+            let n = 3 * ENTRY;
+            let (st, _) = crate::clip::testing::both("engine-gone.wav", vec![signal(n)], 48_000, &streamer);
+            let mut e = clip_engine(&[0, 0, 0], &[], &[clip(0, 0, n)], &st);
+            e.attach_streams(streamer.port());
+            e.handle(Command::PlaySong { entry: 0 });
+            streamed_run(&mut e, &streamer, crate::stream::HEAD + 2 * crate::stream::BLOCK, 512);
+            let lanes = |e: &Engine| (0..crate::stream::LANES).filter(|&l| e.streams.epoch(l) != 0).count();
+            assert_eq!(lanes(&e), 1, "the clip streams");
+            let pair = e.tracks[0].stream_pair;
+            e.apply(Edit::RemoveTrack(0));
+            assert!(e.fading.iter().any(|f| f.track.stream_pair == pair), "it fades out with its lanes");
+            streamed_run(&mut e, &streamer, 100, 100);
+            assert_eq!(lanes(&e), 1, "still fading");
+            let fade = e.fade_frames as usize;
+            streamed_run(&mut e, &streamer, fade + 512, 512);
+            assert_eq!(lanes(&e), 0, "faded out");
+            // However tracks come and go, each keeps lanes of its own.
+            for k in 0..40u8 {
+                e.apply(if k % 3 == 2 {
+                    Edit::RemoveTrack(k % 2)
+                } else {
+                    Edit::InsertTrack { index: k % 4, kind: InstrumentKind::Audio }
+                });
+            }
+            let mut pairs: Vec<u16> =
+                e.tracks.iter().map(|t| t.stream_pair).chain(e.fading.iter().map(|f| f.track.stream_pair)).collect();
+            pairs.sort_unstable();
+            assert!(pairs.iter().copied().eq(0..(MAX_TRACKS + MAX_FADING) as u16));
         }
     }
 }

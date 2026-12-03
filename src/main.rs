@@ -267,7 +267,8 @@ fn cmd_render(args: &[String]) -> Result<(), String> {
     if !errors.is_empty() {
         return Err(format!("cannot load samples:\n  {}", errors.join("\n  ")));
     }
-    let (clips, errors) = project.load_clips(&bank);
+    // An export reads streamed files itself: no reader thread.
+    let (clips, errors) = project.load_clips(&bank, &tinvo::stream::Streamer::manual());
     if !errors.is_empty() {
         return Err(format!("cannot load clips:\n  {}", errors.join("\n  ")));
     }

@@ -36,6 +36,7 @@ use tinvo::record::{Meter, capture_into};
 use tinvo::rt::mailbox::Mailbox;
 use tinvo::rt::spsc::{self, Consumer, Producer};
 use tinvo::sample::Sample;
+use tinvo::stream::Streamer;
 use tinvo::strip::{sp, track_param, track_param_count};
 
 struct Counting;
@@ -923,16 +924,86 @@ fn clips() -> usize {
     calls
 }
 
+/// Audio tracks streaming long clips from disk while their lists are
+/// replaced, the song stops, starts and loops, and tracks come and go, the
+/// reader keeping up sometimes and falling behind at others.
+fn streamed_clips() -> usize {
+    let mut p = Project::new();
+    let ok = |r: Result<Edit, _>| r.map(drop).unwrap();
+    for i in 0..3 {
+        ok(p.apply(Edit::InsertSongEntry { index: i, pattern: 0 }));
+    }
+    ok(p.apply(Edit::SetLoop(Some((0, 2)))));
+    // Entries of four seconds: a clip plays further than the reader reads ahead.
+    ok(p.apply(Edit::SetTempo(60.0)));
+    for _ in 0..3 {
+        ok(p.apply(Edit::AddTrack(InstrumentKind::Audio)));
+    }
+    let dir = std::env::temp_dir().join(format!("tinvo-realtime-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("long.wav");
+    let mut rng = Rng::new(11);
+    let frames = 400_000;
+    let data: Vec<f32> = (0..2 * frames).map(|_| rng.bipolar() * 0.5).collect();
+    let mut w = tinvo::wav::FileWriter::create(&path, 2, 44_100, tinvo::wav::SampleFormat::Float32).unwrap();
+    w.write(&data).unwrap();
+    w.finish().unwrap();
+    let streamer = Streamer::manual();
+    let mut file = std::fs::File::open(&path).unwrap();
+    let info = tinvo::wav::read_info(&mut file).unwrap();
+    let audio = Arc::new(ClipAudio::streamed(&path, file, info, &streamer).unwrap());
+    let list = |shift: u16| {
+        let clips = [
+            ClipData { start: u64::from(shift % 8) * 1000, ..ClipData::new("a.wav".into(), 0, shift % 30, 400_000) },
+            ClipData { fade_in: 500, fade_out: 500, ..ClipData::new("a.wav".into(), 2, 50 + shift % 30, 90_000) },
+        ];
+        let a = Arc::clone(&audio);
+        Some(ClipList::build(&clips, move |_| Some(Arc::clone(&a))))
+    };
+    let mut rig = Rig::new(&p);
+    rig.engine.attach_streams(streamer.port());
+    for t in 0..3u8 {
+        rig.send(Command::SetClips { track: t, clips: list(u16::from(t)) });
+    }
+    rig.send(Command::PlaySong { entry: 0 });
+    let mut calls = 0;
+    for k in 0..2000usize {
+        // A stretch with the reader stalled from the song's start.
+        let stalled = (1000..1600).contains(&k);
+        if k == 1000 {
+            rig.send(Command::PlaySong { entry: 0 });
+        }
+        if !stalled && k % 50 == 49 {
+            let track = (k / 50 % 3) as u8;
+            rig.send(match k / 50 % 6 {
+                0 | 1 => Command::SetClips { track, clips: list(k as u16) },
+                2 => Command::Stop,
+                3 => Command::PlaySong { entry: (k % 3) as u16 },
+                4 => Command::Edit(Edit::RemoveTrack(track)),
+                _ => Command::Edit(Edit::InsertTrack { index: track, kind: InstrumentKind::Audio }),
+            });
+        }
+        calls += rig.callback();
+        if !stalled {
+            streamer.step();
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(streamer.stats().dropouts() > 0, "the reader fell behind");
+    calls
+}
+
 /// A check: how often the allocator was called while armed.
 type Check = fn() -> usize;
 
 fn main() {
-    let checks: [(&str, Check); 12] = [
+    let checks: [(&str, Check); 13] = [
         ("the demo song", demo_song),
         ("every strip stage, bus and ramp, with a sample", heavy_song),
         ("as many tracks as a project holds, likewise", full_song),
         ("edits, samples, effects and transport commands while playing", edits_while_playing),
         ("audio clips replaced, moved and cut while playing", clips),
+        ("long audio clips streamed from disk", streamed_clips),
         ("live notes", live_notes),
         ("recording notes and count-ins", recording_notes),
         ("MIDI out and its clock", midi_out),
