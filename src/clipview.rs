@@ -416,6 +416,7 @@ pub fn describe(c: &ClipData, a: Option<&ClipAudio>) -> String {
     };
     let gain =
         if c.gain_db <= crate::engine::VOLUME.min { "silent".to_string() } else { format!("{:+.1} dB", c.gain_db) };
+    let name = if a.stream().is_some() { format!("{name} (streamed)") } else { name };
     format!(
         "{name} · {} from {} · {gain} · fades {} / {}",
         time(played(c, a)),

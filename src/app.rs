@@ -39,6 +39,7 @@ use crate::rt::mailbox::Mailbox;
 use crate::rt::spsc::{self, Consumer, Producer};
 use crate::sample::{self as sample_mod, Bank, Sample};
 use crate::settings::{self as settings_mod, MidiOut, OPTIONS, Recording, Settings};
+use crate::stream::{StreamPort, Streamer};
 use crate::strip::{self, track_param};
 use crate::theme::{self as theme_mod, Role, Theme};
 use crate::tui::term::Wake;
@@ -938,6 +939,10 @@ pub struct App {
     bank: HashMap<String, Arc<Sample>>,
     /// The clips' audio, by path; it shares the samples' budget.
     clip_bank: ClipBank,
+    /// Reads the long clip files that stream, for the engine.
+    streamer: Arc<Streamer>,
+    /// The streamer's dropouts and read failures last reported.
+    stream_seen: (u32, u32),
     undo: VecDeque<Change>,
     redo: Vec<Change>,
     /// The bytes of plugin states the history keeps beyond the project's:
@@ -1209,6 +1214,8 @@ impl App {
             clipboard: None,
             bank: HashMap::new(),
             clip_bank: ClipBank::new(),
+            streamer: Arc::new(Streamer::new()),
+            stream_seen: (0, 0),
             undo: VecDeque::new(),
             redo: Vec::new(),
             state_budget: HISTORY_STATE_BYTES,
@@ -1934,12 +1941,9 @@ impl App {
     }
 
     /// What the clips the tracks play cost of the budget the samples share
-    /// ([`ClipAudio::cost`]), each file once.
+    /// ([`crate::clip::cost`]).
     fn clips_used(&self) -> usize {
-        let mut paths: Vec<&str> = self.project.tracks.iter().flat_map(TrackData::clip_paths).collect();
-        paths.sort_unstable();
-        paths.dedup();
-        paths.iter().filter_map(|p| self.clip_bank.get(*p)).map(|a| a.cost()).sum()
+        crate::clip::cost(self.project.tracks.iter().flat_map(|t| t.clips.iter()), &self.clip_bank)
     }
 
     /// Reads again the files the tracks play that are not loaded (let go to
@@ -1951,19 +1955,22 @@ impl App {
         paths.sort_unstable();
         paths.dedup();
         let (loaded, wanted): (Vec<&str>, Vec<&str>) = paths.into_iter().partition(|p| self.bank.contains_key(*p));
-        let mut used: usize = loaded.iter().filter_map(|p| self.bank.get(*p)).map(|s| s.frames()).sum();
+        let mut samples_used: usize = loaded.iter().filter_map(|p| self.bank.get(*p)).map(|s| s.frames()).sum();
         let mut clips: Vec<&str> = self.project.tracks.iter().flat_map(TrackData::clip_paths).collect();
         clips.sort_unstable();
         clips.dedup();
-        let (clips_loaded, clips_wanted): (Vec<&str>, Vec<&str>) =
-            clips.into_iter().partition(|p| self.clip_bank.contains_key(*p));
-        used += clips_loaded.iter().filter_map(|p| self.clip_bank.get(*p)).map(|a| a.cost()).sum::<usize>();
+        let clips_wanted: Vec<&str> = clips.into_iter().filter(|p| !self.clip_bank.contains_key(*p)).collect();
+        let mut used = samples_used + self.clips_used();
+        // What the loaded clips and the ones loaded here take, as they will.
+        let mut bank = self.clip_bank.clone();
+        let every = || self.project.tracks.iter().flat_map(|t| t.clips.iter());
         let (mut got, mut failed) = (Vec::new(), Vec::new());
         for p in wanted {
             let left = sample_mod::PROJECT_FRAMES.saturating_sub(used).min(sample_mod::MAX_FRAMES);
             match sample_mod::load_within(Path::new(p), left) {
                 Ok(s) => {
                     used += s.frames();
+                    samples_used += s.frames();
                     got.push((p.to_string(), Arc::new(s)));
                 }
                 Err(e) => failed.push((p.to_string(), e)),
@@ -1971,10 +1978,21 @@ impl App {
         }
         let mut got_clips = Vec::new();
         for p in clips_wanted {
-            match crate::clip::load_within(Path::new(p), sample_mod::PROJECT_FRAMES.saturating_sub(used)) {
+            let left = sample_mod::PROJECT_FRAMES.saturating_sub(used);
+            match crate::clip::load_within(Path::new(p), left, &self.streamer) {
                 Ok(a) => {
-                    used += a.cost();
-                    got_clips.push((p.to_string(), Arc::new(a)));
+                    bank.insert(p.to_string(), Arc::new(a));
+                    let now = samples_used + crate::clip::cost(every(), &bank);
+                    if now > sample_mod::PROJECT_FRAMES {
+                        bank.remove(p);
+                        failed.push((
+                            p.to_string(),
+                            format!("the starts of its clips take more than the {left} values left"),
+                        ));
+                        continue;
+                    }
+                    used = now;
+                    got_clips.push((p.to_string(), Arc::clone(&bank[p])));
                 }
                 Err(e) => failed.push((p.to_string(), e)),
             }
@@ -2237,10 +2255,17 @@ impl App {
         self.project.clip_lists(&self.clip_bank)
     }
 
-    /// Adds already-loaded clip audio (as from [`Project::load_clips`]).
-    pub fn with_clips(mut self, clips: ClipBank) -> Self {
+    /// Adds already-loaded clip audio (as from [`Project::load_clips`]),
+    /// the long files streamed by `streamer`, which then streams for it.
+    pub fn with_clips(mut self, clips: ClipBank, streamer: Arc<Streamer>) -> Self {
         self.clip_bank.extend(clips);
+        self.streamer = streamer;
         self
+    }
+
+    /// What streams its long clip files.
+    pub fn streamer(&self) -> &Streamer {
+        &self.streamer
     }
 
     /// Sends what track `i` plays of the bank's samples to the engine.
@@ -2736,11 +2761,8 @@ impl App {
         let mut keys: Vec<&str> = meta.tracks.iter().flat_map(TrackMeta::sample_paths).collect();
         keys.sort_unstable();
         keys.dedup();
-        let mut clips: Vec<&str> = meta.tracks.iter().flat_map(TrackMeta::clip_paths).collect();
-        clips.sort_unstable();
-        clips.dedup();
         let samples: usize = keys.iter().filter_map(|k| self.bank.get(*k)).map(|s| s.frames()).sum();
-        samples + clips.iter().filter_map(|k| self.clip_bank.get(*k)).map(|a| a.cost()).sum::<usize>() <= budget
+        samples + crate::clip::cost(meta.tracks.iter().flat_map(|t| t.clips.iter()), &self.clip_bank) <= budget
     }
 
     fn after_history_move(&mut self, c: &Change, verb: &str) {
@@ -2948,6 +2970,23 @@ impl App {
     }
 
     /// Writes the autosave when unsaved edits are due.
+    /// Says when a streamed clip dropped out or its file failed to read.
+    fn tick_streams(&mut self) {
+        let s = self.streamer.stats();
+        let now = (s.dropouts(), s.errors());
+        if now == self.stream_seen {
+            return;
+        }
+        if now.1 != self.stream_seen.1 {
+            if let Some(why) = s.last_error() {
+                self.set_status(format!("Cannot read a streamed clip: {why}"));
+            }
+        } else {
+            self.set_status(format!("A streamed clip dropped out: the disk read too slowly ({} so far)", now.0));
+        }
+        self.stream_seen = now;
+    }
+
     fn tick_autosave(&mut self, now: Instant) {
         if self.dirty && self.autosave.due(self.revision, now) {
             self.write_autosave(now);
@@ -2988,6 +3027,7 @@ impl App {
         self.tick_autosave(Instant::now());
         self.tick_recording();
         self.tick_plugins();
+        self.tick_streams();
         // A plugin's change that came after a quit with nothing unsaved
         // asks first.
         if self.quit && self.dirty && !self.quit_confirmed {
@@ -6061,6 +6101,11 @@ impl App {
         if let Some(why) = crate::clip::list_problem(&clips) {
             return self.set_status(format!("Cannot do that: {why}"));
         }
+        // A streamed clip's new start is read into memory.
+        let budget = sample_mod::PROJECT_FRAMES;
+        if what == Nudge::Start && self.project_cost(t, &clips, &self.clip_bank) > budget.max(self.project_cost_now()) {
+            return self.set_status("Cannot trim: the clip's new start takes more memory than the project has left");
+        }
         let (name, kind) = match what {
             Nudge::Move => ("move clip", 0),
             Nudge::Start | Nudge::End => ("trim clip", if what == Nudge::Start { 1 } else { 2 }),
@@ -6120,23 +6165,23 @@ impl App {
         });
     }
 
-    /// What the project's samples and clip files would take of their budget,
-    /// each once, were audio track `track` to hold `clips`, leaving out the
-    /// file at `except`: a file only a replaced clip plays is not counted.
-    fn files_used(&self, track: usize, clips: &[ClipData], except: &str) -> usize {
+    /// What the project's samples and clips take of their budget now.
+    fn project_cost_now(&self) -> usize {
+        self.project_cost(usize::MAX, &[], &self.clip_bank)
+    }
+
+    /// What the project's samples and clips would take of their budget were
+    /// audio track `track` to hold `clips`, with the clip audio `bank`
+    /// holds ([`crate::clip::cost`]): a file only a replaced clip plays,
+    /// or one `bank` leaves out, is not counted.
+    fn project_cost(&self, track: usize, clips: &[ClipData], bank: &ClipBank) -> usize {
         let mut samples: Vec<&str> = self.project.tracks.iter().flat_map(TrackData::sample_paths).collect();
         samples.sort_unstable();
         samples.dedup();
         let tracks = self.project.tracks.iter().enumerate().filter(|&(i, _)| i != track);
-        let mut others: Vec<&str> = tracks
-            .flat_map(|(_, t)| t.clip_paths())
-            .chain(clips.iter().map(|c| c.path.as_str()))
-            .filter(|&k| k != except)
-            .collect();
-        others.sort_unstable();
-        others.dedup();
+        let others = tracks.flat_map(|(_, t)| t.clips.iter()).chain(clips);
         samples.iter().filter_map(|k| self.bank.get(*k)).map(|s| s.frames()).sum::<usize>()
-            + others.iter().filter_map(|k| self.clip_bank.get(*k)).map(|a| a.cost()).sum::<usize>()
+            + crate::clip::cost(others, bank)
     }
 
     /// Places the WAV file at `text` on audio track `track`, whole, at the
@@ -6163,14 +6208,25 @@ impl App {
         if clips.len() >= crate::clip::MAX_CLIPS {
             return Err(format!("Cannot place the clip: a track holds at most {} clips", crate::clip::MAX_CLIPS));
         }
-        let used = self.files_used(track, &clips, &key);
-        let audio = crate::clip::load_within(&path, sample_mod::PROJECT_FRAMES.saturating_sub(used))
-            .map_err(|e| format!("Cannot place the clip: {e}"))?;
+        // Read again: what the file takes now counts, not what it took.
+        let mut bank = self.clip_bank.clone();
+        bank.remove(&key);
+        let used = self.project_cost(track, &clips, &bank);
+        let left = sample_mod::PROJECT_FRAMES.saturating_sub(used);
+        let audio =
+            crate::clip::load_within(&path, left, &self.streamer).map_err(|e| format!("Cannot place the clip: {e}"))?;
         let clip = ClipData::new(key.clone(), at.0, at.1, audio.frames() as u64);
         clips.insert(clips.partition_point(|c| c.at() < at), clip.clone());
         if let Some(why) = crate::clip::list_problem(&clips) {
             return Err(format!("Cannot place the clip: {why}"));
         }
+        bank.insert(key.clone(), Arc::new(audio));
+        if self.project_cost(track, &clips, &bank) > sample_mod::PROJECT_FRAMES {
+            return Err(format!(
+                "Cannot place the clip: the starts of the clips on it take more than the {left} values left"
+            ));
+        }
+        let audio = Arc::clone(&bank[&key]);
         let channels = if audio.channels() > 1 { "stereo" } else { "mono" };
         let status = format!(
             "Placed {} · {} Hz {channels} · entry {}, pulse {}",
@@ -6179,7 +6235,7 @@ impl App {
             e + 1,
             p
         );
-        self.clip_bank.insert(key.clone(), Arc::new(audio));
+        self.clip_bank.insert(key.clone(), audio);
         for i in 0..self.track_count() {
             if i != track && self.project.tracks[i].clip_paths().any(|p| p == key) {
                 self.send_clips(i);
@@ -8295,6 +8351,7 @@ pub fn start_audio(
     project: &Project,
     samples: &[Option<Arc<SampleMap>>],
     clips: Vec<Option<Box<ClipList>>>,
+    streams: StreamPort,
     config: &StreamConfig,
     live: Option<&Arc<Mailbox<Message>>>,
     midi_out: Option<&OutSlot>,
@@ -8339,6 +8396,7 @@ pub fn start_audio(
         for (track, list) in clips.into_iter().enumerate() {
             engine.set_clips(track, list);
         }
+        engine.attach_streams(streams);
         EngineCallback { engine, shared: cb_shared, sample_rate: sample_rate as f32, load: 0.0 }
     })?;
     let sr = stream.info().sample_rate;
@@ -8405,17 +8463,24 @@ impl Output {
         app.audio_config = self.config.clone();
         let samples = app.track_samples();
         let clips = app.track_clips();
-        let (stream, link, sr) =
-            match start_audio(&app.project, &samples, clips, &config, self.live.as_ref(), self.midi_out.as_ref()) {
-                Ok(v) => v,
-                Err(e) => {
-                    // The old engine's instances are home: their states are
-                    // kept before they go, as for a device lost.
-                    app.audio_failed(e.clone());
-                    app.audio_label = "audio offline".into();
-                    return Err(e);
-                }
-            };
+        let (stream, link, sr) = match start_audio(
+            &app.project,
+            &samples,
+            clips,
+            app.streamer.port(),
+            &config,
+            self.live.as_ref(),
+            self.midi_out.as_ref(),
+        ) {
+            Ok(v) => v,
+            Err(e) => {
+                // The old engine's instances are home: their states are
+                // kept before they go, as for a device lost.
+                app.audio_failed(e.clone());
+                app.audio_label = "audio offline".into();
+                return Err(e);
+            }
+        };
         let info = stream.info();
         let ll = if info.low_latency { " LL" } else { "" };
         let label = format!("{} {} Hz{ll}", info.backend, sr);
@@ -8764,14 +8829,15 @@ pub unsafe fn run(
     screen.invalidate();
 
     let (samples, mut errors) = project.load_samples();
-    let (clips, clip_errors) = project.load_clips(&samples);
+    let streamer = Arc::new(Streamer::new());
+    let (clips, clip_errors) = project.load_clips(&samples, &streamer);
     errors.extend(clip_errors);
     if let Some(first) = errors.first() {
         message = format!("{} sample or clip file(s) missing, e.g. {first}", errors.len());
     }
     let mut app = App::new(project, path, None, 48_000, "no audio".into())
         .with_bank(samples)
-        .with_clips(clips)
+        .with_clips(clips, streamer)
         .with_settings(settings)
         .with_settings_file(settings_path);
     if recovered || midi {
@@ -14271,6 +14337,49 @@ mod tests {
     }
 
     #[test]
+    fn a_long_clip_file_streams_and_its_dropouts_are_reported() {
+        let dir = std::env::temp_dir().join(format!("tinvo-stream-app-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let long = dir.join("long.wav");
+        let frames = (crate::stream::STREAM_VALUES / 2 + 1) as usize;
+        wav::write_file(&long, &vec![0.25; 2 * frames], 2, 48_000, SampleFormat::Pcm16).unwrap();
+        let mut p = Project::new();
+        p.song = vec![0];
+        let mut a = App::new(p, None, None, 48_000, "test".into());
+        a.streamer = Arc::new(Streamer::manual());
+        a.edit(Edit::AddTrack(InstrumentKind::Audio));
+        keys(&mut a, &[Key::Char('\'')]);
+        a.mode = Mode::Prompt(PromptKind::PlaceClip, long.display().to_string());
+        keys(&mut a, &[Key::Enter]);
+        let key = a.project.tracks[0].clips[0].path.clone();
+        assert!(a.clip_bank[&key].stream().is_some(), "{:?}", a.status_text());
+        assert!(
+            a.status_text().is_some_and(|s| s.starts_with("Placed long.wav (streamed) · 43.69 s")),
+            "{:?}",
+            a.status_text()
+        );
+        // Only the clip's start counts against the budget.
+        assert_eq!(a.clips_used(), crate::stream::head_cost(2));
+        // A dropout, then a file that fails, are said.
+        let port = a.streamer.port();
+        port.dropout();
+        a.tick();
+        assert_eq!(a.status_text(), Some("A streamed clip dropped out: the disk read too slowly (1 so far)"));
+        a.tick();
+        std::fs::OpenOptions::new().write(true).open(&long).unwrap().set_len(1000).unwrap();
+        let source = Arc::clone(a.clip_bank[&key].stream().unwrap());
+        assert!(source.head(4800).is_err());
+        a.tick();
+        assert!(
+            a.status_text().is_some_and(|s| s.starts_with("Cannot read a streamed clip: ")),
+            "{:?}",
+            a.status_text()
+        );
+        drop(source);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn clip_keys_stay_on_the_clip_they_change() {
         let dir = std::env::temp_dir().join(format!("tinvo-clipkeys-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -14296,9 +14405,12 @@ mod tests {
         // budget; one another clip still plays is.
         let (one_key, two_key) = (a.project.tracks[0].clips[0].path.clone(), a.project.tracks[0].clips[1].path.clone());
         let only_a = a.project.tracks[0].clips[..1].to_vec();
-        assert_eq!(a.files_used(0, &only_a, "new"), 48_000);
-        assert_eq!(a.files_used(0, &a.project.tracks[0].clips, &one_key), 24_000);
-        assert_eq!(a.files_used(0, &[], &two_key), 0);
+        assert_eq!(a.project_cost(0, &only_a, &a.clip_bank), 48_000);
+        let mut without = a.clip_bank.clone();
+        without.remove(&one_key);
+        assert_eq!(a.project_cost(0, &a.project.tracks[0].clips, &without), 24_000);
+        assert_eq!(a.project_cost(0, &[], &a.clip_bank), 0);
+        assert!(a.clip_bank.contains_key(&two_key));
         // End trims on A stay on A, though its end lies under B.
         let steps = a.undo.len();
         a.clip_cursor = (0, 0);

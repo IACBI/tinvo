@@ -475,17 +475,32 @@ pub fn read_info<R: Read + Seek>(r: &mut R) -> Result<Info, WavError> {
 /// hands each block to `sink` as interleaved samples. Integer samples
 /// come out in `[-1, 1)`, except that 32-bit ones near full scale round to
 /// exactly 1.0 in `f32`; float samples come out as stored.
-pub fn read_samples<R: Read + Seek>(r: &mut R, info: &Info, mut sink: impl FnMut(&[f32])) -> Result<(), WavError> {
+pub fn read_samples<R: Read + Seek>(r: &mut R, info: &Info, sink: impl FnMut(&[f32])) -> Result<(), WavError> {
+    read_range(r, info, 0, info.frames, sink)
+}
+
+/// [`read_samples`] for `frames` frames from frame `from` (both within
+/// `info.frames`).
+pub fn read_range<R: Read + Seek>(
+    r: &mut R,
+    info: &Info,
+    from: u64,
+    frames: u64,
+    mut sink: impl FnMut(&[f32]),
+) -> Result<(), WavError> {
     // Blocks are sized in bytes, not frames: one frame may be up to 64 KiB
     // (the block-align field's limit), and 4096 such frames are 256 MiB.
     const BLOCK_BYTES: usize = 1 << 16;
     let (width, align) = (info.width(), info.block_align());
+    if from.checked_add(frames).is_none_or(|end| end > info.frames) {
+        return Err(WavError::Malformed("frames past the end of the audio"));
+    }
     let block_frames = (BLOCK_BYTES / align).max(1) as u64;
-    let block_frames = block_frames.min(info.frames) as usize;
-    r.seek(SeekFrom::Start(info.data_offset)).map_err(io_error)?;
+    let block_frames = block_frames.min(frames) as usize;
+    r.seek(SeekFrom::Start(info.data_offset + from * align as u64)).map_err(io_error)?;
     let mut bytes = vec![0u8; block_frames * align];
     let mut out = Vec::with_capacity(block_frames * usize::from(info.channels));
-    let mut left = info.frames;
+    let mut left = frames;
     while left > 0 {
         let n = left.min(block_frames as u64) as usize;
         let b = &mut bytes[..n * align];

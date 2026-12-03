@@ -348,6 +348,24 @@ fn sinc_table() -> &'static [[f32; SINC_TAPS]; SINC_PHASES + 1] {
     })
 }
 
+/// Windowed-sinc interpolation as [`Sample::sinc`] has it, from the
+/// [`SINC_TAPS`] frames around a position (the frame before it at index
+/// `SINC_TAPS / 2 - 1`), `frac` (`0 <= frac < 1`) of a frame past that
+/// one.
+#[inline]
+pub fn sinc_taps(d: &[f32; SINC_TAPS], frac: f64) -> f32 {
+    let phase = frac * SINC_PHASES as f64;
+    let p = (phase as usize).min(SINC_PHASES - 1);
+    let t = (phase - p as f64) as f32;
+    let table = sinc_table();
+    let (a, b) = (&table[p], &table[p + 1]);
+    let mut acc = 0.0;
+    for k in 0..SINC_TAPS {
+        acc += d[k] * (a[k] + (b[k] - a[k]) * t);
+    }
+    acc
+}
+
 /// Builds the interpolation tables now (call off the audio thread).
 pub fn init() {
     sinc_table();

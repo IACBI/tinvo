@@ -103,6 +103,7 @@ use crate::instrument::zone::{MAX_ZONES, Mode, Placement, Trigger};
 use crate::instrument::{InstrumentKind, ParamSpec, SampleMap};
 use crate::mix::{MIX_PARAMS, mix_param_since, mp, send};
 use crate::sample::Bank;
+use crate::stream::Streamer;
 use crate::strip::{sp, track_param, track_param_count, track_param_since};
 use std::fmt::{self, Write as _};
 use std::path::Path;
@@ -278,8 +279,14 @@ impl TrackData {
     /// The engine's list of an audio track's clips, with what `bank` holds
     /// of their files; `None` for a track that has none.
     pub fn clip_list(&self, bank: &ClipBank) -> Option<Box<ClipList>> {
+        self.clip_list_with(bank, true)
+    }
+
+    /// [`TrackData::clip_list`], with the heads of streamed clips only if
+    /// `heads` ([`ClipList::build_with`]).
+    pub fn clip_list_with(&self, bank: &ClipBank, heads: bool) -> Option<Box<ClipList>> {
         (self.kind == InstrumentKind::Audio && !self.clips.is_empty())
-            .then(|| ClipList::build(&self.clips, |p| bank.get(p).map(Arc::clone)))
+            .then(|| ClipList::build_with(&self.clips, |p| bank.get(p).map(Arc::clone), heads))
     }
 
     pub fn new(kind: InstrumentKind) -> Self {
@@ -2322,24 +2329,35 @@ impl Project {
     /// Loads every file the clips play, each once, holding at most what
     /// the project's budget leaves after the samples in `samples`. Returns
     /// those that loaded, by path, and why the others did not.
-    pub fn load_clips(&self, samples: &Bank) -> (ClipBank, Vec<String>) {
+    pub fn load_clips(&self, samples: &Bank, streamer: &Streamer) -> (ClipBank, Vec<String>) {
         // Their frames, as the editor counts them when it loads either.
         let used: usize = samples.values().map(|s| s.frames()).sum();
-        self.load_clips_within(crate::sample::PROJECT_FRAMES.saturating_sub(used))
+        self.load_clips_within(crate::sample::PROJECT_FRAMES.saturating_sub(used), streamer)
     }
 
-    /// [`Project::load_clips`], holding at most `budget` values together.
-    pub fn load_clips_within(&self, budget: usize) -> (ClipBank, Vec<String>) {
+    /// [`Project::load_clips`], holding at most `budget` values together
+    /// ([`crate::clip::cost`]: the files in memory, and the starts of the
+    /// clips on streamed ones). Long files are streamed by `streamer`.
+    pub fn load_clips_within(&self, budget: usize, streamer: &Streamer) -> (ClipBank, Vec<String>) {
         let (mut bank, mut errors, mut tried) = (ClipBank::new(), Vec::new(), std::collections::HashSet::new());
-        let mut left = budget;
+        let clips = || self.tracks.iter().flat_map(|t| t.clips.iter());
+        let mut used = 0;
         for path in self.tracks.iter().flat_map(TrackData::clip_paths) {
             if !tried.insert(path) {
                 continue;
             }
-            match crate::clip::load_within(Path::new(path), left) {
+            let left = budget.saturating_sub(used);
+            match crate::clip::load_within(Path::new(path), left, streamer) {
                 Ok(a) => {
-                    left -= a.cost();
                     bank.insert(path.to_string(), Arc::new(a));
+                    let now = crate::clip::cost(clips(), &bank);
+                    if now > budget {
+                        bank.remove(path);
+                        let shown = crate::fsutil::shown(Path::new(path));
+                        errors.push(format!("{shown}: the starts of its clips take more than the {left} values left"));
+                    } else {
+                        used = now;
+                    }
                 }
                 Err(e) => errors.push(e),
             }
@@ -2351,6 +2369,11 @@ impl Project {
     /// their files ([`TrackData::clip_list`]).
     pub fn clip_lists(&self, bank: &ClipBank) -> Vec<Option<Box<ClipList>>> {
         self.tracks.iter().map(|t| t.clip_list(bank)).collect()
+    }
+
+    /// [`Project::clip_lists`] for an offline render: no heads read.
+    pub fn offline_clip_lists(&self, bank: &ClipBank) -> Vec<Option<Box<ClipList>>> {
+        self.tracks.iter().map(|t| t.clip_list_with(bank, false)).collect()
     }
 
     /// What each track plays of the samples in `bank`

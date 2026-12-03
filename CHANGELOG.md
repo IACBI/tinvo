@@ -19,6 +19,13 @@ Author: 𝓐.𝓒.𝓑
   - A clip whose file is missing shows as `?` where it starts (unless another starts in the same column); it can be removed, not changed. The title counts the clips past their entry's end, which play nowhere.
   - A settings file that already gives `'` to another action keeps it there, and the clip view has no key until the settings page gives it one.
   - `a` then `0` adds an audio track. The grid's row for one says how many clips it holds.
+- Long clip files streamed from disk: a file holding more than 2^22 values (frames times channels, about 44 s of stereo at 48 kHz) is read through once for the clip view's overview and then played from disk, not kept in memory.
+  - Each clip on such a file keeps its first 65,536 frames in memory, so it starts on its frame whatever the disk does; only those count against the project's sample budget, once for each file and place in it a clip starts from. The longest sample no longer limits these files.
+  - A reader thread reads the rest in blocks of 8192 frames, up to 32 ahead of each clip playing and none past its end (fewer while many play, taking turns, and a few buffers kept for clips just starting, so one that starts does not wait for the others to play on); a clip lengthened while it plays is read on to its new end; the audio thread never touches a file, locks or allocates for it.
+  - A block not read when it is due plays as silence: the clip drops out and comes back with a 3 ms fade-in, and the status line counts the dropouts. A clip the song starts partway into, past its first frames, waits for its first block and fades in; that is not counted.
+  - The file is kept open from when it was loaded, so another file saved under its name does not change what plays. A read that fails is reported, and an export or `tinvo render` stops with the error.
+  - An export reads each block itself as it reaches it, so it plays every frame as a clip in memory would. It reads only the frames around the clips it plays, and stops if those cannot be read.
+  - The clip view's title marks such a clip `(streamed)`.
 - An `audio` bench scenario: 16 audio tracks playing stereo clips resampled through sinc.
 
 ### Changed

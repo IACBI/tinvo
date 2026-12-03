@@ -19,6 +19,7 @@ use crate::engine::{BLOCK, Command, Edit, Engine, MAX_PATTERNS, RETIRE_QUEUE, Re
 use crate::instrument::SampleMap;
 use crate::project::{PluginPlace, Project, TrackData};
 use crate::rt::spsc::{self, Consumer};
+use crate::stream::StreamPort;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -333,9 +334,10 @@ pub fn render_into(
     for (track, sample) in samples.iter().enumerate() {
         engine.set_samples(track, sample.clone());
     }
-    for (track, list) in project.clip_lists(clips).into_iter().enumerate() {
+    for (track, list) in project.offline_clip_lists(clips).into_iter().enumerate() {
         engine.set_clips(track, list);
     }
+    engine.attach_streams(StreamPort::offline());
     let mut playing = Playing::attach(&mut engine, project, sr, plugins)?;
     if shared.latency_over.load(std::sync::atomic::Ordering::Relaxed) {
         let ms = crate::clap::host::MAX_LATENCY_SECONDS * 1000.0;
@@ -380,6 +382,9 @@ pub fn render_into(
         }
         let n = (end - at) as usize;
         engine.process(&mut buf[..n * 2]);
+        if let Some(e) = engine.stream_error() {
+            return Err(format!("cannot read a streamed clip: {e}"));
+        }
         playing.serve(&mut engine, plugins)?;
         if at >= latency {
             sink(&buf[..n * 2])?;
@@ -403,6 +408,9 @@ pub fn render_into(
         let n = 512.min(max_tail - tail);
         let b = &mut buf[..n * 2];
         engine.process(b);
+        if let Some(e) = engine.stream_error() {
+            return Err(format!("cannot read a streamed clip: {e}"));
+        }
         playing.serve(&mut engine, plugins)?;
         tail += n;
         if b.iter().all(|x| x.abs() < TAIL_THRESHOLD) {
@@ -1002,5 +1010,43 @@ mod tests {
         assert!(out[2 * 13_000..].iter().all(|&x| x == 0.0));
         // Without its file the clip is silent.
         assert!(render(&p, &[], &opts).iter().all(|&x| x == 0.0));
+    }
+
+    #[test]
+    fn an_export_plays_a_streamed_clip_whole_and_fails_when_its_file_does() {
+        let streamer = crate::stream::Streamer::manual();
+        let n = 150_000;
+        let tone: Vec<f32> = (0..n).map(|i| (i as f32 * 0.01).sin() * 0.5).collect();
+        let (st, mem) = crate::clip::testing::both("export.wav", vec![tone], 44_100, &streamer);
+        let mut p = Project::new();
+        p.apply(Edit::InsertSongEntry { index: 0, pattern: 0 }).unwrap();
+        p.apply(Edit::InsertSongEntry { index: 1, pattern: 0 }).unwrap();
+        p.apply(Edit::AddTrack(InstrumentKind::Audio)).unwrap();
+        p.tracks[0].clips = vec![crate::clip::ClipData::new("a".into(), 0, 3, n as u64)].into();
+        let opts = RenderOptions { loops: 1, max_tail_seconds: 0.0, source: Source::Song, ..Default::default() };
+        let bank = |a: &Arc<crate::clip::ClipAudio>| ClipBank::from([("a".to_string(), Arc::clone(a))]);
+        // No reader thread runs: the render reads what it plays itself.
+        let whole = render_with(&p, &[], &bank(&mem), &opts);
+        assert!(whole.iter().any(|&x| x != 0.0));
+        assert!(whole == render_with(&p, &[], &bank(&st), &opts), "every frame");
+        // Cut short since it was loaded, but not within what a short clip
+        // takes, the file plays that clip as it did: an export reads no
+        // more than that, and no head, which would reach past the cut.
+        let path = std::env::temp_dir().join(format!("tinvo-clip-stream-{}", std::process::id())).join("export.wav");
+        let info = crate::wav::read_info(&mut std::fs::File::open(&path).unwrap()).unwrap();
+        let keep = (1000 + crate::stream::MARGIN) as u64 * 4;
+        std::fs::OpenOptions::new().write(true).open(&path).unwrap().set_len(info.data_offset + keep).unwrap();
+        let mut short = p.clone();
+        short.tracks[0].clips = vec![crate::clip::ClipData::new("a".into(), 0, 3, 1000)].into();
+        let errors = streamer.stats().errors();
+        let got = render_into(&short, &[], &bank(&st), &opts, &mut NoPlugins, &mut |_| Ok(()));
+        assert!(got.is_ok(), "{got:?}");
+        assert!(render_with(&short, &[], &bank(&mem), &opts) == render_with(&short, &[], &bank(&st), &opts));
+        assert_eq!(streamer.stats().errors(), errors, "nothing failed to read");
+        // A file cut short since it was loaded stops the export.
+        let path = std::env::temp_dir().join(format!("tinvo-clip-stream-{}", std::process::id())).join("export.wav");
+        std::fs::OpenOptions::new().write(true).open(&path).unwrap().set_len(1000).unwrap();
+        let got = render_into(&p, &[], &bank(&st), &opts, &mut NoPlugins, &mut |_| Ok(()));
+        assert!(got.as_ref().is_err_and(|e| e.contains("cannot read a streamed clip")), "{got:?}");
     }
 }

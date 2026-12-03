@@ -3,13 +3,15 @@
 //! fades that leave the file as it is.
 //!
 //! [`ClipData`] is a clip as the project keeps it. [`ClipAudio`] is a
-//! file's audio, loaded whole on the UI thread, mono or stereo, with a
-//! coarse overview for drawing. [`ClipList`] is a track's clips as the
+//! file's audio, mono or stereo, with a coarse overview for drawing:
+//! loaded whole on the UI thread, or, for a long file, streamed from disk
+//! ([`crate::stream`]). [`ClipList`] is a track's clips as the
 //! engine plays them, built on the UI thread, and [`Player`] plays them on
 //! the audio thread without allocating: one clip at a time, the one that
 //! started last, with a short fade wherever playback cuts one off.
 
 use crate::sample::{self, Sample, clean};
+use crate::stream::{self, Fetch, Head, Source, StreamPort, Streamer};
 use crate::wav;
 use std::io::{Read, Seek};
 use std::path::Path;
@@ -109,13 +111,30 @@ pub fn list_problem(clips: &[ClipData]) -> Option<String> {
     None
 }
 
-/// A file's audio as a clip plays it: one channel or two.
-#[derive(Debug, PartialEq)]
+/// A file's audio as a clip plays it: one channel or two, in memory or
+/// streamed.
+#[derive(Debug)]
 pub struct ClipAudio {
+    /// In memory; none when streamed.
     channels: Box<[Sample]>,
+    stream: Option<Arc<Source>>,
+    frames: usize,
+    rate: u32,
+    count: usize,
     /// The loudest absolute value of each [`OVERVIEW_FRAMES`] frames,
     /// over both channels.
     overview: Box<[f32]>,
+}
+
+impl PartialEq for ClipAudio {
+    fn eq(&self, other: &Self) -> bool {
+        let stream = match (&self.stream, &other.stream) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        stream && self.channels == other.channels && self.overview == other.overview
+    }
 }
 
 impl ClipAudio {
@@ -130,24 +149,80 @@ impl ClipAudio {
         kernel();
         let overview = overview(&channels);
         let channels = channels.iter().map(|c| Sample::from_mono(c, sample_rate)).collect::<Result<Vec<_>, _>>()?;
-        Ok(Self { channels: channels.into_boxed_slice(), overview })
+        let (frames, count) = (channels[0].frames(), channels.len());
+        Ok(Self { channels: channels.into_boxed_slice(), stream: None, frames, rate: sample_rate, count, overview })
+    }
+
+    /// The WAV file `file` (at `path`, with header `info`), streamed by
+    /// `streamer`: read through once here for its overview.
+    pub fn streamed(
+        path: &Path,
+        mut file: std::fs::File,
+        info: wav::Info,
+        streamer: &Streamer,
+    ) -> Result<Self, String> {
+        let fail = |e: &dyn std::fmt::Display| format!("{}: {e}", crate::fsutil::shown(path));
+        if info.frames == 0 {
+            return Err(fail(&"the file contains no audio"));
+        }
+        if info.channels > 2 {
+            return Err(fail(&format!("a clip is mono or stereo, and the file has {} channels", info.channels)));
+        }
+        if info.sample_rate > MAX_RATE {
+            return Err(fail(&format!(
+                "a clip's file is at most {MAX_RATE} Hz, and this one is {} Hz",
+                info.sample_rate
+            )));
+        }
+        let frames = usize::try_from(info.frames).map_err(|_| fail(&"too long"))?;
+        let ch = usize::from(info.channels);
+        let mut overview = Vec::with_capacity(frames.div_ceil(OVERVIEW_FRAMES));
+        let (mut peak, mut n) = (0.0f32, 0);
+        let mut r = std::io::BufReader::new(&mut file);
+        wav::read_samples(&mut r, &info, |block| {
+            for f in block.chunks_exact(ch) {
+                peak = f.iter().fold(peak, |m, &x| m.max(clean(x).abs()));
+                n += 1;
+                if n == OVERVIEW_FRAMES {
+                    overview.push(peak);
+                    (peak, n) = (0.0, 0);
+                }
+            }
+        })
+        .map_err(|e| fail(&e))?;
+        drop(r);
+        if n > 0 {
+            overview.push(peak);
+        }
+        // Built here: the audio thread only reads them.
+        kernel();
+        sample::init();
+        let rate = info.sample_rate;
+        let source = streamer.source(crate::fsutil::shown(path), file, info);
+        Ok(Self { channels: Box::new([]), stream: Some(source), frames, rate, count: ch, overview: overview.into() })
     }
 
     pub fn frames(&self) -> usize {
-        self.channels[0].frames()
+        self.frames
     }
 
     pub fn sample_rate(&self) -> u32 {
-        self.channels[0].sample_rate
+        self.rate
     }
 
     pub fn channels(&self) -> usize {
-        self.channels.len()
+        self.count
     }
 
-    /// What it keeps in memory, in values the size of a sample frame.
+    /// The file it streams from, if it is not in memory.
+    pub fn stream(&self) -> Option<&Arc<Source>> {
+        self.stream.as_ref()
+    }
+
+    /// What it keeps in memory, in values the size of a sample frame: none
+    /// when streamed, where each clip's head counts instead ([`cost`]).
     pub fn cost(&self) -> usize {
-        self.frames() * self.channels()
+        if self.stream.is_some() { 0 } else { self.frames * self.count }
     }
 
     /// The loudest absolute value of frames `from..to`, as the overview has
@@ -245,14 +320,48 @@ fn overview(channels: &[Vec<f32>]) -> Box<[f32]> {
         .collect()
 }
 
-/// Reads the WAV file at `path` as a clip's audio, refusing it from its
-/// header if it holds more than `max_values` (frames times channels: what
-/// is left of the project's budget), more than [`sample::MAX_FRAMES`]
-/// frames or more than two channels.
-pub fn load_within(path: &Path, max_values: usize) -> Result<ClipAudio, String> {
+/// Reads the WAV file at `path` as a clip's audio: one holding more than
+/// [`stream::STREAM_VALUES`] is streamed by `streamer`, any other loaded
+/// whole, refused from its header if it holds more than `max_values`
+/// (frames times channels: what is left of the project's budget) or more
+/// than [`sample::MAX_FRAMES`] frames. Either way, one with more than two
+/// channels is refused.
+pub fn load_within(path: &Path, max_values: usize, streamer: &Streamer) -> Result<ClipAudio, String> {
     let fail = |e: &dyn std::fmt::Display| format!("{}: {e}", crate::fsutil::shown(path));
-    let file = sample::open_plain(path).map_err(|e| fail(&e))?;
+    let mut file = sample::open_plain(path).map_err(|e| fail(&e))?;
+    let info = wav::read_info(&mut std::io::BufReader::new(&mut file)).map_err(|e| fail(&e))?;
+    if info.frames.saturating_mul(u64::from(info.channels)) > stream::STREAM_VALUES {
+        // Refused from its header before it is read through.
+        let head = stream::head_cost(usize::from(info.channels).clamp(1, 2));
+        if head > max_values {
+            return Err(fail(&format!(
+                "the start a clip of it keeps in memory ({head} values) is more than the {max_values} left of the {} a project's audio may hold",
+                sample::PROJECT_FRAMES
+            )));
+        }
+        return ClipAudio::streamed(path, file, info, streamer);
+    }
     read_limited(&mut std::io::BufReader::new(file), max_values).map_err(|e| fail(&e))
+}
+
+/// What `clips` take of the project's budget with the audio `bank` holds:
+/// each file in memory once, and each head of a streamed file once (by
+/// file and where in it the clip starts).
+pub fn cost<'a>(clips: impl IntoIterator<Item = &'a ClipData>, bank: &ClipBank) -> usize {
+    let mut files = std::collections::HashSet::new();
+    let mut heads = std::collections::HashSet::new();
+    let mut total = 0;
+    for c in clips {
+        let Some(a) = bank.get(&c.path) else { continue };
+        if a.stream.is_some() {
+            if heads.insert((c.path.as_str(), c.start)) {
+                total += stream::head_cost(a.channels());
+            }
+        } else if files.insert(c.path.as_str()) {
+            total += a.cost();
+        }
+    }
+    total
 }
 
 /// Reads a WAV stream as a clip's audio, like [`load_within`].
@@ -301,6 +410,8 @@ pub struct Placed {
     /// `None` while its file is not loaded: it plays silence, though it
     /// still cuts off the clip before it.
     pub audio: Option<Arc<ClipAudio>>,
+    /// A streamed clip's first frames, unless they could not be read.
+    head: Option<Arc<Head>>,
     pub entry: u16,
     pub pulse: u16,
     /// In the file's frames; `len` no longer than the file has from `start`.
@@ -347,6 +458,13 @@ impl ClipList {
     /// The engine's list for `clips` (in song order), with the audio
     /// `audio` finds for each path. Allocates: never on the audio thread.
     pub fn build(clips: &[ClipData], audio: impl Fn(&str) -> Option<Arc<ClipAudio>>) -> Box<Self> {
+        Self::build_with(clips, audio, true)
+    }
+
+    /// [`ClipList::build`], giving clips on streamed files their heads only
+    /// if `heads`: an offline render, which reads every block itself, needs
+    /// none.
+    pub fn build_with(clips: &[ClipData], audio: impl Fn(&str) -> Option<Arc<ClipAudio>>, heads: bool) -> Box<Self> {
         let volume = &crate::engine::VOLUME;
         let placed: Vec<Placed> = clips
             .iter()
@@ -354,8 +472,12 @@ impl ClipList {
                 let audio = audio(&c.path);
                 let have = audio.as_ref().map_or(0, |a| a.frames() as u64);
                 let len = c.len.min(have.saturating_sub(c.start));
+                // Read now, or still held by a list: a failure is kept for the
+                // UI, and the clip then waits for the reader to start.
+                let head = audio.as_ref().and_then(|a| a.stream()).filter(|_| heads).and_then(|s| s.head(c.start).ok());
                 Placed {
                     audio,
+                    head,
                     entry: c.entry,
                     pulse: c.pulse,
                     start: c.start as f64,
@@ -430,6 +552,19 @@ struct Voice {
     /// fade, and a fade new clips cut off (not Stop) is taken back by new
     /// clips holding it again.
     fresh: bool,
+    /// Which of its player's two lanes a streamed clip comes through (the
+    /// other one's, while another voice plays), and what it asked for
+    /// there (0: nothing yet).
+    lane: u8,
+    stream: u64,
+    /// The block it asked for its clip from, and the clip's length it gave.
+    asked: u64,
+    len: u64,
+    /// It has played a frame of its streamed file: a block missing after
+    /// that is a dropout.
+    sounded: bool,
+    /// The frames it is at are missing: it ramps in again when they come.
+    gap: bool,
 }
 
 /// Plays an audio track's clips: at most one at a time, and one being
@@ -537,7 +672,22 @@ impl Player {
         }
         self.silence();
         let ramp = if pos > 0.0 { self.declick } else { 0 };
-        self.voice = Some(Voice { clip: k, old: false, pos, inc, ramp, fade: 0, fresh: true });
+        let lane = self.tail.map_or(0, |t| t.lane ^ 1);
+        self.voice = Some(Voice {
+            clip: k,
+            old: false,
+            pos,
+            inc,
+            ramp,
+            fade: 0,
+            fresh: true,
+            lane,
+            stream: 0,
+            asked: 0,
+            len: 0,
+            sounded: false,
+            gap: false,
+        });
     }
 
     /// Song entry `index` was inserted: the clips from there on move one
@@ -595,13 +745,59 @@ impl Player {
         [self.list.take(), self.old.take()]
     }
 
-    /// Adds what plays into `out`, interleaved stereo.
-    pub fn render(&mut self, out: &mut [f32]) {
+    /// Asks `port`, through lanes `2 * pair` and the one after, for the
+    /// blocks its streamed voices need, and lets go of a lane no voice
+    /// streams through. Real-time safe.
+    pub fn sync(&mut self, port: &mut StreamPort, pair: usize) {
+        let Self { voice, tail, list, old, .. } = self;
+        debug_assert!(voice.zip(*tail).is_none_or(|(v, t)| v.lane != t.lane), "a lane each");
+        let mut used = [false; 2];
+        for v in [voice.as_mut(), tail.as_mut()].into_iter().flatten() {
+            let l = if v.old { old.as_deref() } else { list.as_deref() };
+            let Some(c) = l.and_then(|l| l.clips.get(v.clip)) else { continue };
+            let Some(s) = c.audio.as_ref().and_then(|a| a.stream.as_ref()) else { continue };
+            let lane = 2 * pair + usize::from(v.lane);
+            used[usize::from(v.lane)] = true;
+            let block = (v.pos / stream::BLOCK as f64) as u64;
+            // Missing past the block it asked from, it asks again from where
+            // it is: a reader that stalled then reads what comes next, not
+            // what has gone by.
+            let head = c.head.is_some() && !port.reads_itself();
+            let behind = v.gap
+                && block > v.asked
+                && !(head && v.pos < stream::HEAD as f64)
+                && matches!(port.get(lane, v.stream, block), Fetch::Missing);
+            let len = c.len.ceil() as u64;
+            if v.stream == 0 || port.epoch(lane) != v.stream || behind {
+                let first = if head { block.max(stream::HEAD_BLOCKS) } else { block };
+                v.stream = port.start(lane, s, c.start as u64, len, first);
+                (v.asked, v.len) = (first, len);
+            } else if v.len != len {
+                // New clips holding it with another end: read on to that.
+                port.resize(lane, v.stream, len);
+                v.len = len;
+            }
+        }
+        for (k, _) in used.iter().enumerate().filter(|(_, u)| !**u) {
+            port.stop(2 * pair + k);
+        }
+    }
+
+    /// Adds what plays into `out`, interleaved stereo, streamed clips
+    /// through lanes `2 * pair` and the one after of `port`.
+    pub fn render(&mut self, out: &mut [f32], port: &mut StreamPort, pair: usize) {
+        self.sync(port, pair);
         let declick = self.declick;
         for (slot, tail) in [(&mut self.voice, false), (&mut self.tail, true)] {
             let Some(v) = slot else { continue };
             let list = if v.old { self.old.as_deref() } else { self.list.as_deref() };
-            let alive = list.and_then(|l| l.clips.get(v.clip)).is_some_and(|c| sound(c, v, out, declick, tail));
+            let alive = list.and_then(|l| l.clips.get(v.clip)).is_some_and(|c| {
+                if c.audio.as_ref().is_some_and(|a| a.stream.is_some()) {
+                    sound_stream(c, v, out, declick, tail, port, 2 * pair + usize::from(v.lane))
+                } else {
+                    sound(c, v, out, declick, tail)
+                }
+            });
             if !alive {
                 *slot = None;
             }
@@ -647,9 +843,381 @@ fn sound(c: &Placed, v: &mut Voice, out: &mut [f32], declick: u32, tail: bool) -
     true
 }
 
+/// Frames of a streamed file around a place, each channel `stride` long
+/// from frame `base` of the file.
+struct Window<'a> {
+    data: &'a [f32],
+    stride: usize,
+    channels: usize,
+    base: i64,
+}
+
+impl Window<'_> {
+    /// [`ClipAudio::at`] on these frames: as it reads its memory, so the
+    /// same frames give the same values. `range` is the trim, within the
+    /// file. Frames outside the window are silence: never one taken, at
+    /// file rates up to 24 times the output's.
+    #[inline]
+    fn at(&self, c: usize, pos: f64, step: f64, range: (i64, i64)) -> f32 {
+        let c = c.min(self.channels - 1);
+        let Some(d) = self.data.get(c * self.stride..(c + 1) * self.stride) else { return 0.0 };
+        let frame = |n: i64| usize::try_from(n - self.base).ok().and_then(|k| d.get(k)).copied().unwrap_or(0.0);
+        let i = pos as usize;
+        if step > 1.0 {
+            lowpassed_with(frame, pos, step, range)
+        } else if i as f64 == pos {
+            frame(i as i64)
+        } else {
+            // As Sample::sinc: frames i-3 ..= i+4.
+            let k = usize::try_from(i as i64 - 3 - self.base).ok();
+            match k.and_then(|k| d.get(k..k + sample::SINC_TAPS)).and_then(|t| t.try_into().ok()) {
+                Some(taps) => sample::sinc_taps(taps, pos - i as f64),
+                None => 0.0,
+            }
+        }
+    }
+}
+
+/// [`lowpassed`], frame `i` being `frame(i)`, those outside `from..to`
+/// silence.
+fn lowpassed_with(frame: impl Fn(i64) -> f32, pos: f64, step: f64, (from, to): (i64, i64)) -> f32 {
+    let table = kernel();
+    let reach = KERNEL_HALF as f64 * step / CUTOFF;
+    let scale = KERNEL_STEPS as f64 * CUTOFF / step;
+    let (lo, hi) = ((pos - reach).ceil() as i64, (pos + reach).floor() as i64);
+    let (mut acc, mut sum) = (0.0f32, 0.0f32);
+    for i in lo..=hi {
+        let x = (i as f64 - pos).abs() * scale;
+        let k = x as usize;
+        let Some(&a) = table.get(k) else { continue };
+        let b = table.get(k + 1).copied().unwrap_or(0.0);
+        let w = a + (b - a) * (x - k as f64) as f32;
+        sum += w;
+        if (from..to).contains(&i) {
+            acc += frame(i) * w;
+        }
+    }
+    if sum > 0.0 { acc / sum } else { 0.0 }
+}
+
+/// [`sound`] for a streamed clip, its blocks through lane `lane` of
+/// `port`. A frame whose block is not there plays silence (a dropout, if
+/// the voice was playing), and the voice ramps in again when its blocks
+/// come; with them there it plays what [`sound`] would.
+fn sound_stream(
+    c: &Placed,
+    v: &mut Voice,
+    out: &mut [f32],
+    declick: u32,
+    tail: bool,
+    port: &mut StreamPort,
+    lane: usize,
+) -> bool {
+    let Some(a) = &c.audio else { return false };
+    let frames = a.frames() as f64;
+    let d = declick as f32;
+    v.fresh &= out.is_empty();
+    // The blocks it has played past go back.
+    port.advance(lane, v.stream, (v.pos / stream::BLOCK as f64) as u64);
+    let start = c.start as i64;
+    let range = (start.max(0), ((c.start + c.len).ceil() as i64).min(a.frames() as i64));
+    for f in out.chunks_exact_mut(2) {
+        let src = c.start + v.pos;
+        if v.pos >= c.len || src >= frames {
+            return false;
+        }
+        // Offline, every block is read when it is needed: the head is not.
+        let head = c.head.as_deref().filter(|_| v.pos < stream::HEAD as f64 && !port.reads_itself());
+        let window = match head {
+            Some(h) => Some(Window {
+                data: h.data(),
+                stride: stream::HEAD_STRIDE,
+                channels: a.channels(),
+                base: start - stream::MARGIN as i64,
+            }),
+            None => {
+                let block = (v.pos / stream::BLOCK as f64) as u64;
+                match port.get(lane, v.stream, block) {
+                    Fetch::Ready(data) => Some(Window {
+                        data,
+                        stride: stream::STRIDE,
+                        channels: a.channels(),
+                        base: start + (block * stream::BLOCK as u64) as i64 - stream::MARGIN as i64,
+                    }),
+                    Fetch::Missing => {
+                        if v.sounded && !v.gap {
+                            port.dropout();
+                        }
+                        None
+                    }
+                    Fetch::Failed => None,
+                }
+            }
+        };
+        let Some(w) = window else {
+            v.gap = true;
+            if tail {
+                if v.fade == 0 {
+                    return false;
+                }
+                v.fade -= 1;
+            }
+            v.pos += v.inc;
+            continue;
+        };
+        if v.gap {
+            v.gap = false;
+            v.ramp = declick;
+        }
+        let mut g = c.gain;
+        if v.pos < c.fade_in {
+            g *= (v.pos / c.fade_in) as f32;
+        }
+        let left = c.len - v.pos;
+        if left < c.fade_out {
+            g *= (left / c.fade_out) as f32;
+        }
+        if v.ramp > 0 {
+            g *= (declick - v.ramp) as f32 / d;
+            v.ramp -= 1;
+        }
+        if tail {
+            if v.fade == 0 {
+                return false;
+            }
+            g *= v.fade as f32 / d;
+            v.fade -= 1;
+        }
+        f[0] += w.at(0, src, v.inc, range) * g;
+        f[1] += w.at(1, src, v.inc, range) * g;
+        v.sounded = true;
+        v.pos += v.inc;
+    }
+    true
+}
+
+/// Clip audio for tests elsewhere.
+#[cfg(test)]
+pub(crate) mod testing {
+    use super::*;
+
+    /// A file of `channels` at `rate`, written to a temporary folder as
+    /// `name`, as a streamed clip's audio and as a loaded one's.
+    pub(crate) fn both(
+        name: &str,
+        channels: Vec<Vec<f32>>,
+        rate: u32,
+        streamer: &Streamer,
+    ) -> (Arc<ClipAudio>, Arc<ClipAudio>) {
+        let dir = std::env::temp_dir().join(format!("tinvo-clip-stream-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(name);
+        let n = channels[0].len();
+        let frames: Vec<f32> = (0..n).flat_map(|i| channels.iter().map(move |c| c[i])).collect();
+        wav::write_file(&path, &frames, channels.len() as u16, rate, wav::SampleFormat::Float32).unwrap();
+        let mut file = std::fs::File::open(&path).unwrap();
+        let info = wav::read_info(&mut file).unwrap();
+        let streamed = ClipAudio::streamed(&path, file, info, streamer).unwrap();
+        (Arc::new(streamed), Arc::new(ClipAudio::new(channels, rate).unwrap()))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn render(p: &mut Player, out: &mut [f32]) {
+        p.render(out, &mut StreamPort::none(), 0);
+    }
+
+    use testing::both;
+
+    fn noise(n: usize, seed: u64) -> Vec<f32> {
+        let mut rng = crate::dsp::noise::Rng::new(seed);
+        (0..n).map(|_| rng.bipolar() * 0.5).collect()
+    }
+
+    /// What a player plays of `clip` on `a` from `pos`, `total` frames in
+    /// callbacks of `sizes` in turn, through a port of `streamer`, which
+    /// reads after each callback while `reads` says so.
+    #[allow(clippy::too_many_arguments)]
+    fn played(
+        clip: &ClipData,
+        rate: f32,
+        a: &Arc<ClipAudio>,
+        pos: f64,
+        total: usize,
+        sizes: &[usize],
+        streamer: &Streamer,
+        reads: impl Fn(usize) -> bool,
+    ) -> Vec<f32> {
+        let mut port = streamer.port();
+        let mut p = Player::new(rate);
+        p.replace(Some(ClipList::build(std::slice::from_ref(clip), |_| Some(Arc::clone(a)))), &mut |_| {});
+        p.play(0, pos);
+        let mut out = vec![0.0; 2 * total];
+        let (mut at, mut k) = (0, 0);
+        while at < total {
+            let n = sizes[k % sizes.len()].min(total - at);
+            port.begin();
+            p.render(&mut out[2 * at..2 * (at + n)], &mut port, 0);
+            if reads(at) {
+                streamer.step();
+            }
+            (at, k) = (at + n, k + 1);
+        }
+        out
+    }
+
+    #[test]
+    fn a_streamed_clip_plays_what_the_file_loaded_whole_plays() {
+        let streamer = Streamer::manual();
+        let sizes = [1, 7, 64, 333, 1024, 4096, 8192];
+        // At the output's rate, between its frames (sinc), and from twice its
+        // rate (low-passed), mono and stereo, trimmed and faded.
+        for (rate, channels) in [(48_000, 1), (44_100, 2), (96_000, 2), (48_000, 2)] {
+            let n = 2 * stream::HEAD + 12 * stream::BLOCK + 123;
+            let data: Vec<Vec<f32>> = (0..channels).map(|c| noise(n, 3 + c as u64)).collect();
+            let (st, mem) = both(&format!("both-{rate}-{channels}.wav"), data, rate, &streamer);
+            assert!(st.stream().is_some() && mem.stream().is_none());
+            assert_eq!(
+                (st.frames(), st.channels(), st.sample_rate()),
+                (mem.frames(), mem.channels(), mem.sample_rate())
+            );
+            assert_eq!(st.peak(0, n), mem.peak(0, n), "the same overview");
+            let clip = ClipData {
+                start: 1000,
+                len: (n - 3000) as u64,
+                fade_in: 500,
+                fade_out: 700,
+                gain_db: -3.0,
+                ..ClipData::new("a".into(), 0, 0, 0)
+            };
+            let total = ((n - 2000) as f64 * 48_000.0 / f64::from(rate)) as usize;
+            let whole = played(&clip, 48_000.0, &mem, 0.0, total, &sizes, &streamer, |_| false);
+            assert!(whole.iter().any(|&x| x != 0.0));
+            let streamed = played(&clip, 48_000.0, &st, 0.0, total, &sizes, &streamer, |_| true);
+            assert!(whole == streamed, "{rate} Hz, {channels} channel(s)");
+        }
+        // A 192 kHz file at 6 kHz takes 285 frames either side of each.
+        let n = stream::HEAD + 3 * stream::BLOCK;
+        let (st, mem) = both("far.wav", vec![noise(n, 8)], 192_000, &streamer);
+        let clip = ClipData::new("a".into(), 0, 0, n as u64);
+        let whole = played(&clip, 6_000.0, &mem, 0.0, n / 32, &[64], &streamer, |_| false);
+        assert!(whole == played(&clip, 6_000.0, &st, 0.0, n / 32, &[64], &streamer, |_| true));
+        assert_eq!((streamer.stats().dropouts(), streamer.stats().errors()), (0, 0));
+    }
+
+    #[test]
+    fn a_streamed_clip_lengthened_while_it_plays_plays_on_to_its_new_end() {
+        let streamer = Streamer::manual();
+        let n = stream::HEAD + 4 * stream::BLOCK;
+        let (st, mem) = both("longer.wav", vec![noise(n, 12)], 48_000, &streamer);
+        let play = |a: &Arc<ClipAudio>| {
+            let mut port = streamer.port();
+            let mut p = Player::new(48_000.0);
+            let list = |len: u64| ClipList::build(&[ClipData::new("a".into(), 0, 0, len)], |_| Some(Arc::clone(a)));
+            // Into its first block past the head, which is read ahead, then,
+            // a second in, two blocks longer.
+            p.replace(Some(list(stream::HEAD as u64 + 1000)), &mut |_| {});
+            p.play(0, 0.0);
+            let mut out = vec![0.0; 2 * n];
+            for (k, chunk) in out.chunks_mut(2 * 512).enumerate() {
+                if k == 100 {
+                    p.replace(Some(list((stream::HEAD + 2 * stream::BLOCK) as u64)), &mut |_| {});
+                }
+                port.begin();
+                p.render(chunk, &mut port, 0);
+                streamer.step();
+            }
+            out
+        };
+        let whole = play(&mem);
+        assert!(whole[2 * (stream::HEAD + stream::BLOCK)] != 0.0, "the new frames play");
+        assert!(whole == play(&st));
+        assert_eq!(streamer.stats().dropouts(), 0);
+    }
+
+    #[test]
+    fn a_slow_reader_makes_a_dropout_and_the_clip_ramps_back_in() {
+        let streamer = Streamer::manual();
+        let n = stream::HEAD + 6 * stream::BLOCK;
+        let (st, mem) = both("slow.wav", vec![vec![0.5; n]], 48_000, &streamer);
+        let clip = ClipData::new("a".into(), 0, 0, n as u64);
+        let whole = played(&clip, 48_000.0, &mem, 0.0, n, &[256], &streamer, |_| false);
+        // The reader does nothing until a block past the head is due: the
+        // head plays, then silence, counted once, until the reader catches up.
+        let late = stream::HEAD + 1000;
+        let out = played(&clip, 48_000.0, &st, 0.0, n, &[256], &streamer, |at| at + 256 >= late);
+        let declick = (48_000.0 * DECLICK_SECONDS).round() as usize;
+        assert!(out[..2 * stream::HEAD] == whole[..2 * stream::HEAD], "the head on time");
+        let back = out[2 * stream::HEAD..].iter().position(|&x| x != 0.0).unwrap() / 2 + stream::HEAD;
+        assert_eq!(back, late.div_ceil(256) * 256 + 1, "back in a callback after the reader read");
+        assert_eq!(streamer.stats().dropouts(), 1);
+        assert!(out[2 * (back + declick)..] == whole[2 * (back + declick)..], "ramped in, then as it was");
+        assert!(out[2 * back] < whole[2 * back], "ramping in");
+        // A reader stalled for longer than it reads ahead reads on from where
+        // the clip has got to, not from where it stalled.
+        let n = stream::HEAD + (stream::AHEAD + 8) * stream::BLOCK;
+        let (st, _) = both("stalled.wav", vec![vec![0.5; n]], 48_000, &streamer);
+        let clip = ClipData::new("a".into(), 0, 0, n as u64);
+        let late = stream::HEAD + (stream::AHEAD + 3) * stream::BLOCK;
+        let out = played(&clip, 48_000.0, &st, 0.0, n, &[256], &streamer, |at| at + 256 >= late);
+        let back = out[2 * stream::HEAD..].iter().position(|&x| x != 0.0).unwrap() / 2 + stream::HEAD;
+        assert_eq!(back, late.div_ceil(256) * 256 + 1, "back in a callback after the reader read");
+        assert_eq!(streamer.stats().dropouts(), 2);
+    }
+
+    #[test]
+    fn a_clip_started_past_its_head_waits_for_the_reader_and_ramps_in() {
+        let streamer = Streamer::manual();
+        let n = stream::HEAD + 6 * stream::BLOCK;
+        let (st, mem) = both("partway.wav", vec![noise(n, 9)], 48_000, &streamer);
+        let clip = ClipData::new("a".into(), 0, 0, n as u64);
+        let from = (stream::HEAD + 3 * stream::BLOCK) as f64 + 0.5;
+        let whole = played(&clip, 48_000.0, &mem, from, 4000, &[100], &streamer, |_| false);
+        let out = played(&clip, 48_000.0, &st, from, 4000, &[100], &streamer, |_| true);
+        assert!(out[..200].iter().all(|&x| x == 0.0), "nothing read in the first callback");
+        let declick = (48_000.0 * DECLICK_SECONDS).round() as usize;
+        assert!(out[200..].iter().take(4).any(|&x| x != 0.0) && out[200].abs() < 1e-9, "a ramp from silence");
+        assert!(out[2 * (100 + declick)..] == whole[2 * (100 + declick)..], "then the clip where it is");
+        // Waiting to start is not a dropout.
+        assert_eq!(streamer.stats().dropouts(), 0);
+    }
+
+    #[test]
+    fn a_streamed_voice_cut_off_and_taken_back_keeps_its_blocks() {
+        let streamer = Streamer::manual();
+        let n = stream::HEAD + 8 * stream::BLOCK;
+        let (st, _) = both("kept.wav", vec![noise(n, 4)], 48_000, &streamer);
+        let mut port = streamer.port();
+        let mut p = Player::new(48_000.0);
+        let list = |len: u64| ClipList::build(&[ClipData::new("a".into(), 0, 0, len)], |_| Some(Arc::clone(&st)));
+        p.replace(Some(list(n as u64)), &mut |_| {});
+        p.play(0, (stream::HEAD + stream::BLOCK) as f64);
+        p.sync(&mut port, 0);
+        streamer.step();
+        port.begin();
+        let mut out = vec![0.0; 2 * 64];
+        p.render(&mut out, &mut port, 0);
+        let lane = usize::from(p.voice.unwrap().lane);
+        let asked = port.epoch(lane);
+        assert!(asked != 0 && out.iter().any(|&x| x != 0.0));
+        // New clips holding it: it plays on through the same lane and request.
+        p.replace(Some(list(n as u64 - 10)), &mut |_| {});
+        p.render(&mut out, &mut port, 0);
+        assert_eq!((usize::from(p.voice.unwrap().lane), port.epoch(lane)), (lane, asked));
+        // Cut off, it fades through its lane while the next clip takes the
+        // other one; once both are gone the lanes are let go of.
+        p.play(0, 0.0);
+        let (v, t) = (p.voice.unwrap(), p.tail.unwrap());
+        assert_eq!((usize::from(t.lane), t.stream), (lane, asked));
+        assert_ne!(v.lane, t.lane);
+        p.silence();
+        p.render(&mut vec![0.0; 2 * 1000], &mut port, 0);
+        p.sync(&mut port, 0);
+        assert_eq!((port.epoch(0), port.epoch(1)), (0, 0));
+    }
 
     fn audio(frames: usize) -> Arc<ClipAudio> {
         Arc::new(ClipAudio::new(vec![vec![0.5; frames]], 48_000).unwrap())
@@ -720,7 +1288,7 @@ mod tests {
         p.replace(Some(list(&[(0, 0), (1, 0), (2, 0)])), &mut |_| panic!("nothing to give back"));
         p.play(2, 0.0);
         // Heard, so a cut fades.
-        p.render(&mut [0.0; 2 * 10]);
+        render(&mut p, &mut [0.0; 2 * 10]);
         p.remove_entry(0);
         assert_eq!(p.playing().map(|(k, _)| k), Some(1));
         assert_eq!(p.list().unwrap().clips()[1].at(), (1, 0));
@@ -729,7 +1297,7 @@ mod tests {
         assert_eq!(p.playing(), None);
         assert!(p.is_active());
         let mut out = vec![0.0; 2 * 200];
-        p.render(&mut out);
+        render(&mut p, &mut out);
         assert!(out[0] > 0.0 && out[2 * 150..].iter().all(|&x| x == 0.0));
         assert!(!p.is_active());
     }
@@ -739,13 +1307,13 @@ mod tests {
         let mut p = Player::new(48_000.0);
         p.replace(Some(list(&[(0, 0)])), &mut |_| panic!("nothing to give back"));
         p.play(0, 0.0);
-        p.render(&mut [0.0; 2 * 10]);
+        render(&mut p, &mut [0.0; 2 * 10]);
         let mut back = 0;
         p.replace(Some(list(&[(0, 5)])), &mut |_| back += 1);
         assert_eq!(back, 0, "the old list plays on while it fades");
         assert!(p.take_old().is_none());
         let mut out = vec![0.0; 2 * 200];
-        p.render(&mut out);
+        render(&mut p, &mut out);
         assert!(p.take_old().is_some());
         assert!(p.take_old().is_none());
         let [list, old] = p.take_all();
@@ -758,7 +1326,7 @@ mod tests {
         p.replace(Some(list(&[(0, 0)])), &mut |_| {});
         p.play(0, 0.0);
         let mut out = vec![0.0; 2 * 100];
-        p.render(&mut out);
+        render(&mut p, &mut out);
         p.play(0, 100.0);
         assert!(p.tail.is_none(), "no cut");
         p.play(0, 500.0);
@@ -781,7 +1349,7 @@ mod tests {
             );
             p.play(0, 0.0);
             let mut out = vec![0.0; 2 * 4800];
-            p.render(&mut out);
+            render(&mut p, &mut out);
             let mid = &out[2 * 1000..2 * 3800];
             (mid.iter().map(|x| x * x).sum::<f32>() / mid.len() as f32).sqrt()
         };
@@ -795,15 +1363,15 @@ mod tests {
         p.replace(Some(list(&[(0, 0)])), &mut |_| {});
         p.play(0, 0.0);
         let mut out = vec![0.0; 2 * 48];
-        p.render(&mut out);
+        render(&mut p, &mut out);
         let mut back = 0;
         p.replace(None, &mut |_| back += 1);
         let mut out = vec![0.0; 2 * 48];
-        p.render(&mut out);
+        render(&mut p, &mut out);
         p.replace(None, &mut |_| back += 1);
         assert_eq!(back, 0, "the fading list is kept");
         let mut out = vec![0.0; 2 * 200];
-        p.render(&mut out);
+        render(&mut p, &mut out);
         assert!(out[0] > 0.0 && out[0] < 0.5 * 0.7, "it fades on: {}", out[0]);
         // 3 ms is 144 frames, 48 of them gone.
         assert!(out[2 * 90] > 0.0 && out[2 * 96..].iter().all(|&x| x == 0.0));
@@ -822,15 +1390,15 @@ mod tests {
             p.replace(Some(two()), &mut |_| {});
             p.play(0, 0.0);
             let mut out = vec![0.0; 2 * 300];
-            p.render(&mut out[..2 * 100]);
+            render(&mut p, &mut out[..2 * 100]);
             p.play(1, 0.0);
-            p.render(&mut out[2 * 100..2 * 172]);
+            render(&mut p, &mut out[2 * 100..2 * 172]);
             if again {
                 let mut back = 0;
                 p.replace(Some(two()), &mut |_| back += 1);
                 assert_eq!(back, 0, "the fade reads the list before");
             }
-            p.render(&mut out[2 * 172..]);
+            render(&mut p, &mut out[2 * 172..]);
             out
         };
         assert_eq!(render(true), render(false));
@@ -846,7 +1414,7 @@ mod tests {
         p.replace(Some(ClipList::build(&[c], |_| Some(Arc::clone(&a)))), &mut |_| {});
         p.play(0, 0.0);
         let mut out = vec![0.0; 2 * 100];
-        p.render(&mut out);
+        render(&mut p, &mut out);
         assert!(out.iter().all(|&x| x == 0.0), "{:?}", &out[..8]);
     }
 
@@ -867,12 +1435,12 @@ mod tests {
             p.replace(Some(one()), &mut |_| {});
             p.play(0, 0.0);
             let mut out = vec![0.0; 2 * 300];
-            p.render(&mut out[..2 * 100]);
+            render(&mut p, &mut out[..2 * 100]);
             if again {
                 p.replace(None, &mut |_| {});
                 p.replace(Some(one()), &mut |_| {});
             }
-            p.render(&mut out[2 * 100..]);
+            render(&mut p, &mut out[2 * 100..]);
             out
         };
         assert_eq!(render(true), render(false));
@@ -885,7 +1453,7 @@ mod tests {
         p.play(0, 0.0);
         p.silence();
         let mut out = vec![0.0; 2 * 300];
-        p.render(&mut out);
+        render(&mut p, &mut out);
         assert!(out.iter().all(|&x| x == 0.0));
         assert!(!p.is_active());
     }
@@ -897,13 +1465,13 @@ mod tests {
         let mut p = Player::new(48_000.0);
         p.replace(Some(one(1000)), &mut |_| {});
         p.play(0, 0.0);
-        p.render(&mut [0.0; 2 * 100]);
+        render(&mut p, &mut [0.0; 2 * 100]);
         p.silence();
         p.replace(None, &mut |_| {});
         p.replace(Some(one(1000)), &mut |_| {});
         assert_eq!(p.playing(), None, "stopped stays stopped");
         let mut out = vec![0.0; 2 * 300];
-        p.render(&mut out);
+        render(&mut p, &mut out);
         assert!(out[0] > 0.0 && out[2 * 150..].iter().all(|&x| x == 0.0), "the fade Stop began");
     }
 }

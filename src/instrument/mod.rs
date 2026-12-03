@@ -562,7 +562,9 @@ impl Instrument {
 
     /// Writes a stereo instrument's output over `out`, interleaved; a mono
     /// one, or a plugin with no instance or one that failed, leaves silence.
-    pub fn render_stereo(&mut self, out: &mut [f32]) {
+    /// An audio track's streamed clips come through lanes `2 * pair` and the
+    /// one after of `streams`.
+    pub fn render_stereo(&mut self, out: &mut [f32], streams: &mut crate::stream::StreamPort, pair: usize) {
         out.fill(0.0);
         match self {
             Instrument::Plugin(p) => {
@@ -570,7 +572,7 @@ impl Instrument {
                     i.process(out);
                 }
             }
-            Instrument::Audio(p) => p.render(out),
+            Instrument::Audio(p) => p.render(out, streams, pair),
             _ => {}
         }
     }

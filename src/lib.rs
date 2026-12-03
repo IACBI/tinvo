@@ -17,6 +17,7 @@
 //!   sample     loaded audio samples and their interpolation
 //!   clip       audio clips on audio tracks: their audio and their player
 //!   clipview   the clip view's layout: the song in time, and where clips sound
+//!   stream     long clip files read from disk ahead of where they play
 //!   sfz, slice SFZ instruments and sliced samples, as sampler zones
 //!   dsp        allocation-free signal-processing primitives
 //!   rt         lock-free primitives for crossing the real-time boundary
@@ -57,6 +58,7 @@ pub mod settings;
 pub mod sfz;
 pub mod slice;
 pub mod smf;
+pub mod stream;
 pub mod strip;
 pub mod theme;
 pub mod tui;

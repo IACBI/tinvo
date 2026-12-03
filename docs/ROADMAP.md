@@ -698,6 +698,8 @@ Both halves are in: the clips in memory, and the clip view (`'`), where clips ar
 
 - Long clips streamed from disk: a reader thread fills buffers ahead of the audio thread, which never touches a file or allocates; a slow reader makes a reported dropout.
 
+Done: files over 2^22 values stream, each clip keeping its first 65,536 frames in memory; buffers pass between the reader and each engine only through wait-free queues; a block late for a clip that is playing is a counted dropout that fades back in, and an export reads its blocks itself.
+
 #### 15c: Recording
 
 - Recording onto an audio track while the song plays, with a count-in, the round trip compensated, punch-in over a range, and takes kept per range to build a comp from.
