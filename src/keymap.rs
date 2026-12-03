@@ -22,11 +22,12 @@ pub enum Context {
     Roll,
     Auto,
     Song,
+    Clips,
     Params,
 }
 
 impl Context {
-    pub const ALL: [Context; 8] = [
+    pub const ALL: [Context; 9] = [
         Context::Global,
         Context::Track,
         Context::Nav,
@@ -34,6 +35,7 @@ impl Context {
         Context::Roll,
         Context::Auto,
         Context::Song,
+        Context::Clips,
         Context::Params,
     ];
 
@@ -42,11 +44,12 @@ impl Context {
         match self {
             Context::Global => "Anywhere",
             Context::Track => "The selected track",
-            Context::Nav => "The cursor (grid, piano roll, automation, song, parameters, lists)",
+            Context::Nav => "The cursor (grid, piano roll, automation, song, clips, parameters, lists)",
             Context::Step => "The step under the cursor (grid and piano roll)",
             Context::Roll => "Piano roll",
             Context::Auto => "Automation view",
             Context::Song => "Song view",
+            Context::Clips => "Clip view",
             Context::Params => "Parameter panel",
         }
     }
@@ -54,11 +57,12 @@ impl Context {
 
 /// The sets of contexts that are active together; within one, a key may
 /// have only one action.
-const TOGETHER: [&[Context]; 4] = [
+const TOGETHER: [&[Context]; 5] = [
     &[Context::Global, Context::Track, Context::Nav, Context::Step, Context::Roll],
     &[Context::Global, Context::Track, Context::Nav, Context::Auto],
     &[Context::Global, Context::Track, Context::Nav, Context::Params],
     &[Context::Global, Context::Song, Context::Nav],
+    &[Context::Global, Context::Clips, Context::Nav],
 ];
 
 macro_rules! actions {
@@ -107,7 +111,7 @@ actions! {
     Export "export" Global [c('e')] "export WAV, or MIDI to a .mid file (←→ song / pattern / loop region, Tab format, ↑↓ repeats)";
     Undo "undo" Global [c('u'), Ctrl('z')] "undo";
     Redo "redo" Global [c('U'), Ctrl('y')] "redo";
-    AddTrack "add_track" Global [c('a')] "add a track (then 1-9 picks its type: 8 a CLAP plugin, 9 the FM synth)";
+    AddTrack "add_track" Global [c('a')] "add a track (then 0-9 picks its type: 8 a CLAP plugin, 9 the FM synth, 0 an audio track)";
     Plugins "plugins" Global [c('&')] "CLAP plugins: on the inserts page, one for the slot; elsewhere, a new track playing one; and what could not play";
     TempoDown "tempo_down" Global [c('t')] "tempo down";
     TempoUp "tempo_up" Global [c('T')] "tempo up";
@@ -123,6 +127,7 @@ actions! {
     NextPattern "next_pattern" Global [c('n')] "next pattern (A-P); while a pattern plays, it plays next";
     PrevPattern "prev_pattern" Global [c('N')] "previous pattern";
     SongView "song_view" Global [c('S')] "song view / back to the grid";
+    ClipView "clip_view" Global [c('\'')] "clip view: the audio tracks' clips along the song / back to the grid";
     Copy "copy" Global [c('y')] "copy the pattern";
     Paste "paste" Global [c('Y')] "paste the pattern";
     ClearPattern "clear_pattern" Global [c('X')] "clear the pattern";
@@ -153,10 +158,10 @@ actions! {
     Right "right" Nav [Right] "step right; in the panel: value up; in lists: other page";
     Up "up" Nav [Up] "track, pitch, lane or song row above; in the panel: previous parameter";
     Down "down" Nav [Down] "track, pitch, lane or song row below; in the panel: next parameter";
-    First "first" Nav [Home] "first step or song entry";
-    Last "last" Nav [End] "last step or song entry";
-    Enter "enter" Nav [Enter, c('x')] "toggle the step or note, add a point, repeat a song entry, choose in a list, open a plugin insert's parameters";
-    Clear "clear" Nav [Delete, Backspace] "clear the step or point, remove the song entry";
+    First "first" Nav [Home] "first step, song entry or column";
+    Last "last" Nav [End] "last step, song entry or column";
+    Enter "enter" Nav [Enter, c('x')] "toggle the step or note, add a point, repeat a song entry, place a clip, choose in a list, open a plugin insert's parameters";
+    Clear "clear" Nav [Delete, Backspace] "clear the step or point, remove the song entry or the clip";
     PitchDown "pitch_down" Step [c(',')] "pitch down a semitone";
     PitchUp "pitch_up" Step [c('.')] "pitch up a semitone";
     OctaveDown "octave_down" Step [c('<')] "pitch down an octave";
@@ -192,6 +197,21 @@ actions! {
     TempoPointUp "tempo_point_up" Song [c('}')] "tempo point on the entry up";
     TempoPointClear "tempo_point_clear" Song [c('0')] "remove the entry's tempo point";
     TempoRamp "tempo_ramp" Song [c('/')] "hold each tempo point or ramp from one to the next";
+    ClipEarlier "clip_earlier" Clips [c(',')] "move the clip a column earlier";
+    ClipLater "clip_later" Clips [c('.')] "move the clip a column later";
+    ClipStartEarlier "clip_start_earlier" Clips [c('[')] "start the clip a column earlier, from earlier in its file (what it played stays in place)";
+    ClipStartLater "clip_start_later" Clips [c(']')] "start the clip a column later, trimming off its start";
+    ClipEndEarlier "clip_end_earlier" Clips [c('{')] "end the clip a column's time earlier";
+    ClipEndLater "clip_end_later" Clips [c('}')] "end the clip a column's time later, up to its file's end";
+    FadeInShorter "fade_in_shorter" Clips [c('(')] "shorter fade-in (none, 5, 10, 20, 50 ms ... 10 s)";
+    FadeInLonger "fade_in_longer" Clips [c(')')] "longer fade-in";
+    FadeOutShorter "fade_out_shorter" Clips [c('<')] "shorter fade-out";
+    FadeOutLonger "fade_out_longer" Clips [c('>')] "longer fade-out";
+    ClipGainDown "clip_gain_down" Clips [c('-')] "clip gain down 1 dB";
+    ClipGainUp "clip_gain_up" Clips [c('=')] "clip gain up 1 dB";
+    ClipZoom "clip_zoom" Clips [c('/')] "column length: 1/32, 1/16, 1/8, 1/4, 1/2, a whole note";
+    PrevClip "prev_clip" Clips [PageUp] "to the start of the clip before";
+    NextClip "next_clip" Clips [PageDown] "to the start of the next clip";
     CoarseUp "coarse_up" Params [PageUp] "value up, coarse";
     CoarseDown "coarse_down" Params [PageDown] "value down, coarse";
     Default "default" Params [c('0')] "back to the default value";
@@ -214,7 +234,26 @@ impl Action {
 /// keys to other actions. A key a file gives another action, where both are
 /// active together, is taken from one of these instead of being refused, so
 /// a file written for an earlier TINVO still loads.
-const LATE: &[Action] = &[Action::PluginWindow, Action::Slice];
+const LATE: &[Action] = &[
+    Action::PluginWindow,
+    Action::Slice,
+    Action::ClipView,
+    Action::ClipEarlier,
+    Action::ClipLater,
+    Action::ClipStartEarlier,
+    Action::ClipStartLater,
+    Action::ClipEndEarlier,
+    Action::ClipEndLater,
+    Action::FadeInShorter,
+    Action::FadeInLonger,
+    Action::FadeOutShorter,
+    Action::FadeOutLonger,
+    Action::ClipGainDown,
+    Action::ClipGainUp,
+    Action::ClipZoom,
+    Action::PrevClip,
+    Action::NextClip,
+];
 
 /// Whether `a` and `b` are active at the same time somewhere, so cannot
 /// share a key.

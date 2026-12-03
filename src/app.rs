@@ -11,6 +11,7 @@ use crate::clap::PluginRef;
 use crate::clap::ffi::{CLAP_PARAM_CLEAR_ALL, CLAP_PARAM_CLEAR_AUTOMATIONS};
 use crate::clap::host::{Instance, ParamInfo, PluginHandle, Request, Role as PluginRole};
 use crate::clip::{ClipBank, ClipData, ClipList};
+use crate::clipview::{self, Nudge, Timeline};
 use crate::dsp::gain_to_db;
 use crate::dsp::loudness::ExportMeter;
 use crate::dsp::wavetable::{self, Wavetable};
@@ -290,6 +291,10 @@ struct Clip {
     meter: Meter,
     tracks: Vec<ClipTrack>,
 }
+
+/// A change to one clip, for merging quick repeats: what it changes, where
+/// the clip started and where it starts now.
+type ClipMerge = (u8, (u16, u16), (u16, u16));
 
 /// The parts of a track that live outside the [`Edit`] stream.
 #[derive(Clone, Debug, PartialEq)]
@@ -700,6 +705,9 @@ pub enum PromptKind {
     Channel,
     /// The name of the selected track's group.
     RenameGroup,
+    /// A WAV file to place on the selected audio track at the clip view's
+    /// cursor.
+    PlaceClip,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -884,6 +892,21 @@ pub struct App {
     pub song_row: usize,
     /// Automation lanes of the selected track instead of the step grid.
     pub auto_view: bool,
+    /// The clip view instead of the step grid: the audio tracks' clips
+    /// along the song.
+    pub clip_view: bool,
+    /// The clip view's cursor: a song entry and a pulse into it, on a
+    /// column's start (kept inside the song where it is used).
+    pub clip_cursor: (u16, u16),
+    /// The clip view's column length, by its index in [`clipview::UNITS`].
+    clip_unit: usize,
+    /// The clip last reached or changed, by its track and where it starts:
+    /// the one the keys act on while the cursor is on it, even where
+    /// another starts in the same column.
+    clip_pick: Option<(usize, (u16, u16))>,
+    /// The last change to a clip: its track, what it changed and where the
+    /// clip now starts. Only a quick repeat on that clip joins its step.
+    clip_merge: Option<(usize, u8, (u16, u16))>,
     /// Lane under the cursor in the automation view.
     pub lane: usize,
     /// What the parameter panel shows.
@@ -1085,6 +1108,11 @@ enum Target {
     Tab(bool),
     /// A settings page tab, by its index.
     SettingsTab(usize),
+    /// A column of the clip view's ruler.
+    ClipColumn(usize),
+    /// A column of an audio track's row in the clip view: the track and
+    /// the column.
+    ClipCell(usize, usize),
 }
 
 /// A span of one screen row and what it shows.
@@ -1120,9 +1148,9 @@ fn cell_note_name(note: u8) -> String {
 }
 
 /// What `a` asks, short enough for an 80-column terminal.
-const ADD_TRACK_PROMPT: &str = "Add: 1 Synth 2 Kick 3 Snare 4 Hat 5 Open hat 6 Clap 7 Sampler 8 Plugin 9 FM";
+const ADD_TRACK_PROMPT: &str = "1 Synth 2 Kick 3 Snare 4 Hat 5 Open hat 6 Clap 7 Sampler 8 Plugin 9 FM 0 Audio";
 /// The same, short enough for the narrowest terminal TINVO runs in.
-const ADD_TRACK_SHORT: &str = "Add 1Synth 2Kick 3Snare 4Hat 5OpenHat 6Clap 7Sampler 8Plugin 9FM";
+const ADD_TRACK_SHORT: &str = "1Synth 2Kick 3Snare 4Hat 5OHat 6Clap 7Sampler 8Plugin 9FM 0Audio";
 
 impl App {
     pub fn new(
@@ -1157,6 +1185,11 @@ impl App {
             mode: Mode::Normal,
             pattern: 0,
             song_view: false,
+            clip_view: false,
+            clip_cursor: (0, 0),
+            clip_unit: 1,
+            clip_pick: None,
+            clip_merge: None,
             song_cursor: 0,
             song_row: 0,
             auto_view: false,
@@ -1392,7 +1425,7 @@ impl App {
             return;
         }
         let add = self.k(Action::AddTrack);
-        if self.song_view || self.track >= self.track_count() {
+        if self.song_view || self.clip_view || self.track >= self.track_count() {
             self.set_status(format!("Select a sampler track to record into ({add}, 7 adds one)"));
             return;
         }
@@ -1546,6 +1579,7 @@ impl App {
             && self.note_rec.is_none()
             && self.mode == Mode::Normal
             && !self.song_view
+            && !self.clip_view
             && !self.auto_view
             && self.track < self.track_count();
         match m {
@@ -1984,9 +2018,12 @@ impl App {
                     Edit::AddTrack(kind) => self.brushes.push(Step::new(kind.default_note(), 100, 1)),
                     Edit::InsertTrack { index, kind } => {
                         self.brushes.insert(usize::from(index), Step::new(kind.default_note(), 100, 1));
+                        // Tracks move: a picked clip's index may be another's.
+                        (self.clip_pick, self.clip_merge) = (None, None);
                     }
                     Edit::RemoveTrack(t) => {
                         self.brushes.remove(usize::from(t));
+                        (self.clip_pick, self.clip_merge) = (None, None);
                     }
                     _ => {}
                 }
@@ -2709,6 +2746,8 @@ impl App {
     fn after_history_move(&mut self, c: &Change, verb: &str) {
         self.touch();
         self.sealed = true;
+        // The clip picked may be gone, or another may start where it did.
+        self.clip_pick = None;
         // Move the cursor to where the change happened.
         match c.redo.first() {
             Some(Edit::SetStep { track, pattern, step, .. }) => {
@@ -2742,6 +2781,14 @@ impl App {
                 | Edit::SetChannel { track, .. }
                 | Edit::SetMidiOut { track, .. },
             ) => self.track = usize::from(*track),
+            // A change to a track's clips (or its other files): to that track.
+            None => {
+                let (before, after) = (&c.meta_before.tracks, &c.meta_after.tracks);
+                let changed = (0..before.len().min(after.len())).find(|&i| before[i].clips != after[i].clips);
+                if let Some(i) = changed.filter(|&i| i < self.track_count()) {
+                    self.track = i;
+                }
+            }
             _ => {}
         }
         self.set_status(format!("{verb} {}", c.what));
@@ -2766,7 +2813,8 @@ impl App {
     }
 
     /// Starts or stops playback: the song from the song cursor in the song
-    /// view, otherwise the pattern being edited.
+    /// view, or from the clip cursor's entry in the clip view, otherwise
+    /// the pattern being edited.
     pub fn toggle_play(&mut self) {
         if self.link.is_none() {
             let status = format!("No audio output. Use '{}' to export a WAV instead.", self.k(Action::Export));
@@ -2776,6 +2824,8 @@ impl App {
         let cmd = if self.playing {
             self.stop_note_recording();
             Command::Stop
+        } else if self.clip_view && !self.project.song.is_empty() {
+            Command::PlaySong { entry: self.clip_cursor(&self.clip_timeline()).0 as u16 }
         } else if self.song_view && !self.project.song.is_empty() {
             Command::PlaySong { entry: self.song_cursor as u16 }
         } else {
@@ -3005,7 +3055,7 @@ impl App {
             self.set_status(status);
             return;
         }
-        if self.song_view || self.track >= self.track_count() {
+        if self.song_view || self.clip_view || self.track >= self.track_count() {
             self.set_status(format!("Select a track to record notes into ({} adds one)", self.k(Action::AddTrack)));
             return;
         }
@@ -3676,7 +3726,9 @@ impl App {
             }
             MouseKind::ScrollLeft | MouseKind::ScrollRight => {
                 let right = m.kind == MouseKind::ScrollRight;
-                if !self.song_view && self.track < self.track_count() {
+                if self.clip_view {
+                    self.key_clips(if right { Action::Right } else { Action::Left });
+                } else if !self.song_view && self.track < self.track_count() {
                     let len = self.pattern_len();
                     self.step = if right { (self.step + 1) % len } else { (self.step + len - 1) % len };
                 }
@@ -3766,8 +3818,13 @@ impl App {
                     self.song_cursor = usize::from(m.entry);
                 }
             }
-            Target::Panel if !self.song_view => self.focus = Focus::Params,
-            Target::Param(i) if !self.song_view => {
+            Target::ClipColumn(col) => self.clip_cursor_to(col),
+            Target::ClipCell(t, col) => {
+                self.track = t;
+                self.clip_cursor_to(col);
+            }
+            Target::Panel if !self.song_view && !self.clip_view => self.focus = Focus::Params,
+            Target::Param(i) if !self.song_view && !self.clip_view => {
                 self.param = i;
                 self.focus = Focus::Params;
                 if !left {
@@ -3826,7 +3883,10 @@ impl App {
                 (self.song_cursor, self.song_row, self.track) = (i, t + 1, t);
                 self.key_song(pick(Action::SongPrev, Action::SongNext));
             }
-            Target::Param(i) if !self.song_view => {
+            Target::ClipColumn(_) | Target::ClipCell(..) => {
+                self.key_clips(pick(Action::Right, Action::Left));
+            }
+            Target::Param(i) if !self.song_view && !self.clip_view => {
                 self.param = i;
                 self.focus = Focus::Params;
                 self.params_action(Some(pick(Action::Left, Action::Right)));
@@ -3846,10 +3906,18 @@ impl App {
     fn live_stroke(&mut self) -> Option<Stroke> {
         let live = match self.stroke? {
             Stroke::Paint { track, .. } => {
-                track < self.track_count() && !self.song_view && !self.auto_view && !self.roll_active()
+                track < self.track_count()
+                    && !self.song_view
+                    && !self.clip_view
+                    && !self.auto_view
+                    && !self.roll_active()
             }
             Stroke::Length { step, pitch, .. } => {
-                !self.song_view && !self.auto_view && self.roll_active() && self.roll_has(step, pitch)
+                !self.song_view
+                    && !self.clip_view
+                    && !self.auto_view
+                    && self.roll_active()
+                    && self.roll_has(step, pitch)
             }
         };
         if !live {
@@ -3963,6 +4031,10 @@ impl App {
                 self.track = self.track_count() - 1;
                 self.set_status(format!("Added {} track", kind.label()));
             }
+        } else if key == Key::Char('0') && self.edit(Edit::AddTrack(InstrumentKind::Audio)) {
+            self.track = self.track_count() - 1;
+            let (view, place) = (self.k(Action::ClipView), self.k(Action::Enter));
+            self.set_status(format!("Added Audio track: {view} opens the clip view, where {place} places a clip"));
         }
     }
 
@@ -4064,6 +4136,11 @@ impl App {
                     }
                     PromptKind::Slice => {
                         if let Err(e) = self.slice_sample(self.track, &text) {
+                            self.set_status(e);
+                        }
+                    }
+                    PromptKind::PlaceClip => {
+                        if let Err(e) = self.place_clip(self.track, &text) {
                             self.set_status(e);
                         }
                     }
@@ -5169,6 +5246,13 @@ impl App {
     }
 
     fn key_normal(&mut self, key: Key) {
+        if self.clip_view {
+            if let Some(a) = self.keys.action(&[Context::Clips, Context::Nav], key) {
+                if self.key_clips(a) {
+                    return;
+                }
+            }
+        }
         if self.song_view {
             if let Some(a) = self.keys.action(&[Context::Song, Context::Nav], key) {
                 if self.key_song(a) {
@@ -5183,14 +5267,19 @@ impl App {
         // The buses and master need no track.
         if self.track_count() == 0
             && !self.song_view
+            && !self.clip_view
             && self.focus == Focus::Params
             && matches!(self.page, Page::Mix | Page::Inserts | Page::Plugin)
         {
             self.key_params(key);
             return;
         }
-        // The rest acts on the selected track, which the song view hides.
+        // The rest acts on the selected track, which the song and clip views
+        // hide.
         let track_action = self.keys.action(&[Context::Track], key);
+        if self.clip_view {
+            return;
+        }
         if self.song_view {
             if track_action == Some(Action::PianoRoll) {
                 let back = self.k(Action::SongView);
@@ -5352,7 +5441,23 @@ impl App {
             }
             Action::NextPattern => self.select_pattern(self.pattern + 1),
             Action::PrevPattern => self.select_pattern(self.pattern + MAX_PATTERNS - 1),
-            Action::SongView => self.song_view = !self.song_view,
+            Action::SongView => {
+                self.song_view = !self.song_view;
+                self.clip_view &= !self.song_view;
+            }
+            Action::ClipView => {
+                self.clip_view = !self.clip_view;
+                if self.clip_view {
+                    self.song_view = false;
+                    // The view edits an audio track's clips: the first, if
+                    // the one selected is not one.
+                    if self.clip_track().is_none() {
+                        let audio =
+                            (0..self.track_count()).find(|&i| self.project.tracks[i].kind == InstrumentKind::Audio);
+                        self.track = audio.unwrap_or(self.track);
+                    }
+                }
+            }
             Action::Copy => self.copy_pattern(),
             Action::Paste => match self.clipboard.clone() {
                 Some(clip) => self.replace_pattern(Some(clip), "paste"),
@@ -5759,6 +5864,331 @@ impl App {
             _ => return false,
         }
         true
+    }
+
+    /// The clip view's timeline, at its column length.
+    fn clip_timeline(&self) -> Timeline {
+        Timeline::new(&self.project, clipview::UNITS[self.clip_unit].0)
+    }
+
+    /// The clip view's cursor, inside the song and on a column's start:
+    /// the entry and the pulse into it.
+    fn clip_cursor(&self, tl: &Timeline) -> (usize, u64) {
+        let e = usize::from(self.clip_cursor.0).min(tl.len().saturating_sub(1));
+        let p = u64::from(self.clip_cursor.1).min(tl.pulses(e).saturating_sub(1));
+        (e, p / tl.unit() * tl.unit())
+    }
+
+    fn set_clip_cursor(&mut self, (e, p): (usize, u64)) {
+        self.clip_cursor = (e as u16, p as u16);
+    }
+
+    /// Puts the clip view's cursor on column `col`.
+    fn clip_cursor_to(&mut self, col: usize) {
+        if let Some(at) = self.clip_timeline().column_start(col) {
+            self.set_clip_cursor(at);
+        }
+    }
+
+    /// The selected track, if it is an audio track.
+    fn clip_track(&self) -> Option<usize> {
+        self.project.tracks.get(self.track).is_some_and(|t| t.kind == InstrumentKind::Audio).then_some(self.track)
+    }
+
+    /// Where track `t`'s clips sound on `tl`.
+    fn clip_spans(&self, t: usize, tl: &Timeline) -> Vec<clipview::Span> {
+        clipview::spans(tl, &self.project.tracks[t].clips, |p| self.clip_bank.get(p).map(|a| &**a))
+    }
+
+    /// The clip under the clip view's cursor on track `t`, by its index:
+    /// the one the cursor's column shows.
+    fn cursor_clip(&self, t: usize, tl: &Timeline) -> Option<usize> {
+        let (e, p) = self.clip_cursor(tl);
+        let col = tl.column(e, p);
+        let (t0, t1) = tl.column_span(col)?;
+        let spans = self.clip_spans(t, tl);
+        let clips = &self.project.tracks[t].clips;
+        // The clip picked, while the cursor is where it starts or sounds.
+        if let Some((_, at)) = self.clip_pick.filter(|&(pt, _)| pt == t) {
+            let picked = spans.iter().find(|s| clips[s.index].at() == at);
+            let here = |s: &&clipview::Span| tl.column(usize::from(at.0), u64::from(at.1)) == col || s.sounds_at(t0);
+            if let Some(s) = picked.filter(here) {
+                return Some(s.index);
+            }
+        }
+        clipview::owner(&spans, t0, t1).map(|i| spans[i].index)
+    }
+
+    /// Says how to get an audio track to place clips on.
+    fn no_audio_track(&mut self) {
+        let any = self.project.tracks.iter().any(|t| t.kind == InstrumentKind::Audio);
+        let status = if any {
+            format!("Select an audio track ({})", self.keys.labels(&[Action::Up, Action::Down]))
+        } else {
+            format!("Clips go on audio tracks ({}, then 0, adds one)", self.k(Action::AddTrack))
+        };
+        self.set_status(status);
+    }
+
+    /// Keys of the clip view; false for one it leaves to the others.
+    fn key_clips(&mut self, a: Action) -> bool {
+        let tl = self.clip_timeline();
+        let here = self.clip_cursor(&tl);
+        match a {
+            Action::Left | Action::Right if !tl.is_empty() => {
+                let to = if a == Action::Left { tl.prev(here.0, here.1) } else { tl.next(here.0, here.1) };
+                if let Some(to) = to {
+                    self.set_clip_cursor(to);
+                }
+            }
+            Action::First => self.clip_cursor = (0, 0),
+            Action::Last if !tl.is_empty() => self.clip_cursor_to(tl.columns() - 1),
+            Action::Up | Action::Down => {
+                let audio: Vec<usize> =
+                    (0..self.track_count()).filter(|&i| self.project.tracks[i].kind == InstrumentKind::Audio).collect();
+                let next = if a == Action::Up {
+                    audio.iter().rev().find(|&&i| i < self.track)
+                } else {
+                    audio.iter().find(|&&i| i > self.track)
+                };
+                // Off an audio track, either way leads to the nearest one.
+                let next = next.or_else(|| if self.clip_track().is_none() { audio.first() } else { None });
+                if let Some(&t) = next {
+                    self.track = t;
+                }
+            }
+            Action::PrevClip | Action::NextClip => {
+                let Some(t) = self.clip_track() else {
+                    self.no_audio_track();
+                    return true;
+                };
+                // In the clips' order, so clips starting in one column are
+                // reached one by one.
+                let col = tl.column(here.0, here.1);
+                let clips = &self.project.tracks[t].clips;
+                let spans = self.clip_spans(t, &tl);
+                let start = |i: usize| clips[spans[i].index].at();
+                let column = |i: usize| tl.column(usize::from(start(i).0), u64::from(start(i).1));
+                let now = self.cursor_clip(t, &tl).and_then(|k| spans.iter().position(|s| s.index == k));
+                let to = match (a == Action::NextClip, now) {
+                    (false, Some(i)) => i.checked_sub(1),
+                    (true, Some(i)) => Some(i + 1).filter(|&j| j < spans.len()),
+                    (false, None) => (0..spans.len()).rev().find(|&i| column(i) < col),
+                    (true, None) => (0..spans.len()).find(|&i| column(i) > col),
+                };
+                if let Some(i) = to {
+                    let at = start(i);
+                    self.clip_cursor_to(column(i));
+                    self.clip_pick = Some((t, at));
+                }
+            }
+            Action::ClipZoom => {
+                self.clip_unit = (self.clip_unit + 1) % clipview::UNITS.len();
+                let at = self.clip_cursor(&self.clip_timeline());
+                self.set_clip_cursor(at);
+                self.set_status(format!("Clip view: columns of {}", clipview::UNITS[self.clip_unit].1));
+            }
+            Action::Enter => match self.clip_track() {
+                None => self.no_audio_track(),
+                Some(_) if tl.is_empty() => {
+                    let (song, add) = (self.k(Action::SongView), self.k(Action::Enter));
+                    self.set_status(format!(
+                        "The song is empty: {song} opens the song view, where {add} adds an entry"
+                    ));
+                }
+                Some(t) => {
+                    // The file of the clip here, or of the track's last, to
+                    // start from.
+                    let clips = &self.project.tracks[t].clips;
+                    let near = self.cursor_clip(t, &tl).or(clips.len().checked_sub(1));
+                    let current = near.map(|k| clips[k].path.clone()).unwrap_or_default();
+                    self.mode = Mode::Prompt(PromptKind::PlaceClip, current);
+                }
+            },
+            Action::Clear => self.change_clip(None),
+            Action::ClipEarlier | Action::ClipLater => self.change_clip(Some((Nudge::Move, a == Action::ClipLater))),
+            Action::ClipStartEarlier | Action::ClipStartLater => {
+                self.change_clip(Some((Nudge::Start, a == Action::ClipStartLater)));
+            }
+            Action::ClipEndEarlier | Action::ClipEndLater => {
+                self.change_clip(Some((Nudge::End, a == Action::ClipEndLater)));
+            }
+            Action::FadeInShorter | Action::FadeInLonger => {
+                self.change_clip(Some((Nudge::FadeIn, a == Action::FadeInLonger)));
+            }
+            Action::FadeOutShorter | Action::FadeOutLonger => {
+                self.change_clip(Some((Nudge::FadeOut, a == Action::FadeOutLonger)));
+            }
+            Action::ClipGainDown | Action::ClipGainUp => self.change_clip(Some((Nudge::Gain, a == Action::ClipGainUp))),
+            _ => return false,
+        }
+        true
+    }
+
+    /// Changes the clip under the clip view's cursor as `how` asks
+    /// ([`clipview::nudge`]), or removes it, as an undo step; quick repeats
+    /// of one change on one track make one step.
+    fn change_clip(&mut self, how: Option<(Nudge, bool)>) {
+        let Some(t) = self.clip_track() else { return self.no_audio_track() };
+        let tl = self.clip_timeline();
+        let Some(k) = self.cursor_clip(t, &tl) else {
+            let place = self.k(Action::Enter);
+            return self.set_status(format!("No clip under the cursor ({place} places one)"));
+        };
+        let mut clips = self.project.tracks[t].clips.to_vec();
+        let before = clips[k].at();
+        let Some((what, later)) = how else {
+            let gone = clips.remove(k);
+            self.set_clips(t, clips, "remove clip", None);
+            return self
+                .set_status(format!("Removed {}", clipview::describe(&gone, None).trim_end_matches(" (missing)")));
+        };
+        let Some(audio) = self.clip_bank.get(&clips[k].path).map(Arc::clone) else {
+            let path = clips[k].path.clone();
+            return self.set_status(format!(
+                "Cannot change the clip: {path} is missing; put it back and open the project again"
+            ));
+        };
+        let (new, cursor) = match clipview::nudge(&tl, &clips[k], &audio, what, later) {
+            Ok(done) => done,
+            Err(why) => return self.set_status(why),
+        };
+        clips[k] = new.clone();
+        clips.sort_by_key(ClipData::at);
+        if clips.windows(2).any(|w| w[0].at() == w[1].at()) {
+            return self.set_status("Another clip starts there");
+        }
+        if let Some(why) = crate::clip::list_problem(&clips) {
+            return self.set_status(format!("Cannot do that: {why}"));
+        }
+        let (name, kind) = match what {
+            Nudge::Move => ("move clip", 0),
+            Nudge::Start | Nudge::End => ("trim clip", if what == Nudge::Start { 1 } else { 2 }),
+            Nudge::FadeIn | Nudge::FadeOut => ("fade clip", if what == Nudge::FadeIn { 3 } else { 4 }),
+            Nudge::Gain => ("clip gain", 5),
+        };
+        self.set_clips(t, clips, name, Some((kind, before, new.at())));
+        self.clip_pick = Some((t, new.at()));
+        // After an end trim, the last column the clip sounds in, which the
+        // next clip may take before its end.
+        let cursor = if what == Nudge::End {
+            let clips = &self.project.tracks[t].clips;
+            let spans = self.clip_spans(t, &tl);
+            let span = spans.iter().find(|s| clips[s.index].at() == new.at());
+            let last = span.and_then(|s| tl.position((s.end - clipview::EPSILON).max(s.start)));
+            last.map(|(e, p)| (e, p as u64 / tl.unit() * tl.unit()))
+        } else {
+            cursor
+        };
+        if let Some(at) = cursor {
+            self.set_clip_cursor(at);
+        }
+        self.set_status(clipview::describe(&new, Some(&audio)));
+    }
+
+    /// Puts `clips` in place of audio track `track`'s, as an undo step.
+    /// A change to one clip (`merge`: what it changes, where the clip
+    /// started and where it starts now) joins the last step when it quickly
+    /// repeats that step's change on the same clip.
+    fn set_clips(&mut self, track: usize, clips: Vec<ClipData>, what: &'static str, merge: Option<ClipMerge>) {
+        // Apart from every key an edit merges by: those start below it.
+        let key = merge.map(|(kind, ..)| (u8::MAX, kind, track as u8, 0));
+        let same_clip = merge.is_some_and(|(kind, before, _)| self.clip_merge == Some((track, kind, before)));
+        self.clip_merge = merge.map(|(kind, _, after)| (track, kind, after));
+        let meta_before = self.meta();
+        self.project.tracks[track].clips = clips.into();
+        self.send_clips(track);
+        self.touch();
+        self.redo.clear();
+        let (now, meta_after) = (Instant::now(), self.meta());
+        if let (Some(k), false, true, Some(last)) = (key, self.sealed, same_clip, self.undo.back_mut()) {
+            if last.key == Some(k) && now.duration_since(last.at) < COALESCE_WINDOW {
+                last.meta_after = meta_after;
+                last.at = now;
+                return;
+            }
+        }
+        self.push_change(Change {
+            undo: Vec::new(),
+            redo: Vec::new(),
+            meta_before,
+            meta_after,
+            what,
+            key,
+            at: now,
+            param: None,
+        });
+    }
+
+    /// What the project's samples and clip files would take of their budget,
+    /// each once, were audio track `track` to hold `clips`, leaving out the
+    /// file at `except`: a file only a replaced clip plays is not counted.
+    fn files_used(&self, track: usize, clips: &[ClipData], except: &str) -> usize {
+        let mut samples: Vec<&str> = self.project.tracks.iter().flat_map(TrackData::sample_paths).collect();
+        samples.sort_unstable();
+        samples.dedup();
+        let tracks = self.project.tracks.iter().enumerate().filter(|&(i, _)| i != track);
+        let mut others: Vec<&str> = tracks
+            .flat_map(|(_, t)| t.clip_paths())
+            .chain(clips.iter().map(|c| c.path.as_str()))
+            .filter(|&k| k != except)
+            .collect();
+        others.sort_unstable();
+        others.dedup();
+        samples.iter().filter_map(|k| self.bank.get(*k)).map(|s| s.frames()).sum::<usize>()
+            + others.iter().filter_map(|k| self.clip_bank.get(*k)).map(|a| a.cost()).sum::<usize>()
+    }
+
+    /// Places the WAV file at `text` on audio track `track`, whole, at the
+    /// clip view's cursor, in place of a clip starting there, as an undo
+    /// step. The file is read again even if loaded, and every track
+    /// playing it plays it as it is now.
+    fn place_clip(&mut self, track: usize, text: &str) -> Result<(), String> {
+        if self.project.tracks.get(track).is_none_or(|t| t.kind != InstrumentKind::Audio) {
+            return Err("Clips go on audio tracks".into());
+        }
+        let tl = self.clip_timeline();
+        if tl.is_empty() {
+            return Err("Cannot place a clip: the song is empty".into());
+        }
+        let (e, p) = self.clip_cursor(&tl);
+        let path = sample_mod::absolute(text);
+        let key = path.to_string_lossy().into_owned();
+        if let Some(why) = sample_mod::unstorable(&key) {
+            return Err(why.into());
+        }
+        let at = (e as u16, p as u16);
+        let mut clips: Vec<ClipData> =
+            self.project.tracks[track].clips.iter().filter(|c| c.at() != at).cloned().collect();
+        if clips.len() >= crate::clip::MAX_CLIPS {
+            return Err(format!("Cannot place the clip: a track holds at most {} clips", crate::clip::MAX_CLIPS));
+        }
+        let used = self.files_used(track, &clips, &key);
+        let audio = crate::clip::load_within(&path, sample_mod::PROJECT_FRAMES.saturating_sub(used))
+            .map_err(|e| format!("Cannot place the clip: {e}"))?;
+        let clip = ClipData::new(key.clone(), at.0, at.1, audio.frames() as u64);
+        clips.insert(clips.partition_point(|c| c.at() < at), clip.clone());
+        if let Some(why) = crate::clip::list_problem(&clips) {
+            return Err(format!("Cannot place the clip: {why}"));
+        }
+        let channels = if audio.channels() > 1 { "stereo" } else { "mono" };
+        let status = format!(
+            "Placed {} · {} Hz {channels} · entry {}, pulse {}",
+            clipview::describe(&clip, Some(&audio)),
+            audio.sample_rate(),
+            e + 1,
+            p
+        );
+        self.clip_bank.insert(key.clone(), Arc::new(audio));
+        for i in 0..self.track_count() {
+            if i != track && self.project.tracks[i].clip_paths().any(|p| p == key) {
+                self.send_clips(i);
+            }
+        }
+        self.set_clips(track, clips, "place clip", None);
+        self.clip_pick = Some((track, at));
+        self.set_status(status);
+        Ok(())
     }
 
     fn key_grid(&mut self, key: Key) {
@@ -6227,7 +6657,9 @@ impl App {
         let params_rows = self.params_rows(w, h);
         // header, ruler, separator, params block, status line
         let track_rows = h.saturating_sub(2 + 1 + params_rows + 1).max(1);
-        if self.song_view {
+        if self.clip_view {
+            self.draw_clips(s, w, track_rows);
+        } else if self.song_view {
             self.draw_song(s, w, track_rows);
         } else if self.auto_view && self.track < self.track_count() {
             self.draw_auto(s, w, track_rows);
@@ -6818,6 +7250,154 @@ impl App {
         }
     }
 
+    /// The clip view: a title naming the clip under the cursor, a ruler of
+    /// the song's entries (their patterns) and beats, then a row for each
+    /// audio track, its clips drawn as how loud they play in each column
+    /// (block characters), where each starts in a colour of its own.
+    fn draw_clips(&self, s: &mut Screen, w: u16, rows: u16) {
+        let p = &self.project;
+        let tl = self.clip_timeline();
+        let dim = self.style(Role::Dim);
+        let k = &self.keys;
+        let keys = format!(
+            "{} column  {} track  {} place  {} remove  {} move  {} start  {} end  {} fade in  {} fade out  {} gain  {} columns  {} clip  {} play  {} grid",
+            k.labels(&[Action::Left, Action::Right]),
+            k.labels(&[Action::Up, Action::Down]),
+            k.label(Action::Enter),
+            k.label(Action::Clear),
+            k.labels(&[Action::ClipEarlier, Action::ClipLater]),
+            k.labels(&[Action::ClipStartEarlier, Action::ClipStartLater]),
+            k.labels(&[Action::ClipEndEarlier, Action::ClipEndLater]),
+            k.labels(&[Action::FadeInShorter, Action::FadeInLonger]),
+            k.labels(&[Action::FadeOutShorter, Action::FadeOutLonger]),
+            k.labels(&[Action::ClipGainDown, Action::ClipGainUp]),
+            k.label(Action::ClipZoom),
+            k.labels(&[Action::PrevClip, Action::NextClip]),
+            k.label(Action::Play),
+            k.label(Action::ClipView),
+        );
+        // On its own row, below the tracks.
+        if rows > 3 {
+            s.put(1, 1 + rows, &keys, dim);
+        }
+        let selected = self.clip_track();
+        let mut title = format!("Clips · columns of {}", clipview::UNITS[self.clip_unit].1);
+        if let Some(t) = selected.filter(|_| !tl.is_empty()) {
+            let clip = self.cursor_clip(t, &tl).map(|i| &p.tracks[t].clips[i]);
+            let what = match clip {
+                Some(c) => clipview::describe(c, self.clip_bank.get(&c.path).map(|a| &**a)),
+                None => format!("no clip here ({} places one)", self.k(Action::Enter)),
+            };
+            // Those anchored past their entry's end, as after the entry got
+            // shorter, play nowhere, so are drawn nowhere.
+            let hidden = match p.tracks[t].clips.len() - self.clip_spans(t, &tl).len() {
+                0 => String::new(),
+                n => format!(" ({n} unplayed, past their entry's end)"),
+            };
+            title.push_str(&format!(" · {}{hidden}: {what}", p.tracks[t].name));
+        }
+        s.put(1, 1, &title, self.style(Role::Title));
+        let audio: Vec<usize> =
+            (0..self.track_count()).filter(|&i| p.tracks[i].kind == InstrumentKind::Audio).collect();
+        if audio.is_empty() {
+            let hint = format!("No audio tracks. {}, then 0, adds one.", self.k(Action::AddTrack));
+            s.put(2, 3, &hint, self.style(Role::Warning));
+            return;
+        }
+        if tl.is_empty() {
+            let (song, add) = (self.k(Action::SongView), self.k(Action::Enter));
+            let hint = format!("The song is empty. {song} opens the song view, where {add} adds an entry.");
+            s.put(2, 3, &hint, self.style(Role::Warning));
+            return;
+        }
+        let here = self.clip_cursor(&tl);
+        let cursor_col = tl.column(here.0, here.1);
+        // Columns are shown a screenful at a time, like steps in the grid.
+        let cap = usize::from(w.saturating_sub(SONG_LEFT + 1)).max(1);
+        let first = cursor_col / cap * cap;
+        let last = (first + cap).min(tl.columns());
+        let playing = self.play_pos.filter(|_| self.playing).and_then(|q| q.entry);
+        let play_col = playing.map(|e| tl.column(usize::from(e), u64::from(self.play_pos.map_or(0, |q| q.pulse))));
+        let loop_region = p.active_loop();
+        s.put(1, 2, "   Song", self.style(Role::Text));
+        s.put(SONG_LEFT - 1, 2, "│", dim);
+        for (x, col) in (first..last).enumerate() {
+            let x = SONG_LEFT + x as u16;
+            let Some((e, pulse)) = tl.column_start(col) else { continue };
+            let pattern = p.song[e];
+            let (ch, mut st) = if pulse == 0 {
+                let looped = loop_region.is_some_and(|(a, b)| (usize::from(a)..=usize::from(b)).contains(&e));
+                let role = match p.marker_at(e as u16) {
+                    Some(_) => Role::Marker,
+                    None if looped => Role::EntryLoop,
+                    None => Role::Entry,
+                };
+                (pattern_name(pattern), self.style(role))
+            } else {
+                match p.meters[usize::from(pattern)].beat_at(pulse as u32) {
+                    Some((_, 1)) => ('|', self.style(Role::Beat)),
+                    Some(_) => ('·', self.style(Role::Beat)),
+                    None => (' ', dim),
+                }
+            };
+            if play_col == Some(col) {
+                st.bg = self.style(Role::PlayColumn).bg;
+            } else if col == cursor_col {
+                st.bg = self.style(Role::CursorColumn).bg;
+            }
+            s.put(x, 2, &ch.to_string(), st);
+            self.hit(x, 2, 1, Target::ClipColumn(col));
+        }
+        // The audio tracks, scrolled to keep the selected one in view.
+        let visible = usize::from(rows.saturating_sub(2)).max(1);
+        let row = audio.iter().position(|&t| Some(t) == selected).unwrap_or(0);
+        let top = (row + 1).saturating_sub(visible);
+        for (r, &t) in audio.iter().enumerate().skip(top).take(visible) {
+            let y = 3 + (r - top) as u16;
+            let track = &p.tracks[t];
+            let on = Some(t) == selected;
+            s.put(0, y, if on { "▸" } else { " " }, self.style(Role::Selected));
+            let name = format!("{:>2} {}", t + 1, screen::pad(&track.name, 10));
+            s.put(1, y, &name, self.style(if on { Role::SelectedName } else { Role::Text }));
+            s.put(SONG_LEFT - 1, y, "│", dim);
+            self.hit(0, y, SONG_LEFT, Target::ClipCell(t, cursor_col));
+            let spans = self.clip_spans(t, &tl);
+            let under = if on { self.cursor_clip(t, &tl) } else { None };
+            for (x, col) in (first..last).enumerate() {
+                let x = SONG_LEFT + x as u16;
+                let Some((t0, t1)) = tl.column_span(col) else { continue };
+                let (ch, mut st) = match clipview::owner(&spans, t0, t1).map(|i| spans[i]) {
+                    None => (' ', dim),
+                    Some(span) => {
+                        let c = &track.clips[span.index];
+                        match self.clip_bank.get(&c.path) {
+                            None => ('?', self.style(Role::Warning)),
+                            Some(a) => {
+                                let role = match (t0..t1).contains(&span.start) {
+                                    true => Role::ClipStart,
+                                    false if under == Some(span.index) => Role::ClipSelected,
+                                    false => Role::Clip,
+                                };
+                                (clipview::glyph(clipview::level(c, a, &span, t0, t1)), self.style(role))
+                            }
+                        }
+                    }
+                };
+                if track.mute && ch != ' ' {
+                    st.fg = self.style(Role::Muted).fg;
+                }
+                if play_col == Some(col) {
+                    st.bg = self.style(Role::PlayColumn).bg;
+                }
+                if on && col == cursor_col {
+                    st = self.style(Role::Cursor);
+                }
+                s.put(x, y, &ch.to_string(), st);
+                self.hit(x, y, 1, Target::ClipCell(t, col));
+            }
+        }
+    }
+
     fn draw_grid(&self, s: &mut Screen, w: u16, rows: u16) {
         let dim = self.style(Role::Dim);
         // Column positions match the track rows drawn below.
@@ -6865,6 +7445,16 @@ impl App {
             self.hit(0, y, LEFT, Target::Track(ti));
             self.hit(26, y, 1, Target::Mute(ti));
             self.hit(28, y, 1, Target::Solo(ti));
+            if t.kind == InstrumentKind::Audio {
+                // It has no steps: what it plays is in the clip view.
+                let clips = match t.clips.len() {
+                    1 => "1 clip".to_string(),
+                    n => format!("{n} clips"),
+                };
+                s.put(LEFT, y, &format!(" {clips} · {} opens the clip view", self.k(Action::ClipView)), dim);
+                self.hit(LEFT, y, w.saturating_sub(LEFT), Target::Track(ti));
+                continue;
+            }
 
             for (col, i) in (first..last).enumerate() {
                 let x = LEFT + col as u16 * CELL;
@@ -7084,6 +7674,17 @@ impl App {
         let k = &self.keys;
         let one = |a: Action, what: &str| format!("{} {what}", k.label(a));
         let two = |a: &[Action], what: &str| format!("{} {what}", k.labels(a));
+        if self.clip_view {
+            return vec![
+                two(&[Action::Left, Action::Right, Action::Up, Action::Down], "move"),
+                one(Action::Enter, "place clip"),
+                two(&[Action::ClipEarlier, Action::ClipLater], "clip"),
+                two(&[Action::ClipGainDown, Action::ClipGainUp], "gain"),
+                one(Action::Undo, "undo"),
+                one(Action::Play, "play"),
+                one(Action::ClipView, "grid"),
+            ];
+        }
         match self.focus {
             Focus::Grid if self.auto_view => vec![
                 two(&[Action::Left, Action::Right], "step"),
@@ -7196,6 +7797,7 @@ impl App {
                         "Load WAV wavetable: ".to_string()
                     }
                     PromptKind::LoadSample => "Load WAV sample or SFZ instrument: ".to_string(),
+                    PromptKind::PlaceClip => "Place WAV clip: ".to_string(),
                     PromptKind::Slice => {
                         format!("Slice into equal parts (2-{}), or t [sensitivity 0-100]: ", crate::slice::MAX_SLICES)
                     }
@@ -9481,16 +10083,22 @@ mod tests {
         assert_eq!((a.project.tracks.len(), a.track), (2, 1));
         assert_eq!(a.project.tracks[1].kind, InstrumentKind::Fm);
         assert_eq!(a.status_text(), Some("Added FM track"));
-        assert!(ADD_TRACK_PROMPT.chars().count() <= 80 && ADD_TRACK_PROMPT.ends_with("9 FM"));
-        assert!(ADD_TRACK_SHORT.chars().count() <= usize::from(MIN_W) && ADD_TRACK_SHORT.ends_with("9FM"));
+        assert!(ADD_TRACK_PROMPT.chars().count() <= 80 && ADD_TRACK_PROMPT.ends_with("9 FM 0 Audio"));
+        assert!(ADD_TRACK_SHORT.chars().count() <= usize::from(MIN_W) && ADD_TRACK_SHORT.ends_with("9FM 0Audio"));
         // At the narrowest, every choice is on screen.
         a.mode = Mode::AddTrack;
         let mut s = Screen::new(MIN_W, MIN_H);
         a.draw(&mut s);
-        assert!(s.row_text(MIN_H - 1).contains("8Plugin 9FM"), "{}", s.row_text(MIN_H - 1));
+        assert!(s.row_text(MIN_H - 1).contains("8Plugin 9FM 0Audio"), "{}", s.row_text(MIN_H - 1));
         a.mode = Mode::Normal;
         keys(&mut a, &[Key::Char('D'), Key::Char('y')]);
-        keys(&mut a, &[Key::Char('a'), Key::Char('0')]); // invalid choice
+        keys(&mut a, &[Key::Char('a'), Key::Char('0')]);
+        assert_eq!((a.project.tracks.len(), a.track), (2, 1));
+        assert_eq!(a.project.tracks[1].kind, InstrumentKind::Audio);
+        let status = a.status_text().unwrap();
+        assert!(status.starts_with("Added Audio track: ' opens the clip view"), "{status}");
+        keys(&mut a, &[Key::Char('D'), Key::Char('y')]);
+        keys(&mut a, &[Key::Char('a'), Key::Char('x')]); // invalid choice
         assert_eq!((a.project.tracks.len(), a.track), (1, 0));
         keys(&mut a, &[Key::Char('r'), Key::Backspace, Key::Backspace, Key::Backspace, Key::Backspace, Key::Backspace]);
         keys(&mut a, &[Key::Char('L'), Key::Char('e'), Key::Char('a'), Key::Char('d'), Key::Enter]);
@@ -13527,6 +14135,202 @@ mod tests {
         mouse(&mut a, MouseKind::Press(Button::Left), item);
         assert!(matches!(&a.mode, Mode::Devices(p) if p.input_page && p.input_cursor == 0));
         assert_eq!(a.input_device, None);
+    }
+
+    #[test]
+    fn the_clip_view_places_edits_and_undoes_clips() {
+        let dir = std::env::temp_dir().join(format!("tinvo-clipview-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Two seconds at 48 kHz, at half of full scale.
+        let path = dir.join("take.wav");
+        wav::write_file(&path, &[0.5; 96_000], 1, 48_000, SampleFormat::Float32).unwrap();
+        let (tx, mut rx) = spsc::channel(256);
+        let link = EngineLink::new(tx, Arc::new(Shared::new()));
+        let mut p = Project::new();
+        p.song = vec![0, 0];
+        let mut a = App::new(p, None, Some(link), 48_000, "test".into());
+        let sent = |rx: &mut spsc::Consumer<Command>| {
+            let mut v = Vec::new();
+            while let Some(cmd) = rx.pop() {
+                match cmd {
+                    Command::SetClips { track, clips } => v.push((track, clips.map(|l| l.clips().len()))),
+                    Command::PlaySong { entry } => v.push((u8::MAX, Some(usize::from(entry)))),
+                    _ => {}
+                }
+            }
+            v
+        };
+        keys(&mut a, &[Key::Char('\'')]);
+        assert!(a.clip_view && !a.song_view);
+        assert!(screen_text(&a).contains("No audio tracks. a, then 0, adds one."), "{}", screen_text(&a));
+        keys(&mut a, &[Key::Enter]);
+        assert!(a.status_text().unwrap().starts_with("Clips go on audio tracks (a, then 0"));
+        keys(&mut a, &[Key::Char('a'), Key::Char('1'), Key::Char('a'), Key::Char('0')]);
+        let t = 1;
+        assert_eq!((a.track, a.project.tracks[t].kind), (t, InstrumentKind::Audio));
+        // A beat in, in columns of a 16th.
+        keys(&mut a, &[Key::Right, Key::Right, Key::Right, Key::Right, Key::Enter]);
+        assert_eq!(a.mode, Mode::Prompt(PromptKind::PlaceClip, String::new()));
+        a.mode = Mode::Prompt(PromptKind::PlaceClip, dir.join("nope.wav").display().to_string());
+        keys(&mut a, &[Key::Enter]);
+        assert!(a.status_text().unwrap().starts_with("Cannot place the clip"), "{:?}", a.status_text());
+        assert!(a.undo.iter().all(|c| c.what != "place clip"));
+        while rx.pop().is_some() {}
+        a.mode = Mode::Prompt(PromptKind::PlaceClip, path.display().to_string());
+        keys(&mut a, &[Key::Enter]);
+        let status = a.status_text().unwrap();
+        assert!(status.starts_with("Placed take.wav · 2.00 s from its start"), "{status}");
+        assert!(status.ends_with("48000 Hz mono · entry 1, pulse 24"), "{status}");
+        let at = |a: &App| a.project.tracks[t].clips.iter().map(|c| (c.at(), c.start, c.len)).collect::<Vec<_>>();
+        assert_eq!(at(&a), [((0, 24), 0, 96_000)]);
+        assert!(Path::new(&a.project.tracks[t].clips[0].path).is_absolute());
+        assert_eq!(sent(&mut rx), [(1, Some(1))]);
+
+        // Drawn from the cursor's column for two seconds, a 16th to a
+        // column, under the song's patterns and beats.
+        let f = frame(&a);
+        let x = |col: u16| SONG_LEFT + col;
+        assert!(f.row_text(1).contains("take.wav · 2.00 s from its start · +0.0 dB"), "{}", f.row_text(1));
+        assert_eq!([0, 4, 16].map(|c| f.char_at(x(c), 2)), ['A', '·', 'A']);
+        let row: String = (3..21).map(|c| f.char_at(x(c), 3)).collect();
+        assert_eq!(row, " ▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇ ");
+        assert_eq!(f.style_at(x(4), 3), a.style(Role::Cursor));
+        assert_eq!(f.style_at(x(5), 3), a.style(Role::ClipSelected));
+
+        // Moved: quick repeats are one undo step, and the cursor follows.
+        keys(&mut a, &[Key::Char('.'), Key::Char('.')]);
+        assert_eq!((at(&a), a.clip_cursor), (vec![((0, 36), 0, 96_000)], (0, 36)));
+        assert_eq!(sent(&mut rx), [(1, Some(1)), (1, Some(1))]);
+        keys(&mut a, &[Key::Char('u')]);
+        assert_eq!(at(&a), [((0, 24), 0, 96_000)]);
+        assert_eq!(a.status_text(), Some("Undid move clip"));
+        keys(&mut a, &[Key::Char('U')]);
+        assert_eq!(at(&a), [((0, 36), 0, 96_000)]);
+        // Trimmed at the start, keeping what plays in place, and at the end.
+        keys(&mut a, &[Key::Char(']')]);
+        assert_eq!((at(&a), a.clip_cursor), (vec![((0, 42), 6000, 90_000)], (0, 42)));
+        keys(&mut a, &[Key::Char('{')]);
+        assert_eq!(at(&a), [((0, 42), 6000, 84_000)]);
+        // Faded and turned down.
+        keys(&mut a, &[Key::Char(')'), Key::Char('>'), Key::Char('>')]);
+        let c = a.project.tracks[t].clips[0].clone();
+        assert_eq!((c.fade_in, c.fade_out), (240, 480));
+        let steps = a.undo.len();
+        keys(&mut a, &[Key::Char('-'), Key::Char('-'), Key::Char('-')]);
+        assert_eq!((a.project.tracks[t].clips[0].gain_db, a.undo.len()), (-3.0, steps + 1));
+        assert!(a.status_text().unwrap().contains("-3.0 dB · fades 5 ms / 10 ms"), "{:?}", a.status_text());
+
+        // A second clip cuts the first off; one cannot move onto another.
+        a.clip_cursor = (0, 48);
+        keys(&mut a, &[Key::Enter]);
+        assert_eq!(a.mode, Mode::Prompt(PromptKind::PlaceClip, a.project.tracks[t].clips[0].path.clone()));
+        keys(&mut a, &[Key::Enter]);
+        assert_eq!(at(&a), [((0, 42), 6000, 84_000), ((0, 48), 0, 96_000)]);
+        keys(&mut a, &[Key::Char(',')]);
+        assert_eq!(a.status_text(), Some("Another clip starts there"));
+        let f = frame(&a);
+        let start = a.style(Role::ClipStart);
+        let cursor = a.style(Role::Cursor);
+        assert_eq!([7, 8].map(|c| (f.char_at(x(c), 3), f.style_at(x(c), 3))), [('▇', start), ('▇', cursor)]);
+        // Where no clip sounds, nothing to change.
+        a.clip_cursor = (0, 0);
+        keys(&mut a, &[Key::Char('.')]);
+        assert_eq!(a.status_text(), Some("No clip under the cursor (Enter places one)"));
+        // To the next clip's start and the one after, and removed.
+        keys(&mut a, &[Key::PageDown, Key::PageDown]);
+        assert_eq!(a.clip_cursor, (0, 48));
+        keys(&mut a, &[Key::PageUp, Key::Delete]);
+        assert_eq!(at(&a), [((0, 48), 0, 96_000)]);
+        assert!(a.status_text().unwrap().starts_with("Removed take.wav"));
+        // Undone from elsewhere, the history goes back to the track.
+        a.track = 0;
+        keys(&mut a, &[Key::Char('u')]);
+        assert_eq!((a.track, at(&a).len()), (t, 2));
+
+        // A clip past its entry's end plays nowhere, and the title says so.
+        a.edit(Edit::SetPatternLength { pattern: 0, len: 8 });
+        let title = frame(&a).row_text(1);
+        assert!(title.contains("· Audio (1 unplayed, past their entry's end): take.wav"), "{title}");
+        a.undo();
+        // The mouse moves the cursor; the song plays from its entry.
+        click(&mut a, Target::ClipCell(t, 20));
+        assert_eq!(a.clip_cursor, (1, 24));
+        while rx.pop().is_some() {}
+        keys(&mut a, &[Key::Char(' ')]);
+        assert_eq!(sent(&mut rx), [(u8::MAX, Some(1))]);
+        keys(&mut a, &[Key::Char(' ')]);
+        // Columns of a beat, the cursor on the one it was in.
+        keys(&mut a, &[Key::Char('/'), Key::Char('/')]);
+        assert_eq!(a.status_text(), Some("Clip view: columns of 1/4"));
+        assert_eq!(a.clip_cursor(&a.clip_timeline()), (1, 24));
+        // The grid shows an audio track's clips are in the clip view.
+        keys(&mut a, &[Key::Char('\'')]);
+        assert!(!a.clip_view);
+        assert!(screen_text(&a).contains("2 clips · ' opens the clip view"), "{}", screen_text(&a));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn clip_keys_stay_on_the_clip_they_change() {
+        let dir = std::env::temp_dir().join(format!("tinvo-clipkeys-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (one, two) = (dir.join("one.wav"), dir.join("two.wav"));
+        wav::write_file(&one, &[0.5; 48_000], 1, 48_000, SampleFormat::Float32).unwrap();
+        wav::write_file(&two, &[0.5; 24_000], 1, 48_000, SampleFormat::Float32).unwrap();
+        let mut p = Project::new();
+        p.song = vec![0];
+        let mut a = App::new(p, None, None, 48_000, "test".into());
+        a.edit(Edit::AddTrack(InstrumentKind::Audio));
+        keys(&mut a, &[Key::Char('\'')]);
+        let place = |a: &mut App, at: (u16, u16), path: &Path| {
+            a.clip_cursor = at;
+            a.mode = Mode::Prompt(PromptKind::PlaceClip, path.display().to_string());
+            keys(a, &[Key::Enter]);
+        };
+        // A second of A from the start, cut off a beat in by B.
+        place(&mut a, (0, 0), &one);
+        place(&mut a, (0, 24), &two);
+        let clips = |a: &App| a.project.tracks[0].clips.iter().map(|c| (c.at(), c.len, c.gain_db)).collect::<Vec<_>>();
+        assert_eq!(clips(&a), [((0, 0), 48_000, 0.0), ((0, 24), 24_000, 0.0)]);
+        // A file only the replaced clip plays is not counted against the
+        // budget; one another clip still plays is.
+        let (one_key, two_key) = (a.project.tracks[0].clips[0].path.clone(), a.project.tracks[0].clips[1].path.clone());
+        let only_a = a.project.tracks[0].clips[..1].to_vec();
+        assert_eq!(a.files_used(0, &only_a, "new"), 48_000);
+        assert_eq!(a.files_used(0, &a.project.tracks[0].clips, &one_key), 24_000);
+        assert_eq!(a.files_used(0, &[], &two_key), 0);
+        // End trims on A stay on A, though its end lies under B.
+        let steps = a.undo.len();
+        a.clip_cursor = (0, 0);
+        keys(&mut a, &[Key::Char('{'), Key::Char('{')]);
+        assert_eq!(clips(&a), [((0, 0), 36_000, 0.0), ((0, 24), 24_000, 0.0)]);
+        assert_eq!((a.undo.len(), a.clip_cursor), (steps + 1, (0, 18)));
+        // A quick change to another clip is a step of its own.
+        keys(&mut a, &[Key::Char('-'), Key::PageDown, Key::Char('-')]);
+        assert_eq!(clips(&a), [((0, 0), 36_000, -1.0), ((0, 24), 24_000, -1.0)]);
+        assert_eq!(a.undo.len(), steps + 3);
+        // In columns of a whole note both start in one column: each is
+        // reached and changed on its own.
+        keys(&mut a, &[Key::Char('/'), Key::Char('/'), Key::Char('/'), Key::Char('/')]);
+        assert_eq!(a.status_text(), Some("Clip view: columns of 1/1"));
+        keys(&mut a, &[Key::Char('=')]);
+        assert_eq!(clips(&a), [((0, 0), 36_000, -1.0), ((0, 24), 24_000, 0.0)]);
+        keys(&mut a, &[Key::PageUp, Key::Char('='), Key::Char('=')]);
+        assert_eq!(clips(&a), [((0, 0), 36_000, 1.0), ((0, 24), 24_000, 0.0)]);
+        assert!(frame(&a).row_text(1).contains("one.wav · 750 ms"), "{}", frame(&a).row_text(1));
+        keys(&mut a, &[Key::PageDown, Key::Delete]);
+        assert_eq!(clips(&a), [((0, 0), 36_000, 1.0)]);
+        // Undone, a pick is forgotten: what the column shows is what the
+        // keys act on, not the clip that now starts where the pick did.
+        a.clip_unit = 0;
+        place(&mut a, (0, 3), &two);
+        a.clip_unit = 1;
+        place(&mut a, (0, 0), &two);
+        keys(&mut a, &[Key::Char('u')]);
+        assert_eq!(clips(&a), [((0, 0), 36_000, 1.0), ((0, 3), 24_000, 0.0)]);
+        keys(&mut a, &[Key::Delete]);
+        assert_eq!(clips(&a), [((0, 0), 36_000, 1.0)]);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

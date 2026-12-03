@@ -690,9 +690,9 @@ It comes in three parts, each merged on its own, in project format 21.
 - Song entries inserted or removed move the clips, also in the engine's list while it plays. The history restores a track's clips whole, like its zones.
 - Export, stems and `tinvo render` play them; a file a clip plays is never written over.
 - An `audio` bench scenario, with an instruction budget.
-- Then the clip view: clips as blocks along the song, one row per track, with a waveform overview, a key to add an audio track, and clips placed, moved, trimmed and faded there as undo steps.
+- The clip view: clips as blocks along the song, one row per track, with a waveform overview, a key to add an audio track, and clips placed, moved, trimmed and faded there as undo steps.
 
-The first half, everything but the clip view, is in.
+Both halves are in: the clips in memory, and the clip view (`'`), where clips are placed from WAV files, moved, trimmed, faded and turned up or down at the cursor, each change an undo step (quick repeats on one clip make one).
 
 #### 15b: Streaming
 
