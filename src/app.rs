@@ -923,15 +923,25 @@ impl SongTake {
 }
 
 /// Whether clip `c` plays from within a take `secs` seconds long from
-/// entry `entry`'s start on `tl`: compared in pulses (anchors are whole
-/// ones) up to half a pulse short of its end, so an end on an entry's
-/// start, rounded to a frame, is not read as a little past it. A clip that
-/// plays nowhere is not within it.
-fn in_take(tl: &Timeline, entry: u16, secs: f64, c: &ClipData) -> bool {
-    let (e, from) = (usize::from(c.entry), tl.song_pulse(usize::from(entry), 0.0));
-    let to = tl.pulses_at(tl.seconds(usize::from(entry), 0.0) + secs);
+/// entry `entry`'s start on `tl`, its end rounded to output frames at
+/// `rate`: compared in pulses, up to an output frame short of its end, so
+/// an end on an entry's start, rounded to a frame, is not read as a little
+/// past it. A clip that plays nowhere is not within it.
+fn in_take(tl: &Timeline, entry: u16, secs: f64, rate: f64, c: &ClipData) -> bool {
+    let (e, a) = (usize::from(c.entry), tl.seconds(usize::from(entry), 0.0));
+    let from = tl.song_pulse(usize::from(entry), 0.0);
+    let to = tl.pulses_at(a + secs);
+    let frame = to - tl.pulses_at(a + secs - 1.0 / rate);
     let g = tl.song_pulse(e, f64::from(c.pulse));
-    e < tl.len() && u64::from(c.pulse) < tl.pulses(e) && g >= from && g < to - 0.5
+    e < tl.len() && u64::from(c.pulse) < tl.pulses(e) && g >= from && g < to - frame
+}
+
+/// When the input has been waited for long enough to hear a take's end:
+/// once it should have delivered frame `heard`, at `rate` frames a second
+/// from `delivered` now, and [`TAKE_TAIL`] more for one that stalls.
+fn tail_deadline(now: Instant, heard: f64, delivered: u64, rate: u32) -> Instant {
+    let left = ((heard - delivered as f64) / f64::from(rate.max(1))).clamp(0.0, 3600.0);
+    now + Duration::from_secs_f64(left) + TAKE_TAIL
 }
 
 /// How long the input is waited for, after a take ends, to hear the end.
@@ -1668,7 +1678,10 @@ impl App {
         }
         if let Some((_, f, moved)) = ended.filter(|r| r.0 == s.id && s.end.is_none()) {
             s.end = Some((f, moved));
-            s.deadline = Some(Instant::now() + TAKE_TAIL);
+            // However long the output's delay holds the end back.
+            let heard = f.and_then(|f| s.heard(&take.recorder, f)).unwrap_or(0.0);
+            let rate = take.recorder.sample_rate();
+            s.deadline = Some(tail_deadline(Instant::now(), heard, take.recorder.delivered(), rate));
         }
         if let Some((_, f, _)) = started.filter(|r| r.0 == s.id) {
             s.start = f;
@@ -1768,7 +1781,7 @@ impl App {
         }
         let clip = ClipData { start, ..ClipData::new(key.clone(), s.entry, 0, len) };
         let secs = out_frames as f64 / f64::from(s.out_rate);
-        let within = |c: &ClipData| in_take(&tl, s.entry, secs, c);
+        let within = |c: &ClipData| in_take(&tl, s.entry, secs, f64::from(s.out_rate), c);
         let mut clips: Vec<ClipData> = self.project.tracks[t].clips.iter().filter(|c| !within(c)).cloned().collect();
         clips.insert(clips.partition_point(|c| c.at() < clip.at()), clip.clone());
         if let Some(why) = crate::clip::list_problem(&clips) {
@@ -14904,13 +14917,27 @@ mod tests {
         p.tempo = 112.0;
         p.apply(Edit::SetPatternLength { pattern: 0, len: 10 }).unwrap();
         let tl = Timeline::new(&p, 1);
-        let secs = 59_063.0 / 44_100.0;
+        let (rate, secs) = (44_100.0, 59_063.0 / 44_100.0);
         let c = |entry, pulse| ClipData::new("a".into(), entry, pulse, 10);
-        assert!(!in_take(&tl, 0, secs, &c(1, 0)));
-        assert!(in_take(&tl, 0, secs, &c(0, 0)) && in_take(&tl, 0, secs, &c(0, 54)));
+        assert!(!in_take(&tl, 0, secs, rate, &c(1, 0)));
+        assert!(in_take(&tl, 0, secs, rate, &c(0, 0)) && in_take(&tl, 0, secs, rate, &c(0, 59)));
         // Past its entry's end it plays nowhere: not within.
-        assert!(!in_take(&tl, 0, secs, &c(0, 70)));
-        assert!(in_take(&tl, 0, 2.0 * secs, &c(1, 0)) && !in_take(&tl, 1, secs, &c(0, 0)));
+        assert!(!in_take(&tl, 0, secs, rate, &c(0, 70)));
+        assert!(in_take(&tl, 0, 2.0 * secs, rate, &c(1, 0)) && !in_take(&tl, 1, secs, rate, &c(0, 0)));
+        // A take of a few frames still covers the clip it started on, and one
+        // ending two frames past a clip's start covers that clip.
+        assert!(in_take(&tl, 0, 5.0 / rate, rate, &c(0, 0)));
+        let one = tl.seconds(0, 1.0);
+        assert!(in_take(&tl, 0, one + 2.0 / rate, rate, &c(0, 1)));
+        assert!(!in_take(&tl, 0, one, rate, &c(0, 1)));
+    }
+
+    #[test]
+    fn the_input_is_waited_for_as_long_as_the_output_holds_a_take_s_end_back() {
+        let now = Instant::now();
+        // Three seconds of a plugin's delay still to come back, at 48 kHz.
+        assert_eq!(tail_deadline(now, 1_144_000.0, 1_000_000, 48_000), now + Duration::from_secs(3) + TAKE_TAIL);
+        assert_eq!(tail_deadline(now, 10.0, 1_000_000, 48_000), now + TAKE_TAIL, "already heard");
     }
 
     #[test]
