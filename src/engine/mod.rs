@@ -42,7 +42,7 @@ use crate::stream::StreamPort;
 use crate::strip::{self, StereoStrip, Strip, track_param};
 use std::fmt;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use transport::Transport;
 pub use transport::{Division, Meter, PULSES_PER_BEAT, entry_tempo, span_frames};
 
@@ -869,6 +869,19 @@ pub enum Command {
     /// Hands the live notes and the steps the live track passes to the
     /// take queue ([`Take`]) from now on, or stops.
     RecordNotes(bool),
+    /// Starts a take recorded from an audio input, with id `id` (not 0 or
+    /// `u16::MAX`): what plays stops, and the song plays from `entry`,
+    /// after a count-in of (bars, beats a bar, pulses a beat) if given. The
+    /// take begins with the song; Stop, a jump back (the song's end or a
+    /// loop going back, which also stops it) or another start ends it.
+    /// Both are reported in [`Shared::take_start`] and [`Shared::take_end`].
+    RecordAudio {
+        id: u16,
+        entry: u16,
+        count_in: Option<(u8, u8, u16)>,
+    },
+    /// Stops what plays if it is take `id`'s.
+    StopAudioTake(u16),
     /// Clicks `bars` bars of `bar_beats` beats, each `beat_pulses` long,
     /// then starts like `Play` (`entry: None`) or `PlaySong` on the frame
     /// the last beat ends. Ignored while playing or counting in.
@@ -1163,6 +1176,39 @@ struct Tick {
     division: Division,
 }
 
+/// Frames of a packed take report.
+const TAKE_FRAME_BITS: u32 = 47;
+/// The frame of a take that has none: the song never started.
+pub const NO_FRAME: u64 = (1 << TAKE_FRAME_BITS) - 1;
+/// Set in [`Shared::take_end`] when the output's delay changed during the
+/// take, so the frames heard no longer map onto the song's one way.
+pub const TAKE_MOVED: u64 = 1 << TAKE_FRAME_BITS;
+
+/// A take report: its id in the top 16 bits, [`TAKE_MOVED`], and a frame.
+pub fn pack_take(id: u16, frame: u64, moved: bool) -> u64 {
+    u64::from(id) << 48 | if moved { TAKE_MOVED } else { 0 } | frame.min(NO_FRAME)
+}
+
+/// A take report's id, frame (`None` for [`NO_FRAME`]) and whether the
+/// delay moved; `None` for no report.
+pub fn unpack_take(v: u64) -> Option<(u16, Option<u64>, bool)> {
+    (v != u64::MAX).then(|| ((v >> 48) as u16, Some(v & NO_FRAME).filter(|&f| f != NO_FRAME), v & TAKE_MOVED != 0))
+}
+
+/// An audio take on the engine's side.
+#[derive(Clone, Copy, Debug)]
+struct AudioTake {
+    id: u16,
+    /// The frame the song started on.
+    started: Option<u64>,
+    /// The output's delay as its first frames were rendered.
+    latency: Option<usize>,
+    /// The delay changed, or more than it could make up for, since.
+    moved: bool,
+    /// Its start is reported.
+    published: bool,
+}
+
 /// State published by the audio thread for the UI.
 #[derive(Debug)]
 pub struct Shared {
@@ -1196,6 +1242,15 @@ pub struct Shared {
     /// Of those, reports that the tracks were inserted or removed: without
     /// them the take cannot tell which track a later note is on.
     pub layouts_lost: AtomicU32,
+    /// Where the song started for the audio take running, packed by
+    /// [`pack_take`]: the output frame (as the engine hands frames to the
+    /// device) on which its first frame is heard.
+    pub take_start: AtomicU64,
+    /// Where it ended, packed the same way: the output frame from which
+    /// what plays no longer belongs to it, [`NO_FRAME`] if the song never
+    /// started; [`TAKE_MOVED`] is set if the output's delay changed while
+    /// it ran.
+    pub take_end: AtomicU64,
     /// [`Command::RecordNotes`] commands handled. Every take event the
     /// engine pushed before handling one is in the queue once this counts
     /// it, so the UI knows when a take is complete.
@@ -1230,6 +1285,8 @@ impl Shared {
             takes_lost: AtomicU32::new(0),
             layouts_lost: AtomicU32::new(0),
             record_commands: AtomicU32::new(0),
+            take_start: AtomicU64::new(u64::MAX),
+            take_end: AtomicU64::new(u64::MAX),
             latency_over: AtomicBool::new(false),
         }
     }
@@ -1917,6 +1974,10 @@ pub struct Engine {
     /// under the playhead.
     clips_pending: u64,
     clips_moved: bool,
+    /// The audio take armed or running ([`Command::RecordAudio`]).
+    audio_take: Option<AudioTake>,
+    /// A take ended where the song goes back: it stops at the next callback.
+    stop_pending: bool,
     /// Where audio tracks' streamed clips come from (none until attached).
     streams: StreamPort,
 }
@@ -2026,6 +2087,8 @@ impl Engine {
             entry_began: 0,
             clips_pending: 0,
             clips_moved: false,
+            audio_take: None,
+            stop_pending: false,
             streams: StreamPort::none(),
         })
     }
@@ -2060,6 +2123,11 @@ impl Engine {
     /// Frames by which the output lags the sequencer: the look-ahead of
     /// the effects on the slowest path, of the master's and of the master
     /// limiter while it is on.
+    /// Frames handed to the device since the engine began.
+    pub fn now(&self) -> u64 {
+        self.now
+    }
+
     pub fn latency(&self) -> usize {
         self.mix.latency() + self.compensation + self.master_chain.latency()
     }
@@ -2590,9 +2658,30 @@ impl Engine {
             Command::CountIn { bars, bar_beats, beat_pulses, entry } => {
                 self.begin_count_in(bars, bar_beats, beat_pulses, entry)
             }
+            Command::RecordAudio { id, entry, count_in } => {
+                if self.transport.is_playing() || self.count_in.is_some() {
+                    self.handle(Command::Stop);
+                }
+                self.end_audio_take(self.now);
+                self.audio_take = Some(AudioTake { id, started: None, latency: None, moved: false, published: false });
+                match count_in {
+                    Some((bars, bar_beats, beat_pulses)) if bars > 0 => {
+                        self.begin_count_in(bars, bar_beats, beat_pulses, Some(entry));
+                    }
+                    _ => self.start(Some(entry), self.now),
+                }
+            }
+            Command::StopAudioTake(id) => {
+                if self.audio_take.is_some_and(|t| t.id == id) {
+                    self.handle(Command::Stop);
+                }
+            }
             Command::Cue(p) => self.cue = p.min(MAX_PATTERNS as u8 - 1),
             Command::Stop => {
+                // The transport a take's end asked to stop is stopped here.
+                self.stop_pending = false;
                 self.end_recorded();
+                self.end_audio_take(self.now);
                 if self.clock_pulse.take().is_some() && !std::mem::take(&mut self.clock_resume) {
                     self.midi.send(self.now, &[0xFC]);
                 }
@@ -3067,6 +3156,56 @@ impl Engine {
         Some(Recorded { pattern, step: 0, offset, early: true, pulse: 0, division })
     }
 
+    /// Ends the audio take armed or running at song frame `at`, reporting
+    /// where it started, if it had, and where it ended.
+    fn end_audio_take(&mut self, at: u64) {
+        let Some(t) = self.audio_take.take() else { return };
+        let latency = self.latency();
+        let used = t.latency.unwrap_or(latency);
+        if let (Some(start), false) = (t.started, t.published) {
+            self.shared.take_start.store(pack_take(t.id, start + used as u64, false), Ordering::Release);
+        }
+        let moved = t.moved || used != latency || self.latency_over;
+        let end = if t.started.is_some() { at + used as u64 } else { NO_FRAME };
+        self.shared.take_end.store(pack_take(t.id, end, moved), Ordering::Release);
+    }
+
+    /// Before each part of a callback is rendered, once a count-in has
+    /// handed over and its automation is applied: notes the delay a take's first frames come out with, and
+    /// marks it moved if the delay changes after, or is more than the
+    /// engine makes up for.
+    fn watch_take_delay(&mut self) {
+        let Some(t) = &mut self.audio_take else { return };
+        if t.started.is_none() {
+            return;
+        }
+        let latency = self.mix.latency() + self.compensation + self.master_chain.latency();
+        match t.latency {
+            None => t.latency = Some(latency),
+            Some(l) if l != latency => t.moved = true,
+            Some(_) => {}
+        }
+        t.moved |= self.latency_over || self.mix.limiter_fading();
+    }
+
+    /// Once a callback, after it rendered: reports the start of a take whose
+    /// first frames it rendered.
+    fn settle_audio_take(&mut self) {
+        let Some(t) = &mut self.audio_take else { return };
+        if let (Some(start), Some(latency), false) = (t.started, t.latency, t.published) {
+            self.shared.take_start.store(pack_take(t.id, start + latency as u64, false), Ordering::Release);
+            t.published = true;
+        }
+    }
+
+    /// Whether a running take ends where the entry playing does: what comes
+    /// after is not the next entry, so the song goes back.
+    fn take_ends_ahead(&self) -> bool {
+        self.song_mode
+            && self.audio_take.is_some_and(|t| t.started.is_some())
+            && self.peek_upcoming().entry != self.entry_now().entry.map(|e| e + 1)
+    }
+
     fn begin_count_in(&mut self, bars: u8, bar_beats: u8, beat_pulses: u16, entry: Option<u16>) {
         if self.transport.is_playing() || self.count_in.is_some() || bars == 0 {
             return;
@@ -3192,6 +3331,19 @@ impl Engine {
     fn start(&mut self, entry: Option<u16>, at: u64) {
         if self.transport.is_playing() || self.count_in.is_some() {
             return;
+        }
+        // A take begins with the song, once: another start ends it. One whose
+        // song is gone (during its count-in) plays nothing else instead.
+        if self.audio_take.is_some_and(|t| t.started.is_none()) && (entry.is_none() || self.song_len == 0) {
+            self.end_audio_take(at);
+            return;
+        }
+        match self.audio_take {
+            Some(t) if t.started.is_none() && entry.is_some() && self.song_len > 0 => {
+                self.audio_take = Some(AudioTake { started: Some(at), ..t });
+            }
+            Some(_) => self.end_audio_take(at),
+            None => {}
         }
         self.song_mode = entry.is_some() && self.song_len > 0;
         let entry = entry.map_or(0, |e| usize::from(e).min(self.song_len.saturating_sub(1)));
@@ -3512,6 +3664,11 @@ impl Engine {
     /// steps following shorter ones), so no early hit is queued too late.
     fn queue_early(&mut self, t: usize, mut n: Tick) {
         loop {
+            // A take ends where the song goes back: nothing of the pass after
+            // is heard early inside it.
+            if n.pulse >= self.entry_end() && self.take_ends_ahead() {
+                break;
+            }
             if self.tracks[t].early_for.is_none_or(|p| p < n.pulse) {
                 self.queue_hits(t, n, Some(true));
                 self.tracks[t].early_for = Some(n.pulse);
@@ -3526,6 +3683,9 @@ impl Engine {
             }
             // Its early hits are queued now, so what follows is decided now.
             if after.pulse >= self.entry_end() {
+                if self.take_ends_ahead() {
+                    break;
+                }
                 self.upcoming();
             }
             n = after;
@@ -3599,6 +3759,12 @@ impl Engine {
         self.entry_frame = self.transport.exact_frame(e.start as f64 / 6.0);
         self.entry_began = self.cursor;
         let on = next <= end && e.entry.is_some() && e.entry == before.map(|b| b + 1);
+        // A take is one pass forward through the song: it ends here, and
+        // the song stops at the next callback.
+        if !on && self.audio_take.is_some_and(|t| t.started.is_some()) {
+            self.end_audio_take(self.cursor);
+            self.stop_pending = true;
+        }
         if !on {
             for t in 0..self.track_count {
                 self.resolve_clips(t, self.cursor, Resolve::Jumped);
@@ -4493,6 +4659,10 @@ impl Engine {
             self.anchored = self.anchored.saturating_sub(frames);
         }
         self.drained = self.anchored > 0;
+        // Before the commands: one queued since may start the song again.
+        if std::mem::take(&mut self.stop_pending) {
+            self.handle(Command::Stop);
+        }
         if let Some(mut rx) = self.commands.take() {
             // A callback handles commands up to a work budget; the rest wait,
             // in order, for the next one. The UI may keep pushing while this
@@ -4516,6 +4686,7 @@ impl Engine {
         for chunk in out.chunks_mut(BLOCK * 2) {
             self.render_block(chunk);
         }
+        self.settle_audio_take();
         // What a clip that faded out played from goes back.
         for t in self.tracks.iter_mut().chain(self.fading.iter_mut().map(|f| &mut f.track)) {
             if let Some(l) = t.instrument.player().and_then(crate::clip::Player::take_old) {
@@ -4824,6 +4995,9 @@ impl Engine {
                 self.automate(pos);
                 next = next.min((pos / AUTOMATION_TICK + 1) * AUTOMATION_TICK);
             }
+            // After a count-in's end and this frame's automation: the delay
+            // this part comes out with.
+            self.watch_take_delay();
             if let Some((f, _)) = self.next_event() {
                 next = next.min(f);
             }
@@ -6846,6 +7020,128 @@ mod tests {
         press(&live, 60, 100);
         run(&mut e, 10);
         assert!(takes(&mut rx).contains(&on(60, 1, 0, -4, true, 23_000.0 / 6000.0)));
+    }
+
+    #[test]
+    fn an_audio_take_reports_where_the_song_started_and_ended_as_heard() {
+        let limiter = mix::MIX_PARAMS.iter().position(|s| s.id == "limiter").unwrap() as u8;
+        let song = [
+            Edit::InsertSongEntry { index: 0, pattern: 0 },
+            Edit::InsertSongEntry { index: 1, pattern: 0 },
+            Edit::SetMixParam { index: limiter, value: 1.0 },
+        ];
+        let mut e = engine(&song);
+        let l = e.latency() as u64;
+        assert!(l > 0);
+        let report = |v: &AtomicU64| unpack_take(v.load(Ordering::Acquire));
+        // Playing already: the take stops it, then counts in to entry 1, four
+        // beats of 24 000 frames at 120 BPM.
+        e.handle(Command::Play);
+        run(&mut e, 100);
+        e.handle(Command::RecordAudio { id: 7, entry: 1, count_in: Some((1, 4, 24)) });
+        run(&mut e, 95_000);
+        assert_eq!((report(&e.shared.take_start), report(&e.shared.take_end)), (None, None));
+        run(&mut e, 5_000);
+        assert_eq!(report(&e.shared.take_start), Some((7, Some(96_100 + l), false)), "heard after the limiter");
+        // Entry 1 is the song's last: going back to entry 0 ends the take,
+        // and the song stops at the next callback.
+        run(&mut e, 90_000);
+        assert_eq!(report(&e.shared.take_end), None);
+        run(&mut e, 5_000);
+        assert_eq!(report(&e.shared.take_end), Some((7, Some(192_100 + l), false)));
+        assert!(e.is_playing());
+        run(&mut e, 64);
+        assert!(!e.is_playing(), "stopped at the take's end");
+        // Stopped while counting in: it never started. A stop for another
+        // take leaves it alone.
+        e.handle(Command::RecordAudio { id: 8, entry: 0, count_in: Some((1, 4, 24)) });
+        run(&mut e, 1000);
+        e.handle(Command::StopAudioTake(7));
+        assert!(e.shared.playing.load(Ordering::Relaxed) && report(&e.shared.take_end).unwrap().0 == 7);
+        e.handle(Command::StopAudioTake(8));
+        assert_eq!(report(&e.shared.take_end), Some((8, None, false)));
+        // Started and stopped in one callback's commands: both reported.
+        let now = e.now();
+        e.handle(Command::RecordAudio { id: 9, entry: 0, count_in: None });
+        e.handle(Command::Stop);
+        assert_eq!(report(&e.shared.take_start), Some((9, Some(now + l), false)));
+        assert_eq!(report(&e.shared.take_end), Some((9, Some(now + l), false)));
+        // The limiter switched off while it runs: the delay moved.
+        e.handle(Command::RecordAudio { id: 10, entry: 0, count_in: None });
+        run(&mut e, 512);
+        e.handle(Command::Edit(Edit::SetMixParam { index: limiter, value: 0.0 }));
+        run(&mut e, 512);
+        e.handle(Command::StopAudioTake(10));
+        assert_eq!(report(&e.shared.take_end).map(|r| r.2), Some(true));
+        assert!(!e.is_playing());
+        assert_eq!(
+            (pack_take(3, 5, true) >> 48, unpack_take(pack_take(3, NO_FRAME, false))),
+            (3, Some((3, None, false)))
+        );
+    }
+
+    #[test]
+    fn a_take_whose_first_frames_turn_the_limiter_on_is_moved() {
+        let limiter = mix::MIX_PARAMS.iter().position(|s| s.id == "limiter").unwrap() as u8;
+        let mut e = engine(&[Edit::InsertSongEntry { index: 0, pattern: 0 }]);
+        e.apply(Edit::AddTrack(InstrumentKind::Kick));
+        e.apply(Edit::SetLane { track: 0, lane: 0, target: Some(LaneTarget::Mix(limiter)), ramp: false });
+        e.apply(Edit::SetPoint { track: 0, lane: 0, pattern: 0, step: 0, value: Some(1.0) });
+        for count_in in [None, Some((1, 4, 24))] {
+            e.apply(Edit::SetMixParam { index: limiter, value: 0.0 });
+            run(&mut e, 4096);
+            e.handle(Command::RecordAudio { id: 1, entry: 0, count_in });
+            run(&mut e, 100_000);
+            e.handle(Command::StopAudioTake(1));
+            let end = unpack_take(e.shared.take_end.load(Ordering::Acquire));
+            assert_eq!(end.map(|r| r.2), Some(true), "{count_in:?}: {end:?}");
+        }
+    }
+
+    #[test]
+    fn a_take_s_end_stops_the_song_it_played_not_one_started_after() {
+        let mut e = engine(&[Edit::InsertSongEntry { index: 0, pattern: 0 }]);
+        e.handle(Command::RecordAudio { id: 1, entry: 0, count_in: None });
+        run(&mut e, 96_000 + 10);
+        assert!(unpack_take(e.shared.take_end.load(Ordering::Acquire)).is_some_and(|r| r.1.is_some()));
+        // Played again before the next callback: it plays on.
+        e.handle(Command::Stop);
+        e.handle(Command::PlaySong { entry: 0 });
+        run(&mut e, 64);
+        assert!(e.is_playing());
+        // A take whose song went during its count-in plays nothing.
+        e.handle(Command::RecordAudio { id: 2, entry: 0, count_in: Some((1, 4, 24)) });
+        e.apply(Edit::RemoveSongEntry(0));
+        run(&mut e, 100_000);
+        assert!(!e.is_playing());
+        assert_eq!(unpack_take(e.shared.take_end.load(Ordering::Acquire)), Some((2, None, false)));
+    }
+
+    #[test]
+    fn nothing_of_the_pass_after_a_take_is_heard_early_inside_it() {
+        // A kick on step 0, as early as it may be: on a one-entry song it
+        // sounds before the next pass, unless a take ends there.
+        let early = Step { offset: -MAX_OFFSET, ..Step::new(60, 127, 1) };
+        let song = |e: &mut Engine| {
+            e.apply(Edit::AddTrack(InstrumentKind::Kick));
+            e.apply(Edit::InsertSongEntry { index: 0, pattern: 0 });
+            e.apply(Edit::SetStep { track: 0, pattern: 0, step: 0, value: Some(early) });
+            e.apply(Edit::SetStep { track: 0, pattern: 0, step: 8, value: None });
+        };
+        let tail = |take: bool| {
+            let mut e = engine(&[]);
+            song(&mut e);
+            if take {
+                e.handle(Command::RecordAudio { id: 1, entry: 0, count_in: None });
+            } else {
+                e.handle(Command::PlaySong { entry: 0 });
+            }
+            // The entry's last 16th: 6 000 frames before 96 000.
+            let out = run(&mut e, 96_000);
+            out[2 * 90_000..].iter().any(|&x| x != 0.0)
+        };
+        assert!(tail(false), "heard early without a take");
+        assert!(!tail(true), "not inside a take");
     }
 
     #[test]

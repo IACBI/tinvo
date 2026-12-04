@@ -320,6 +320,12 @@ impl Mix {
         if self.value(mp::LIMITER) >= 1.0 { self.limiter.latency() } else { 0 }
     }
 
+    /// Whether the limiter is crossfading in or out, so the output's delay
+    /// is neither its own nor none.
+    pub fn limiter_fading(&self) -> bool {
+        self.limiter.is_fading()
+    }
+
     /// Current gain reduction of the limiter in dB.
     pub fn limiter_reduction_db(&self) -> f32 {
         if self.limiter.is_active() { self.limiter.gain_reduction_db() } else { 0.0 }

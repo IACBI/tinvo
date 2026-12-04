@@ -21,7 +21,7 @@ mod jack;
 #[cfg(windows)]
 mod wasapi;
 
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
@@ -132,14 +132,32 @@ impl InputStream {
     pub fn error(&self) -> Option<String> {
         self.health.error()
     }
+
+    /// Times capture went on after losing frames, as far as the backend
+    /// can tell (ALSA's overruns; WASAPI fills its gaps with silence).
+    pub fn gaps(&self) -> u32 {
+        self.health.gaps.load(Ordering::Relaxed)
+    }
 }
 
-impl Drop for InputStream {
-    fn drop(&mut self) {
+impl InputStream {
+    /// Stops capture and waits for it to end; then the gaps it left.
+    pub fn finish(mut self) -> u32 {
+        self.stop_capture();
+        self.gaps()
+    }
+
+    fn stop_capture(&mut self) {
         self.stop.store(true, Ordering::Release);
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
+    }
+}
+
+impl Drop for InputStream {
+    fn drop(&mut self) {
+        self.stop_capture();
     }
 }
 
@@ -198,6 +216,8 @@ pub(crate) fn devices_to_myself() -> std::sync::MutexGuard<'static, ()> {
 #[derive(Debug, Default)]
 pub struct StreamHealth {
     failed: AtomicBool,
+    /// Times capture went on after losing frames it did not fill in.
+    gaps: AtomicU32,
     message: Mutex<String>,
     /// The OSStatus of a failure recorded by [`StreamHealth::fail_enqueue`],
     /// 0 for none.
@@ -212,6 +232,12 @@ impl StreamHealth {
     pub(crate) fn fail_enqueue(&self, status: i32) {
         let _ = self.enqueue.compare_exchange(0, status, Ordering::Relaxed, Ordering::Relaxed);
         self.failed.store(true, Ordering::Release);
+    }
+
+    /// Records that capture recovered from losing frames, leaving a gap.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub(crate) fn gap(&self) {
+        self.gaps.fetch_add(1, Ordering::Relaxed);
     }
 
     /// Records a fatal stream error. Called once, as the audio thread exits.

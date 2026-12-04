@@ -13,6 +13,25 @@
 use crate::dsp::fft::fft;
 use std::f64::consts::PI;
 
+/// Where frame 0 of a stream was, in seconds after `t0`, from the times
+/// its callbacks noted (each the instant a buffer passed and the frame it
+/// was at then: the start of a played buffer, the end of a captured one),
+/// at `rate` frames a second. The median steadies the scheduler's jitter;
+/// `None` without times.
+pub fn stream_zero(times: &[(std::time::Instant, u64)], t0: std::time::Instant, rate: f64) -> Option<f64> {
+    let mut zeros: Vec<f64> = times
+        .iter()
+        .map(|&(t, f)| {
+            let s = match t.checked_duration_since(t0) {
+                Some(d) => d.as_secs_f64(),
+                None => -t0.duration_since(t).as_secs_f64(),
+            };
+            s - f as f64 / rate
+        })
+        .collect();
+    median(&mut zeros)
+}
+
 /// Length of one sweep.
 pub const SWEEP_SECONDS: f64 = 0.1;
 /// Lowest and highest frequency of a sweep: what laptop speakers and
@@ -322,6 +341,25 @@ mod tests {
         let s = sweep(RATE, 0.25);
         assert_eq!(find_train(&vec![0.0; 100_000], &s, &offsets(RATE), 48), None);
         assert_eq!(find_train(&vec![0.0; 100_000], &s, &[], 48), None);
+    }
+
+    #[test]
+    fn a_stream_s_zero_is_found_through_jitter() {
+        // Buffers of 480 frames at 48 kHz from 0.25 s, each noted up to 3 ms late.
+        let t0 = std::time::Instant::now();
+        let mut rng = crate::dsp::noise::Rng::new(5);
+        let times: Vec<_> = (0..200u64)
+            .map(|k| {
+                let late = f64::from(rng.bipolar().abs()) * 0.003;
+                (t0 + std::time::Duration::from_secs_f64(0.25 + k as f64 * 0.01 + late), k * 480)
+            })
+            .collect();
+        let zero = stream_zero(&times, t0, 48_000.0).unwrap();
+        assert!((zero - 0.2515).abs() < 0.0007, "{zero}");
+        // Before t0, it is negative.
+        let early = [(t0, 48_000)];
+        assert!((stream_zero(&early, t0, 48_000.0).unwrap() + 1.0).abs() < 1e-9);
+        assert_eq!(stream_zero(&[], t0, 48_000.0), None);
     }
 
     #[test]

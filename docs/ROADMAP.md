@@ -704,6 +704,8 @@ Done: files over 2^22 values stream, each clip keeping its first 65,536 frames i
 
 - Recording onto an audio track while the song plays, with a count-in, the round trip compensated, punch-in over a range, and takes kept per range to build a comp from.
 
+The first half is in: a take onto an audio track while the song plays, counted in, aligned by the round trip `tinvo loopback --save` measures, placed as a clip in place of those starting within it. Still to come: punch-in over a range, and takes kept per range to build a comp from.
+
 ## Known limitations of the foundation
 
 - Linux and macOS backends have run only on virtual devices (a JACK server, PipeWire, BlackHole and the macOS runner's devices), not on real audio hardware.

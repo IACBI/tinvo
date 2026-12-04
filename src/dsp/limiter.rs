@@ -199,6 +199,12 @@ impl Limiter {
         self.delay.fill(0.0);
     }
 
+    /// Whether it is crossfading in or out after being switched: its output
+    /// is then neither the input nor the input delayed.
+    pub fn is_fading(&self) -> bool {
+        if self.enabled { self.mix < 1.0 } else { self.mix > 0.0 }
+    }
+
     /// Current gain reduction in dB (zero or negative).
     pub fn gain_reduction_db(&self) -> f32 {
         super::gain_to_db((self.held_sum / self.window as f64) as f32).min(0.0)

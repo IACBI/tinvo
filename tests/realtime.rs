@@ -867,7 +867,8 @@ fn plugins_in_the_engine() -> usize {
 }
 
 /// Audio tracks playing clips while their lists are replaced, song entries
-/// come and go under them, and the song stops, starts and loops.
+/// come and go under them, and the song stops, starts and loops, also as
+/// takes recorded from an input start and stop it.
 fn clips() -> usize {
     let mut p = Project::new();
     let ok = |r: Result<Edit, _>| r.map(drop).unwrap();
@@ -914,7 +915,10 @@ fn clips() -> usize {
             3 => Command::Edit(Edit::InsertSongEntry { index: (k % 4) as u16, pattern: 0 }),
             4 => Command::Edit(Edit::RemoveSongEntry((k % 4) as u16)),
             5 => Command::Edit(Edit::SetTempo(90.0 + (k % 60) as f32)),
-            6 => Command::Stop,
+            6 if k % 2 == 0 => Command::Stop,
+            6 => Command::StopAudioTake((k % 5) as u16 + 1),
+            7 if k % 3 == 0 => Command::RecordAudio { id: (k % 5) as u16 + 1, entry: (k % 3) as u16, count_in: None },
+            7 if k % 3 == 1 => Command::RecordAudio { id: 9, entry: 0, count_in: Some((1, 4, 24)) },
             7 => Command::PlaySong { entry: (k % 3) as u16 },
             _ => Command::Edit(Edit::SetPatternLength { pattern: 0, len: 4 + (k % 13) as u8 }),
         };

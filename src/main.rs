@@ -53,10 +53,12 @@ USAGE:
                                         record from an audio input (default 5 s) to a
                                         32-bit float WAV file
     tinvo probe [AUDIO] [SECONDS]       open the audio device, output silence, report timing
-    tinvo loopback [AUDIO] [--input NAME]
+    tinvo loopback [AUDIO] [--input NAME] [--save] [--settings FILE]
                                         play five short sweeps on the output and find
                                         them on the input: checks both end to end and
-                                        measures the round-trip latency
+                                        measures the round-trip latency; --save keeps
+                                        it as the settings' round_trip, which moves
+                                        takes recorded onto audio tracks into time
     tinvo bench [--check]               time each scenario in 128-frame callbacks; --check
                                         fails when one is over its time budget
     tinvo bench --instructions FILE     count instructions per scenario with Valgrind
@@ -835,13 +837,24 @@ fn cmd_loopback(args: &[String]) -> Result<(), String> {
     use tinvo::rt::spsc;
     const SWEEPS: usize = MARKS.len();
     const LEVEL: f32 = 0.25;
-    let (config, args) = audio_options(args)?;
+    let (file, args) = settings_option(args.to_vec())?;
+    let save = args.iter().any(|a| a == "--save");
+    let args: Vec<String> = args.into_iter().filter(|a| a != "--save").collect();
+    let (config, args) = audio_options(&args)?;
     let (input, rest) = input_option(args)?;
     if let Some(a) = rest.first() {
         return Err(format!("unknown argument '{}'{SEE_HELP}", shown(a)));
     }
+    // A settings file that cannot be read is reported before any device opens.
+    let settings_path = match (save, file) {
+        (false, _) => None,
+        (true, Some(f)) => Some(f),
+        (true, None) => Some(settings::default_path().ok_or("--save needs a settings folder (no APPDATA or HOME)")?),
+    };
+    if let Some(p) = &settings_path {
+        settings::load(p)?;
+    }
     let t0 = Instant::now();
-    let secs = |t: Instant| t.saturating_duration_since(t0).as_secs_f64();
 
     // The input runs first, so it is listening when the first sweep plays.
     // Both callbacks note when each buffer passes (the end of a captured
@@ -960,8 +973,8 @@ fn cmd_loopback(args: &[String]) -> Result<(), String> {
     // TINVO when its buffer was asked for, a captured one arrived when its
     // buffer was handed over. The median steadies the scheduler's jitter.
     let fr = f64::from(rate);
-    let out_zero = loopback::median(&mut out_times.iter().map(|&(t, f)| secs(t) - f as f64 / fr).collect::<Vec<_>>());
-    let in_zero = loopback::median(&mut in_times.iter().map(|&(t, f)| secs(t) - f as f64 / fr).collect::<Vec<_>>());
+    let out_zero = loopback::stream_zero(&out_times, t0, fr);
+    let in_zero = loopback::stream_zero(&in_times, t0, fr);
     let (Some(out_zero), Some(in_zero)) = (out_zero, in_zero) else {
         return Err("no audio came through".into());
     };
@@ -1014,6 +1027,15 @@ fn cmd_loopback(args: &[String]) -> Result<(), String> {
         latency * fr,
         spread * 1000.0
     );
+    if let Some(p) = settings_path {
+        let us = (latency * 1e6).round();
+        if latency * 1e3 > f64::from(settings::MAX_ROUND_TRIP_MS) {
+            return Err(format!("a round trip over {} ms is not kept: check the devices", settings::MAX_ROUND_TRIP_MS));
+        }
+        let us = us as u32;
+        tinvo::app::save_round_trip(&p, us)?;
+        println!("Saved round_trip = {} to {}", settings::round_trip_text(us), shown(&p.display().to_string()));
+    }
     Ok(())
 }
 

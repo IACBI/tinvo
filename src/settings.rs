@@ -69,6 +69,37 @@ pub struct Recording {
     pub quantize: bool,
     /// Bars counted in with a click when recording starts from a stop.
     pub count_in: u8,
+    /// The round trip from the output to the input, in microseconds, as
+    /// `tinvo loopback` measures it; 0 when not measured. A take recorded
+    /// onto an audio track is moved earlier by it.
+    pub round_trip_us: u32,
+}
+
+/// The option holding [`Recording::round_trip_us`], in milliseconds: a
+/// number, so not one of [`OPTIONS`].
+pub const ROUND_TRIP: &str = "round_trip";
+/// What it says, in the settings file.
+const ROUND_TRIP_HELP: &str = "milliseconds from TINVO handing a frame to the output to the input handing it back, as tinvo loopback measures it (tinvo loopback --save sets it); a take recorded onto an audio track is moved that much earlier (0: not measured)";
+/// The longest round trip it holds, in milliseconds.
+pub const MAX_ROUND_TRIP_MS: u32 = 1000;
+
+/// `us` microseconds as milliseconds, with no trailing zeros.
+pub fn round_trip_text(us: u32) -> String {
+    let s = format!("{}.{:03}", us / 1000, us % 1000);
+    s.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+/// Milliseconds as written in the settings file, in microseconds.
+pub fn parse_round_trip(value: &str) -> Result<u32, String> {
+    let ms: f64 = value
+        .parse()
+        .ok()
+        .filter(|v: &f64| v.is_finite())
+        .ok_or_else(|| format!("{ROUND_TRIP} is a number of milliseconds, not '{value}'"))?;
+    if !(0.0..=f64::from(MAX_ROUND_TRIP_MS)).contains(&ms) {
+        return Err(format!("{ROUND_TRIP} is 0 to {MAX_ROUND_TRIP_MS} milliseconds, not '{value}'"));
+    }
+    Ok((ms * 1000.0).round() as u32)
 }
 
 /// What goes to the MIDI output besides the MIDI-out tracks' notes.
@@ -196,6 +227,7 @@ pub fn parse(text: &str) -> Result<Settings, String> {
     let mut base: Option<&'static str> = None;
     let mut settings = Settings::default();
     let mut options_set = [false; OPTIONS.len()];
+    let mut round_trip_set = false;
     let mut styles: Vec<(Role, crate::tui::Style)> = Vec::new();
     for (n, line) in text.lines().enumerate() {
         let at = |e: String| format!("line {}: {e}", n + 1);
@@ -220,8 +252,15 @@ pub fn parse(text: &str) -> Result<Settings, String> {
         let (name, value) = (name.trim(), value.trim());
         match section {
             Section::None => return Err(at("a setting must come after [keys], [theme] or [options]".into())),
+            Section::Options if name == ROUND_TRIP => {
+                if std::mem::replace(&mut round_trip_set, true) {
+                    return Err(at(format!("{name} is set twice")));
+                }
+                settings.recording.round_trip_us = parse_round_trip(value).map_err(at)?;
+            }
             Section::Options => {
-                let names: Vec<&str> = OPTIONS.iter().map(|o| o.0).collect();
+                let mut names: Vec<&str> = OPTIONS.iter().map(|o| o.0).collect();
+                names.push(ROUND_TRIP);
                 let Some(i) = OPTIONS.iter().position(|o| o.0 == name) else {
                     return Err(at(format!("unknown option '{name}' (there are {})", listing(&names, "and"))));
                 };
@@ -311,6 +350,7 @@ impl Settings {
         for (i, (name, values, help)) in OPTIONS.iter().enumerate() {
             out += &format!("# {help} ({}).\n{name} = {}\n", listing(values, "or"), values[self.option(i)]);
         }
+        out += &format!("# {ROUND_TRIP_HELP}.\n{ROUND_TRIP} = {}\n", round_trip_text(self.recording.round_trip_us));
         out
     }
 }
@@ -400,6 +440,7 @@ pub fn update_text(old: &str, new: &Settings) -> Result<String, String> {
     let mut has_role = vec![false; Role::ALL.len()];
     let mut has_base = false;
     let mut has_option = [false; OPTIONS.len()];
+    let mut has_round_trip = false;
     let mut ends: [Option<usize>; 3] = [None; 3];
     let mut section = Section::None;
     for (i, line) in lines.iter_mut().enumerate() {
@@ -431,6 +472,11 @@ pub fn update_text(old: &str, new: &Settings) -> Result<String, String> {
                     has_role[r as usize] = true;
                     (was.theme.get(r) != new.theme.get(r)).then(|| theme::style_name(new.theme.get(r)))
                 }),
+                Section::Options if name == ROUND_TRIP => {
+                    has_round_trip = true;
+                    let (a, b) = (was.recording.round_trip_us, new.recording.round_trip_us);
+                    (a != b).then(|| round_trip_text(b))
+                }
                 Section::Options => OPTIONS.iter().position(|o| o.0 == name).and_then(|i| {
                     has_option[i] = true;
                     (was.option(i) != new.option(i)).then(|| OPTIONS[i].1[new.option(i)].to_string())
@@ -469,6 +515,9 @@ pub fn update_text(old: &str, new: &Settings) -> Result<String, String> {
         if !has_option[i] && new.option(i) != 0 {
             add[2].push(format!("{name} = {}", values[new.option(i)]));
         }
+    }
+    if !has_round_trip && new.recording.round_trip_us != 0 {
+        add[2].push(format!("{ROUND_TRIP} = {}", round_trip_text(new.recording.round_trip_us)));
     }
     // From the last section in the file back, so earlier positions hold.
     let mut order: Vec<usize> = (0..3).collect();
@@ -655,9 +704,13 @@ mod tests {
             ("[options]\nmouse = yes", "line 2: mouse is on or off, not 'yes'"),
             (
                 "[options]\nmice = on",
-                "line 2: unknown option 'mice' (there are mouse, record_mode, record_timing, count_in, midi_clock and midi_delay)",
+                "line 2: unknown option 'mice' (there are mouse, record_mode, record_timing, count_in, midi_clock, midi_delay and round_trip)",
             ),
             ("[options]\ncount_in = 3", "line 2: count_in is off, 1 or 2, not '3'"),
+            ("[options]\nround_trip = fast", "line 2: round_trip is a number of milliseconds, not 'fast'"),
+            ("[options]\nround_trip = 1000.5", "line 2: round_trip is 0 to 1000 milliseconds, not '1000.5'"),
+            ("[options]\nround_trip = -1", "line 2: round_trip is 0 to 1000 milliseconds, not '-1'"),
+            ("[options]\nround_trip = 1\nround_trip = 2", "line 3: round_trip is set twice"),
             ("[options]\nrecord_mode = keep", "line 2: record_mode is overdub or replace, not 'keep'"),
             ("[options]\nmouse = on\nmouse = off", "line 3: mouse is set twice"),
             ("[colors]", "line 1: unknown section [colors]"),
@@ -765,5 +818,27 @@ mod tests {
         let err = load(&path).unwrap_err();
         assert!(err.starts_with(&path.display().to_string()) && err.contains("line 2: unknown key 'zz'"), "{err}");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_round_trip_is_kept_in_milliseconds() {
+        let s = parse("[options]\nround_trip = 12.5\n").unwrap();
+        assert_eq!(s.recording.round_trip_us, 12_500);
+        assert_eq!(parse("[options]\nround_trip = 0.0004\n").unwrap().recording.round_trip_us, 0);
+        assert_eq!(parse(&s.to_text()).unwrap(), s, "written and read back");
+        assert!(Settings::default().to_text().contains("\nround_trip = 0\n"));
+        assert_eq!(
+            (round_trip_text(23_456), round_trip_text(7_000), round_trip_text(0)),
+            ("23.456".into(), "7".into(), "0".into())
+        );
+        // Set in place, or added under [options], keeping the rest.
+        let mut new = Settings::default();
+        new.recording.round_trip_us = 9_750;
+        assert_eq!(update_text("[options]\nmouse = on\n", &new).unwrap(), "[options]\nmouse = on\nround_trip = 9.75\n");
+        assert_eq!(
+            update_text("# mine\n[options]\nround_trip = 1\n", &new).unwrap(),
+            "# mine\n[options]\nround_trip = 9.75\n"
+        );
+        assert_eq!(update_text("[keys]\n", &new).unwrap(), "[keys]\n\n[options]\nround_trip = 9.75\n");
     }
 }
