@@ -26,6 +26,11 @@ Author: 𝓐.𝓒.𝓑
   - The file is kept open from when it was loaded, so another file saved under its name does not change what plays. A read that fails is reported, and an export or `tinvo render` stops with the error.
   - An export reads each block itself as it reaches it, so it plays every frame as a clip in memory would. It reads only the frames around the clips it plays, and stops if those cannot be read.
   - The clip view's title marks such a clip `(streamed)`.
+- Recording onto an audio track (`I` on one): the input opens, then the song plays once from the clip view's entry (the first elsewhere), counted in if `count_in` is set. When it stops (`I` again or `Space`), reaches its end or a loop goes back (where it stops), the take is placed on that entry as a clip, in place of the clips that start within it, as one undo step. Nothing of the pass after is played early inside it.
+  - The take is aligned the way `tinvo loopback` measures: both streams' callbacks are put on one clock, the engine reports the output frame the song's start is heard on (after the limiter and plugins' delay), and the new `round_trip` option is taken off. The input runs on until the song's end has come back.
+  - The take is kept but not placed if input frames were lost (to a full buffer, or an ALSA overrun), the output's delay changed or was more than the engine makes up for (the limiter or a plugin switched on or off, also by automation on its first step), the song changed in time while it played (even if changed back), its track went, or the audio output changed. One stopped before the song started leaves no file (quitting during a count-in keeps it, unplaced).
+  - Each stream's clock is read from its callbacks within 10 s of where the take starts and ends, along the line their times draw there, so devices whose clocks drift apart are placed by their clocks there; callbacks late by more than a clock drifts are read as late, not as drift. The round trip holds for the devices and buffer settings it was measured with.
+  - `tinvo loopback --save` writes the measured round trip into the settings file as `round_trip` (milliseconds), keeping the rest of it.
 - An `audio` bench scenario: 16 audio tracks playing stereo clips resampled through sinc.
 
 ### Changed

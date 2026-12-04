@@ -177,6 +177,10 @@ where
                 health.fail(e);
                 return;
             }
+            // Frames were lost there, and nothing fills them in.
+            if n < 0 && !stop.load(Ordering::Acquire) {
+                health.gap();
+            }
         }
     })
 }

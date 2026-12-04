@@ -18,7 +18,7 @@ use crate::dsp::wavetable::{self, Wavetable};
 use crate::engine::{
     ChainId, Command, Division, Edit, Engine, HELD_FOR_GOOD, LIVE_QUEUE, LaneTarget, MAX_CHORD, MAX_LANES, MAX_OFFSET,
     MAX_PATTERNS, MAX_RATCHET, MAX_STEPS, MAX_TRACKS, MIDI_OUT_QUEUE, Meter, Part, PlayPosition, PluginAt,
-    RETIRE_QUEUE, Retired, Shared, Step, TAKE_QUEUE, Take as TakeEvent, part_position,
+    RETIRE_QUEUE, Retired, Shared, Step, TAKE_QUEUE, Take as TakeEvent, part_position, unpack_take,
 };
 use crate::group::{MAX_GROUPS, group_param};
 use crate::insert::{EffectKind, Insert, MAX_SLOTS};
@@ -138,6 +138,8 @@ pub struct EngineLink {
     /// [`Command::RecordNotes`] commands sent, to compare with the count
     /// the engine has handled.
     record_sent: u32,
+    /// The output callbacks' times ([`EngineCallback::clock`]).
+    clock: Option<Consumer<(Instant, u64)>>,
 }
 
 impl EngineLink {
@@ -152,7 +154,19 @@ impl EngineLink {
             gone: Vec::new(),
             takes: None,
             record_sent: 0,
+            clock: None,
         }
+    }
+
+    /// Takes over the receiving end of the output callbacks' times.
+    pub fn with_clock(mut self, clock: Consumer<(Instant, u64)>) -> Self {
+        self.clock = Some(clock);
+        self
+    }
+
+    /// The output callbacks' times since the last call.
+    fn clock_times(&mut self) -> impl Iterator<Item = (Instant, u64)> + '_ {
+        std::iter::from_fn(move || self.clock.as_mut()?.pop())
     }
 
     /// Takes over the receiving end of the engine's take queue.
@@ -261,6 +275,9 @@ struct EngineCallback {
     shared: Arc<Shared>,
     sample_rate: f32,
     load: f32,
+    /// When each buffer was asked for, and the engine's frame at its start,
+    /// to put the output on the clock an input's takes are timed by.
+    clock: Producer<(Instant, u64)>,
 }
 
 impl AudioCallback for EngineCallback {
@@ -270,6 +287,8 @@ impl AudioCallback for EngineCallback {
 
     fn process(&mut self, out: &mut [f32]) {
         let start = Instant::now();
+        // A full ring drops the newest: the UI drains it every frame.
+        let _ = self.clock.push((start, self.engine.now()));
         self.engine.process(out);
         let frames = out.len() / 2;
         if frames > 0 {
@@ -852,7 +871,7 @@ struct NoteRecording {
     layouts_lost: u32,
 }
 
-/// A recording into a sampler track.
+/// A recording into a sampler track, or onto an audio track.
 struct Take {
     recorder: Recorder,
     /// The track it will load into; follows track insertions and removals
@@ -860,7 +879,73 @@ struct Take {
     track: Option<usize>,
     /// Input level for the header, falling back like the meters.
     level: f32,
+    /// Recording onto an audio track while the song plays.
+    song: Option<SongTake>,
 }
+
+/// A take recorded onto an audio track while the song plays: what places
+/// it on the song once it ends.
+struct SongTake {
+    /// Its id in the engine's reports ([`Command::RecordAudio`]).
+    id: u16,
+    /// The song entry it starts on.
+    entry: u16,
+    /// The commands that start the song have gone: they wait for the
+    /// input's first buffer, so the input hears the song from its start.
+    sent: bool,
+    /// The user stopped it (or it reached its longest).
+    stopping: bool,
+    /// The output frame the song's first frame was heard on, as the engine
+    /// reported it.
+    start: Option<u64>,
+    /// Where it ended (`None`: the song never started), and whether the
+    /// output's delay changed meanwhile; then, until when the input is
+    /// waited for to hear the end.
+    end: Option<(Option<u64>, bool)>,
+    deadline: Option<Instant>,
+    /// The output callbacks' times since it began, the output's rate and
+    /// the round trip.
+    out_times: record_mod::Times,
+    out_rate: u32,
+    round_trip_us: u32,
+    /// The song in time when it began: a take over a song changed in time
+    /// meanwhile, even if changed back, is not placed.
+    song: Timeline,
+    changed: bool,
+}
+
+impl SongTake {
+    /// The input frame of `recorder` on which output frame `out` comes back.
+    fn heard(&self, recorder: &Recorder, out: u64) -> Option<f64> {
+        let (rate, trip) = (recorder.sample_rate(), f64::from(self.round_trip_us) / 1e6);
+        record_mod::heard_near(&self.out_times, self.out_rate, recorder.times(), rate, trip, out)
+    }
+}
+
+/// Whether clip `c` plays from within a take `secs` seconds long from
+/// entry `entry`'s start on `tl`, its end rounded to output frames at
+/// `rate`: compared in pulses, up to an output frame short of its end, so
+/// an end on an entry's start, rounded to a frame, is not read as a little
+/// past it. A clip that plays nowhere is not within it.
+fn in_take(tl: &Timeline, entry: u16, secs: f64, rate: f64, c: &ClipData) -> bool {
+    let (e, a) = (usize::from(c.entry), tl.seconds(usize::from(entry), 0.0));
+    let from = tl.song_pulse(usize::from(entry), 0.0);
+    let to = tl.pulses_at(a + secs);
+    let frame = to - tl.pulses_at(a + secs - 1.0 / rate);
+    let g = tl.song_pulse(e, f64::from(c.pulse));
+    e < tl.len() && u64::from(c.pulse) < tl.pulses(e) && g >= from && g < to - frame
+}
+
+/// When the input has been waited for long enough to hear a take's end:
+/// once it should have delivered frame `heard`, at `rate` frames a second
+/// from `delivered` now, and [`TAKE_TAIL`] more for one that stalls.
+fn tail_deadline(now: Instant, heard: f64, delivered: u64, rate: u32) -> Instant {
+    let left = ((heard - delivered as f64) / f64::from(rate.max(1))).clamp(0.0, 3600.0);
+    now + Duration::from_secs_f64(left) + TAKE_TAIL
+}
+
+/// How long the input is waited for, after a take ends, to hear the end.
+const TAKE_TAIL: Duration = Duration::from_secs(2);
 
 pub struct App {
     pub project: Project,
@@ -978,6 +1063,8 @@ pub struct App {
     take: Option<Take>,
     /// Notes being recorded from the live track.
     note_rec: Option<NoteRecording>,
+    /// The last id given a take onto an audio track.
+    song_take_id: u16,
     /// How notes are recorded.
     pub recording: Recording,
     /// While counting in: the beat counted and the beats to count.
@@ -1236,6 +1323,7 @@ impl App {
             input_device: None,
             take: None,
             note_rec: None,
+            song_take_id: 0,
             recording: Recording::default(),
             count_in: None,
             entry_held: Vec::new(),
@@ -1386,6 +1474,9 @@ impl App {
     /// stops: the new engine starts from the project, at its start.
     pub fn reconnect(&mut self, link: EngineLink, sample_rate: u32, label: String) {
         self.finish_note_recording();
+        if self.take.as_ref().is_some_and(|t| t.song.is_some()) {
+            self.end_song_take(Some("the audio output changed".into()), false);
+        }
         self.keep_leaving_changes();
         self.link = Some(link);
         self.send(Command::SetMidiClock(self.midi_out.clock));
@@ -1425,13 +1516,22 @@ impl App {
     }
 
     /// Starts recording into the selected sampler track, or stops and
-    /// loads the recording.
+    /// loads the recording. On an audio track, it records a take while the
+    /// song plays and places it as a clip ([`App::begin_song_take`]).
     pub fn toggle_recording(&mut self) {
-        if self.take.is_some() {
-            self.finish_take(true, None);
+        if let Some(take) = &self.take {
+            if take.song.is_some() {
+                self.stop_song_take();
+            } else {
+                self.finish_take(true, None);
+            }
             return;
         }
         let add = self.k(Action::AddTrack);
+        if !self.song_view && self.project.tracks.get(self.track).is_some_and(|t| t.kind == InstrumentKind::Audio) {
+            self.record_onto_audio_track();
+            return;
+        }
         if self.song_view || self.clip_view || self.track >= self.track_count() {
             self.set_status(format!("Select a sampler track to record into ({add}, 7 adds one)"));
             return;
@@ -1440,26 +1540,285 @@ impl App {
             self.set_status(format!("Recordings go into sampler tracks ({add}, 7 adds one)"));
             return;
         }
-        let dir = match self.path.as_ref().and_then(|p| p.parent()) {
-            Some(d) if !d.as_os_str().is_empty() => d.to_path_buf(),
-            _ => std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
-        };
-        let stem = self.path.as_ref().and_then(|p| p.file_stem()).map_or("untitled".into(), |s| s.to_string_lossy());
-        let path = record_mod::next_take_path(&dir, &stem, &self.project.tracks[self.track].name);
+        let path = self.take_path();
         match Recorder::start(self.input_device.as_deref(), &path) {
             Ok(recorder) => {
                 let name = path.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
                 let stop = self.k(Action::Record);
                 self.set_status(format!("Recording from {} into {name} ({stop} stops)", recorder.device()));
-                self.take = Some(Take { recorder, track: Some(self.track), level: 0.0 });
+                self.take = Some(Take { recorder, track: Some(self.track), level: 0.0, song: None });
             }
             Err(e) => self.set_status(format!("Cannot record: {e}")),
         }
     }
 
+    /// Where the next take of the selected track goes: beside the project,
+    /// or in the working folder.
+    fn take_path(&self) -> PathBuf {
+        let dir = match self.path.as_ref().and_then(|p| p.parent()) {
+            Some(d) if !d.as_os_str().is_empty() => d.to_path_buf(),
+            _ => std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+        };
+        let stem = self.path.as_ref().and_then(|p| p.file_stem()).map_or("untitled".into(), |s| s.to_string_lossy());
+        record_mod::next_take_path(&dir, &stem, &self.project.tracks[self.track].name)
+    }
+
+    /// Records a take onto the selected audio track: the input opens, the
+    /// song plays (counted in, as the settings say) from the clip view's
+    /// entry, and the take is placed there as a clip when it ends.
+    fn record_onto_audio_track(&mut self) {
+        if self.link.is_none() {
+            return self.set_status("Recording onto an audio track plays the song: there is no audio output");
+        }
+        if self.project.song.is_empty() {
+            let add = self.k(Action::SongView);
+            return self
+                .set_status(format!("Recording onto an audio track plays the song: it is empty ({add} edits it)"));
+        }
+        if self.note_rec.is_some() {
+            return self.set_status("Notes are being recorded: stop that first");
+        }
+        let path = self.take_path();
+        match Recorder::start(self.input_device.as_deref(), &path) {
+            Ok(r) => self.begin_song_take(r),
+            Err(e) => self.set_status(format!("Cannot record: {e}")),
+        }
+    }
+
+    /// Takes `recorder` as a take onto the selected audio track, from the
+    /// clip view's entry (the song's first elsewhere). The song starts once
+    /// the input has delivered its first buffer.
+    fn begin_song_take(&mut self, recorder: Recorder) {
+        let tl = self.clip_timeline();
+        let entry = if self.clip_view { self.clip_cursor(&tl).0 as u16 } else { 0 };
+
+        // Only the output's times from here on.
+        if let Some(l) = &mut self.link {
+            l.clock_times().for_each(drop);
+        }
+        let song = SongTake {
+            id: 0,
+            entry,
+            sent: false,
+            stopping: false,
+            start: None,
+            end: None,
+            deadline: None,
+            out_times: record_mod::Times::default(),
+            out_rate: self.sample_rate,
+            round_trip_us: self.recording.round_trip_us,
+            song: Timeline::new(&self.project, 1),
+            changed: false,
+        };
+        let stop = self.k(Action::Record);
+        let name = self.project.tracks[self.track].name.clone();
+        self.set_status(format!(
+            "Recording onto {name} from {}, entry {} ({stop} stops)",
+            recorder.device(),
+            entry + 1
+        ));
+        self.take = Some(Take { recorder, track: Some(self.track), level: 0.0, song: Some(song) });
+    }
+
+    /// Stops the take recorded onto an audio track: the song stops, and the
+    /// input is listened to until what played to the end has come back.
+    fn stop_song_take(&mut self) {
+        let Some(s) = self.take.as_mut().and_then(|t| t.song.as_mut()) else { return };
+        if std::mem::replace(&mut s.stopping, true) {
+            return;
+        }
+        if s.sent {
+            let id = s.id;
+            self.send(Command::StopAudioTake(id));
+        } else {
+            self.end_song_take(None, false);
+        }
+    }
+
+    /// Follows a take recorded onto an audio track: starts the song once
+    /// the input hears, notes where it started and ended, and places the
+    /// take once the input has heard the end.
+    fn tick_song_take(&mut self) {
+        let Some(link) = &mut self.link else {
+            return self.end_song_take(Some("the audio output went away".into()), false);
+        };
+        let times: Vec<(Instant, u64)> = link.clock_times().collect();
+        // The end first: one seen with its start not is then one whose start
+        // came after it was read, never one that has none.
+        let report = |v: &std::sync::atomic::AtomicU64| unpack_take(v.load(Ordering::Acquire));
+        let ended = report(&link.shared.take_end);
+        let started = report(&link.shared.take_start);
+        let bars = self.recording.count_in;
+        let changed =
+            self.take.as_ref().and_then(|t| t.song.as_ref()).is_some_and(|s| s.song != Timeline::new(&self.project, 1));
+        let Some(take) = &mut self.take else { return };
+        let Some(s) = &mut take.song else { return };
+        s.changed |= changed;
+        for t in times {
+            s.out_times.push(t);
+        }
+        if !s.sent {
+            if take.recorder.delivered() == 0 {
+                return;
+            }
+            // The song may have changed since the take was asked for.
+            let Some(&pattern) = self.project.song.get(usize::from(s.entry)) else {
+                return self.end_song_take(Some("the song no longer has that entry".into()), false);
+            };
+            s.sent = true;
+            // 1 to u16::MAX - 1, given only to takes sent: 0 is none, and
+            // u16::MAX would read as no report.
+            self.song_take_id = self.song_take_id % (u16::MAX - 1) + 1;
+            s.id = self.song_take_id;
+            let meter = self.project.meters[usize::from(pattern)];
+            let count_in = (bars > 0).then(|| (bars, meter.beats(), meter.beat_pulses() as u16));
+            let (id, entry) = (s.id, s.entry);
+            self.send(Command::RecordAudio { id, entry, count_in });
+            return;
+        }
+        if let Some((_, f, moved)) = ended.filter(|r| r.0 == s.id && s.end.is_none()) {
+            s.end = Some((f, moved));
+            // However long the output's delay holds the end back.
+            let heard = f.and_then(|f| s.heard(&take.recorder, f)).unwrap_or(0.0);
+            let rate = take.recorder.sample_rate();
+            s.deadline = Some(tail_deadline(Instant::now(), heard, take.recorder.delivered(), rate));
+        }
+        if let Some((_, f, _)) = started.filter(|r| r.0 == s.id) {
+            s.start = f;
+        }
+        let Some(take) = &self.take else { return };
+        let Some(s) = &take.song else { return };
+        match s.end {
+            None => {}
+            Some((None, _)) => self.end_song_take(None, false),
+            Some((Some(end), _)) => {
+                let heard = s.heard(&take.recorder, end).unwrap_or(0.0);
+                let done = take.recorder.delivered() as f64 >= heard.ceil();
+                if done || s.deadline.is_some_and(|d| Instant::now() >= d) {
+                    self.end_song_take(None, true);
+                }
+            }
+        }
+    }
+
+    /// Ends the take recorded onto an audio track; with `place`, places
+    /// it on its track as a clip, as one undo step. Otherwise the file is
+    /// kept, unless the song never started. `why` explains a stop the user
+    /// did not ask for.
+    fn end_song_take(&mut self, why: Option<String>, place: bool) {
+        let Some(mut take) = self.take.take() else { return };
+        let Some(s) = take.song.take() else { return };
+        // Still running in the engine: it stops there too.
+        if s.sent && s.end.is_none() {
+            self.send(Command::StopAudioTake(s.id));
+        }
+        let span = s
+            .start
+            .zip(s.end.and_then(|e| e.0))
+            .and_then(|(a, b)| Some((s.heard(&take.recorder, a)?, s.heard(&take.recorder, b)?, b.saturating_sub(a))));
+        let why = why.map_or(String::new(), |w| format!("{w}; "));
+        let rec = match take.recorder.finish() {
+            Ok(r) => r,
+            Err(e) => return self.set_status(format!("Recording stopped: {why}{e}")),
+        };
+        let file = rec.path.display().to_string();
+        // Only where the song surely never started is there nothing to keep:
+        // a take whose engine was lost keeps its file.
+        if !s.sent || matches!(s.end, Some((None, _))) {
+            let _ = std::fs::remove_file(&rec.path);
+            return self.set_status(format!("{why}Stopped before the song started: nothing recorded"));
+        }
+        let secs = rec.seconds();
+        if !place {
+            return self.set_status(format!("{why}Recorded {secs:.1} s to {file}; not placed on the song"));
+        }
+        match self.place_song_take(&s, &rec, take.track, span) {
+            Ok(status) => self.set_status(status),
+            Err(e) => self.set_status(format!("Recorded {secs:.1} s to {file}, but not placed: {e}")),
+        }
+    }
+
+    /// Places the take `rec` on audio track `track`: from where the song's
+    /// start came back (`span`: the input frames the song's start and end
+    /// came back on, and the output frames between), in place of the clips
+    /// starting within it, as one undo step.
+    fn place_song_take(
+        &mut self,
+        s: &SongTake,
+        rec: &record_mod::Recording,
+        track: Option<usize>,
+        span: Option<(f64, f64, u64)>,
+    ) -> Result<String, String> {
+        if rec.dropped > 0 {
+            return Err(format!("{} input frames were lost, so where it lands is not known", rec.dropped));
+        }
+        if rec.gaps > 0 {
+            return Err("the input lost frames it could not fill in, so where it lands is not known".into());
+        }
+        if s.end.is_some_and(|e| e.1) {
+            return Err("the output's delay changed while it played (the limiter or a plugin)".into());
+        }
+        let t = track.filter(|&t| self.project.tracks.get(t).is_some_and(|t| t.kind == InstrumentKind::Audio));
+        let t = t.ok_or("its audio track is gone")?;
+        let tl = Timeline::new(&self.project, 1);
+        if s.changed || tl != s.song {
+            return Err("the song changed in time while it played".into());
+        }
+        let (from, to, out_frames) = span.ok_or("where the song started or ended is not known")?;
+        let from = from.round();
+        if from < 0.0 {
+            return Err("the song's start came back before the input started".into());
+        }
+        let (start, end) = (from as u64, to.round().max(0.0) as u64);
+        if end > rec.frames {
+            return Err("the input stopped before the song's end came back".into());
+        }
+        let len = end.checked_sub(start).filter(|&l| l > 0).ok_or("it is empty")?;
+        let path = sample_mod::absolute(&rec.path.display().to_string());
+        let key = path.to_string_lossy().into_owned();
+        if let Some(why) = sample_mod::unstorable(&key) {
+            return Err(why.into());
+        }
+        let clip = ClipData { start, ..ClipData::new(key.clone(), s.entry, 0, len) };
+        let secs = out_frames as f64 / f64::from(s.out_rate);
+        let within = |c: &ClipData| in_take(&tl, s.entry, secs, f64::from(s.out_rate), c);
+        let mut clips: Vec<ClipData> = self.project.tracks[t].clips.iter().filter(|c| !within(c)).cloned().collect();
+        clips.insert(clips.partition_point(|c| c.at() < clip.at()), clip.clone());
+        if let Some(why) = crate::clip::list_problem(&clips) {
+            return Err(why);
+        }
+        let mut bank = self.clip_bank.clone();
+        bank.remove(&key);
+        let left = sample_mod::PROJECT_FRAMES.saturating_sub(self.project_cost(t, &clips, &bank));
+        let audio = Arc::new(crate::clip::load_within(&path, left, &self.streamer)?);
+        bank.insert(key.clone(), Arc::clone(&audio));
+        if self.project_cost(t, &clips, &bank) > sample_mod::PROJECT_FRAMES {
+            return Err(format!("it takes more than the {left} values of audio the project has left"));
+        }
+        self.clip_bank.insert(key, Arc::clone(&audio));
+        let replaced = self.project.tracks[t].clips.len() + 1 - clips.len();
+        self.set_clips(t, clips, "record clip", None);
+        self.clip_pick = Some((t, clip.at()));
+        let trip = match s.round_trip_us {
+            0 => "the round trip not measured (tinvo loopback --save measures it)".to_string(),
+            us => format!("{} ms round trip", settings_mod::round_trip_text(us)),
+        };
+        let gave = if replaced > 0 { format!(", in place of {replaced} clip(s)") } else { String::new() };
+        Ok(format!(
+            "Recorded {} onto {}, entry {}{gave} · {trip}",
+            clipview::describe(&clip, Some(&audio)),
+            self.project.tracks[t].name,
+            s.entry + 1
+        ))
+    }
+
     /// Ends the recording; with `load`, loads it into its track as one
-    /// undo step. `why` explains a stop the user did not ask for.
+    /// undo step. `why` explains a stop the user did not ask for. A take
+    /// onto an audio track ends unplaced ([`App::end_song_take`]).
     fn finish_take(&mut self, load: bool, why: Option<String>) {
+        if self.take.as_ref().is_some_and(|t| t.song.is_some()) {
+            return self.end_song_take(why, false);
+        }
         let Some(take) = self.take.take() else { return };
         let why = why.map_or(String::new(), |w| format!("{w}; "));
         let rec = match take.recorder.finish() {
@@ -1495,12 +1854,23 @@ impl App {
 
     /// Moves captured audio to disk and updates the level.
     fn tick_recording(&mut self) {
+        // Only a take onto an audio track wants the output's times.
+        if self.take.as_ref().is_none_or(|t| t.song.is_none()) {
+            if let Some(l) = &mut self.link {
+                l.clock_times().for_each(drop);
+            }
+        }
         let Some(take) = &mut self.take else { return };
         take.level = take.recorder.take_peak().max(take.level * 0.85);
+        let song = take.song.is_some();
         match take.recorder.drain() {
             Ok(false) => {}
-            Ok(true) => self.finish_take(true, Some("longest sample reached".into())),
-            Err(e) => self.finish_take(true, Some(e)),
+            Ok(true) if song => self.stop_song_take(),
+            Ok(true) => return self.finish_take(true, Some("longest sample reached".into())),
+            Err(e) => return self.finish_take(true, Some(e)),
+        }
+        if song {
+            self.tick_song_take();
         }
     }
 
@@ -2047,6 +2417,11 @@ impl App {
                 }
                 if let Some(take) = &mut self.take {
                     take.track = follow_track(take.track, &applied);
+                    // Latched as it is applied: changed back before the next
+                    // tick, the song still played changed.
+                    if let Some(s) = &mut take.song {
+                        s.changed |= Timeline::new(&self.project, 1) != s.song;
+                    }
                 }
                 if let Some(r) = &mut self.note_rec {
                     r.take.edited(&applied);
@@ -3094,6 +3469,9 @@ impl App {
                 format!("No audio output: notes are recorded as they play ({} chooses one)", self.k(Action::Devices));
             self.set_status(status);
             return;
+        }
+        if self.take.as_ref().is_some_and(|t| t.song.is_some()) {
+            return self.set_status("A take is being recorded onto an audio track: stop that first");
         }
         if self.song_view || self.clip_view || self.track >= self.track_count() {
             self.set_status(format!("Select a track to record notes into ({} adds one)", self.k(Action::AddTrack)));
@@ -8024,7 +8402,7 @@ impl App {
                 let default = if d.is_default { "  (default)" } else { "" };
                 entries.push((format!("{}{default}", d.name), current == Some(d.id.as_str())));
             }
-            let what = format!("Records into the selected sampler track with {}", self.k(Action::Record));
+            let what = format!("Records into the selected sampler or audio track with {}", self.k(Action::Record));
             s.put(2, 2, &what, off);
             self.draw_list(s, &entries, p.input_cursor);
             let hint = format!("{pages} output/input  {choose} choose  {} use  Esc cancel", self.k(Action::Enter));
@@ -8370,6 +8748,7 @@ pub fn start_audio(
     let (tx, rx) = spsc::channel::<Command>(COMMAND_QUEUE);
     let (retire_tx, retire_rx) = spsc::channel::<Retired>(RETIRE_QUEUE);
     let (take_tx, take_rx) = spsc::channel::<TakeEvent>(TAKE_QUEUE);
+    let (clock_tx, clock_rx) = spsc::channel::<(Instant, u64)>(CLOCK_QUEUE);
     let edits = project.to_edits();
     let samples = samples.to_vec();
     let held = samples.iter().flatten().count() + clips.iter().flatten().count() + project.insert_count();
@@ -8397,11 +8776,16 @@ pub fn start_audio(
             engine.set_clips(track, list);
         }
         engine.attach_streams(streams);
-        EngineCallback { engine, shared: cb_shared, sample_rate: sample_rate as f32, load: 0.0 }
+        EngineCallback { engine, shared: cb_shared, sample_rate: sample_rate as f32, load: 0.0, clock: clock_tx }
     })?;
     let sr = stream.info().sample_rate;
-    Ok((stream, EngineLink::new(tx, shared).with_retirement(retire_rx, held).with_takes(take_rx), sr))
+    let link = EngineLink::new(tx, shared).with_retirement(retire_rx, held).with_takes(take_rx).with_clock(clock_rx);
+    Ok((stream, link, sr))
 }
+
+/// Output callbacks' times waiting for the UI: many seconds of the
+/// shortest buffers between two UI frames.
+const CLOCK_QUEUE: usize = 1 << 12;
 
 /// How often a lost output is retried, at first and at most.
 const RETRY_FIRST: Duration = Duration::from_secs(1);
@@ -9016,6 +9400,26 @@ pub unsafe fn run(
 /// Locks the settings file at `path` for one save, waiting a moment for
 /// another session's to end. Without the lock nothing is saved: two
 /// sessions saving unlocked could each lose the other's change.
+/// Sets the round trip in the settings file at `path` to `us`
+/// microseconds, keeping the rest of it as it is. An editor running
+/// takes it up the next time it saves its settings.
+pub fn save_round_trip(path: &Path, us: u32) -> Result<(), String> {
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    let _lock = lock_settings(path)?;
+    let old = match crate::fsutil::read_text(path, settings_mod::MAX_FILE_BYTES) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    let mut s =
+        settings_mod::parse(&old).map_err(|e| format!("the settings file has a mistake ({e}); it was not changed"))?;
+    s.recording.round_trip_us = us;
+    let text = settings_mod::update_text(&old, &s)?;
+    crate::fsutil::write_atomic(path, text.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))
+}
+
 fn lock_settings(path: &Path) -> Result<Lock, String> {
     for _ in 0..50 {
         match Lock::acquire(path) {
@@ -9815,7 +10219,7 @@ mod tests {
         let mut p = four_steps();
         p.apply(Edit::SetStep { track: 0, pattern: 0, step: 3, value: Some(Step::new(48, 100, 1)) }).unwrap();
         let (mut e, live, mut a) = live_app(p);
-        a.recording = Recording { replace: true, quantize: false, count_in: 1 };
+        a.recording = Recording { replace: true, quantize: false, count_in: 1, round_trip_us: 0 };
         keys(&mut a, &[Key::Char('C')]);
         run_engine(&mut e, 100);
         a.tick();
@@ -13788,7 +14192,7 @@ mod tests {
         keys(&mut a, &[Key::Down, Key::Down, Key::Enter, Key::Enter, Key::Enter]);
         assert_eq!(a.recording.count_in, 0, "count_in wraps");
         keys(&mut a, &[Key::Enter]);
-        assert_eq!(a.recording, Recording { replace: true, quantize: false, count_in: 1 });
+        assert_eq!(a.recording, Recording { replace: true, quantize: false, count_in: 1, round_trip_us: 0 });
         assert!((0..30).any(|y| frame(&a).row_text(y).starts_with("  * count_in           1 ")));
         keys(&mut a, &[Key::Char('r')]);
         assert_eq!(a.recording.count_in, 0);
@@ -14334,6 +14738,226 @@ mod tests {
         assert!(!a.clip_view);
         assert!(screen_text(&a).contains("2 clips · ' opens the clip view"), "{}", screen_text(&a));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// An app recording onto an audio track from a fed input at 44.1 kHz
+    /// while an engine on this thread plays at 48 kHz: the output's
+    /// callbacks every 10 ms (some noted late), the input's 3 ms after them,
+    /// and the round trip 7.5 ms. `during` runs at callback 100. Returns
+    /// the app and where the song started as heard (output frame).
+    fn room_take(name: &str, during: impl FnOnce(&mut App)) -> (App, u64) {
+        let mut p = Project::new();
+        p.song = vec![0, 0];
+        p.apply(Edit::AddTrack(InstrumentKind::Audio)).unwrap();
+        // A clip the take plays over, its file missing.
+        p.tracks[0].clips = vec![ClipData::new("gone.wav".into(), 1, 12, 1000)].into();
+        let shared = Arc::new(Shared::new());
+        let (tx, rx) = spsc::channel(COMMAND_QUEUE);
+        let (mut clock_tx, clock_rx) = spsc::channel(CLOCK_QUEUE);
+        let mut e = Engine::with_edits(48_000.0, &p.to_edits(), shared.clone(), Some(rx));
+        let link = EngineLink::new(tx, shared.clone()).with_clock(clock_rx);
+        let mut a = App::new(p, None, Some(link), 48_000, "t".into());
+        a.recording.round_trip_us = 7_500;
+        a.track = 0;
+        let dir = std::env::temp_dir().join(format!("tinvo-room-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (r, mut frames_tx, mut times_tx) = Recorder::fed(&dir.join("take.wav"), 44_100, 1);
+        a.begin_song_take(r);
+        let t0 = Instant::now();
+        let at = |s: f64| t0 + Duration::from_secs_f64(s);
+        let (mut delivered, mut during) = (0u64, Some(during));
+        for k in 0..600u64 {
+            let late = if k % 7 == 3 { 0.0009 } else { 0.0 };
+            clock_tx.push((at(k as f64 * 0.01 + late), e.now())).unwrap();
+            let mut out = vec![0.0; 2 * 480];
+            e.process(&mut out);
+            // The input's buffers that have ended by the end of this one.
+            while 0.003 + (delivered + 441) as f64 / 44_100.0 <= (k + 1) as f64 * 0.01 {
+                for i in delivered..delivered + 441 {
+                    frames_tx.push([i as f32 / 1e6, 0.0]).unwrap();
+                }
+                delivered += 441;
+                let late = if delivered % 5 == 0 { 0.0011 } else { 0.0 };
+                times_tx.push((at(0.003 + delivered as f64 / 44_100.0 + late), delivered)).unwrap();
+            }
+            if k == 0 {
+                a.tick();
+                let sent = a.take.as_ref().and_then(|t| t.song.as_ref()).is_some_and(|s| s.sent);
+                assert!(!sent, "the song waits for the input");
+            }
+            if k == 100 {
+                if let Some(f) = during.take() {
+                    f(&mut a);
+                }
+            }
+            a.tick();
+            if a.take.is_none() {
+                break;
+            }
+        }
+        let start = unpack_take(shared.take_start.load(Ordering::Acquire)).and_then(|r| r.1).unwrap_or(0);
+        (a, start)
+    }
+
+    #[test]
+    fn a_take_onto_an_audio_track_is_placed_where_the_song_started_as_heard() {
+        let (mut a, start) = room_take("placed", |_| {});
+        assert!(a.take.is_none(), "{:?}", a.status_text());
+        // Output frame `start` left at start / 48 kHz s, came back 7.5 ms
+        // later, 3 ms after the input's frame 0.
+        let heard = |out: u64| (out as f64 / 48_000.0 + 0.0075 - 0.003) * 44_100.0;
+        // In place of the clip it played over.
+        let clips = a.project.tracks[0].clips.to_vec();
+        assert_eq!(clips.len(), 1, "{:?}", a.status_text());
+        assert!(a.status_text().is_some_and(|s| s.contains(", entry 1, in place of 1 clip(s) ·")));
+        let c = &clips[0];
+        assert_eq!((c.entry, c.pulse, c.start), (0, 0, heard(start).round() as u64));
+        // Both entries, 4 s, as the input heard them.
+        assert_eq!(c.len, heard(start + 192_000).round() as u64 - c.start);
+        let status = a.status_text().unwrap_or_default();
+        assert!(
+            status.starts_with("Recorded take.wav · 4.00 s from ") && status.ends_with("· 7.5 ms round trip"),
+            "{status}"
+        );
+        // The input was listened to until the song's end came back.
+        assert!(a.clip_bank[&c.path].frames() as u64 >= c.start + c.len);
+        keys(&mut a, &[Key::Char('u')]);
+        assert_eq!(a.project.tracks[0].clips.len(), 1, "one undo step");
+        assert_eq!(a.project.tracks[0].clips[0].path, "gone.wav");
+    }
+
+    #[test]
+    fn a_take_over_a_song_changed_in_time_is_kept_but_not_placed() {
+        let (a, _) = room_take("changed", |a| {
+            a.edit(Edit::SetTempo(100.0));
+        });
+        assert_eq!(a.project.tracks[0].clips.len(), 1);
+        let status = a.status_text().unwrap_or_default();
+        assert!(status.contains("but not placed: the song changed in time while it played"), "{status}");
+    }
+
+    #[test]
+    fn a_take_over_a_tempo_changed_and_changed_back_is_not_placed() {
+        // Changed and changed back between two ticks.
+        let (a, _) = room_take("undone", |a| {
+            a.edit(Edit::SetTempo(60.0));
+            keys(a, &[Key::Char('u')]);
+        });
+        assert_eq!(a.project.tempo, 120.0);
+        let status = a.status_text().unwrap_or_default();
+        assert!(status.contains("but not placed: the song changed in time while it played"), "{status}");
+    }
+
+    #[test]
+    fn a_take_whose_entry_goes_before_the_input_hears_ends_cleanly() {
+        let mut a = App::new(Project::new(), None, None, 48_000, "t".into());
+        a.project.song = vec![0];
+        a.edit(Edit::AddTrack(InstrumentKind::Audio));
+        a.track = 0;
+        let dir = std::env::temp_dir().join(format!("tinvo-room-gone-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("gone.wav");
+        let (r, mut frames_tx, mut times_tx) = Recorder::fed(&path, 48_000, 1);
+        a.begin_song_take(r);
+        a.project.song.clear();
+        frames_tx.push([0.5, 0.0]).unwrap();
+        times_tx.push((Instant::now(), 1)).unwrap();
+        let (tx, _rx) = spsc::channel(COMMAND_QUEUE);
+        a.link = Some(EngineLink::new(tx, Arc::new(Shared::new())));
+        a.tick();
+        assert!(a.take.is_none());
+        assert_eq!(
+            a.status_text(),
+            Some("the song no longer has that entry; Stopped before the song started: nothing recorded")
+        );
+        assert!(!path.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_take_whose_output_goes_away_is_kept_unplaced() {
+        let mut a = App::new(Project::new(), None, None, 48_000, "t".into());
+        a.project.song = vec![0];
+        a.edit(Edit::AddTrack(InstrumentKind::Audio));
+        a.track = 0;
+        let dir = std::env::temp_dir().join(format!("tinvo-room-lost-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("lost.wav");
+        let (r, mut frames_tx, mut times_tx) = Recorder::fed(&path, 48_000, 1);
+        let (tx, mut rx) = spsc::channel(COMMAND_QUEUE);
+        a.link = Some(EngineLink::new(tx, Arc::new(Shared::new())));
+        a.begin_song_take(r);
+        frames_tx.push([0.5, 0.0]).unwrap();
+        times_tx.push((Instant::now(), 1)).unwrap();
+        a.tick();
+        let sent: Vec<Command> = std::iter::from_fn(|| rx.pop()).collect();
+        assert!(sent.iter().any(|c| matches!(c, Command::RecordAudio { entry: 0, count_in: None, .. })));
+        // Whether the song started is not known: the file stays.
+        a.link = None;
+        a.tick();
+        assert!(a.take.is_none());
+        let status = a.status_text().unwrap_or_default();
+        assert!(
+            status.starts_with("the audio output went away; Recorded 0.0 s to ")
+                && status.ends_with("; not placed on the song"),
+            "{status}"
+        );
+        assert!(path.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_take_ending_on_an_entry_s_start_leaves_the_clip_there() {
+        // At 112 BPM a 10-step entry is 59 062.5 frames at 44.1 kHz, which
+        // the engine rounds to 59 063; the clip on the next entry's start is
+        // past the take, the one on its last step within it.
+        let mut p = Project::new();
+        p.song = vec![0, 0];
+        p.tempo = 112.0;
+        p.apply(Edit::SetPatternLength { pattern: 0, len: 10 }).unwrap();
+        let tl = Timeline::new(&p, 1);
+        let (rate, secs) = (44_100.0, 59_063.0 / 44_100.0);
+        let c = |entry, pulse| ClipData::new("a".into(), entry, pulse, 10);
+        assert!(!in_take(&tl, 0, secs, rate, &c(1, 0)));
+        assert!(in_take(&tl, 0, secs, rate, &c(0, 0)) && in_take(&tl, 0, secs, rate, &c(0, 59)));
+        // Past its entry's end it plays nowhere: not within.
+        assert!(!in_take(&tl, 0, secs, rate, &c(0, 70)));
+        assert!(in_take(&tl, 0, 2.0 * secs, rate, &c(1, 0)) && !in_take(&tl, 1, secs, rate, &c(0, 0)));
+        // A take of a few frames still covers the clip it started on, and one
+        // ending two frames past a clip's start covers that clip.
+        assert!(in_take(&tl, 0, 5.0 / rate, rate, &c(0, 0)));
+        let one = tl.seconds(0, 1.0);
+        assert!(in_take(&tl, 0, one + 2.0 / rate, rate, &c(0, 1)));
+        assert!(!in_take(&tl, 0, one, rate, &c(0, 1)));
+    }
+
+    #[test]
+    fn the_input_is_waited_for_as_long_as_the_output_holds_a_take_s_end_back() {
+        let now = Instant::now();
+        // Three seconds of a plugin's delay still to come back, at 48 kHz.
+        assert_eq!(tail_deadline(now, 1_144_000.0, 1_000_000, 48_000), now + Duration::from_secs(3) + TAKE_TAIL);
+        assert_eq!(tail_deadline(now, 10.0, 1_000_000, 48_000), now + TAKE_TAIL, "already heard");
+    }
+
+    #[test]
+    fn a_take_stopped_before_the_input_hears_keeps_nothing() {
+        let mut a = App::new(Project::new(), None, None, 48_000, "t".into());
+        a.edit(Edit::AddTrack(InstrumentKind::Audio));
+        a.track = 0;
+        a.toggle_recording();
+        assert_eq!(a.status_text(), Some("Recording onto an audio track plays the song: there is no audio output"));
+        let dir = std::env::temp_dir().join(format!("tinvo-room-early-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("early.wav");
+        let (r, mut frames_tx, _times) = Recorder::fed(&path, 48_000, 1);
+        a.begin_song_take(r);
+        frames_tx.push([0.5, 0.0]).unwrap();
+        a.toggle_recording();
+        assert!(a.take.is_none());
+        assert_eq!(a.status_text(), Some("Stopped before the song started: nothing recorded"));
+        assert!(!path.exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

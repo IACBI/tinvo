@@ -16,7 +16,7 @@ use crate::project::Project;
 pub const UNITS: [(u16, &str); 6] = [(3, "1/32"), (6, "1/16"), (12, "1/8"), (24, "1/4"), (48, "1/2"), (96, "1/1")];
 
 /// The song in time, a column of `unit` pulses at a time.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Timeline {
     /// Each entry's start in seconds, its pulses, and its tempo at its start
     /// and change per 16th note.
@@ -161,13 +161,18 @@ impl Timeline {
 
     /// Pulses from the song's start to `t` seconds (not a whole number);
     /// past its end, at the tempo it ends with.
-    fn pulses_at(&self, t: f64) -> f64 {
+    pub fn pulses_at(&self, t: f64) -> f64 {
         let total = self.prefix.last().copied().unwrap_or(0) as f64;
         match self.position(t) {
             Some((e, p)) => self.prefix[e] as f64 + p,
             None if t <= 0.0 => 0.0,
             None => total + (t - self.end) / self.end_pulse_seconds(),
         }
+    }
+
+    /// Pulses from the song's start to pulse `pulse` of entry `e`.
+    pub fn song_pulse(&self, e: usize, pulse: f64) -> f64 {
+        self.prefix.get(e).map_or(f64::INFINITY, |&p| p as f64 + pulse)
     }
 
     /// Seconds from the song's start to `g` pulses into it (as

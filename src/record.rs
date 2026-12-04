@@ -14,9 +14,57 @@ use crate::wav::{FileWriter, SampleFormat};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
 
 /// Frames the ring holds: about 5 s at 192 kHz, 21 s at 48 kHz.
 pub const RING_FRAMES: usize = 1 << 20;
+/// Capture callbacks' times waiting for the UI.
+const TIMES_QUEUE: usize = 1 << 14;
+/// The callbacks' times kept at each end of a recording: minutes of the
+/// shortest buffers, which the song's start and end need.
+pub const KEPT_TIMES: usize = 1 << 16;
+/// Seconds of a stream's times on either side of a place that put it on
+/// the clock there: the devices' clocks drift apart over a long take.
+pub const TIMES_WINDOW: f64 = 10.0;
+/// Times on each side of a line [`zero_at`] fits, at least.
+const MIN_HALF: usize = 32;
+/// The most two clocks drift apart, as a fraction: 1000 ppm, far beyond
+/// what sound devices do.
+const MAX_DRIFT: f64 = 1e-3;
+
+/// A stream's callbacks' times (the instant and the frame), the first and
+/// the last [`KEPT_TIMES`] of them.
+#[derive(Debug, Default)]
+pub struct Times {
+    head: Vec<(Instant, u64)>,
+    tail: std::collections::VecDeque<(Instant, u64)>,
+}
+
+impl Times {
+    pub fn push(&mut self, t: (Instant, u64)) {
+        if self.head.len() < KEPT_TIMES {
+            self.head.push(t);
+        } else {
+            if self.tail.len() == KEPT_TIMES {
+                self.tail.pop_front();
+            }
+            self.tail.push_back(t);
+        }
+    }
+
+    /// Those kept within [`TIMES_WINDOW`] seconds at `rate` of frame
+    /// `frame`, or all of them if fewer than a few are.
+    pub fn near(&self, frame: f64, rate: u32) -> Vec<(Instant, u64)> {
+        let all = self.head.iter().chain(&self.tail).copied();
+        let reach = TIMES_WINDOW * f64::from(rate);
+        let near: Vec<_> = all.clone().filter(|&(_, f)| (f as f64 - frame).abs() <= reach).collect();
+        if near.len() >= 8 { near } else { all.collect() }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.head.is_empty()
+    }
+}
 
 /// What the capture thread reports to the UI.
 #[derive(Debug, Default)]
@@ -99,6 +147,12 @@ impl Sink {
 pub struct Recorder {
     stream: Option<InputStream>,
     sink: Sink,
+    /// When each captured buffer was handed over, and the frames the device
+    /// had delivered by then, this one's included (as `tinvo loopback`
+    /// notes them): the first [`KEPT_TIMES`] of them.
+    times_rx: Consumer<(Instant, u64)>,
+    times: Times,
+    delivered: u64,
     meter: Arc<Meter>,
     path: PathBuf,
     device: String,
@@ -115,6 +169,8 @@ pub struct Recording {
     pub channels: u16,
     /// Frames lost to a full ring.
     pub dropped: u64,
+    /// Times capture went on after losing frames the backend did not fill.
+    pub gaps: u32,
 }
 
 impl Recording {
@@ -129,11 +185,18 @@ impl Recorder {
     /// the recording finishes.
     pub fn start(device: Option<&str>, path: &Path) -> Result<Self, String> {
         let (mut tx, rx) = spsc::channel::<[f32; 2]>(RING_FRAMES);
+        let (mut times_tx, times_rx) = spsc::channel::<(Instant, u64)>(TIMES_QUEUE);
         let meter = Arc::new(Meter::default());
         let m = meter.clone();
         let stream = audio::open_input(device, move |_, channels| {
             let ch = usize::from(channels);
-            move |samples: &[f32]| capture_into(&mut tx, &m, samples, ch)
+            let mut frames = 0u64;
+            move |samples: &[f32]| {
+                let now = Instant::now();
+                capture_into(&mut tx, &m, samples, ch);
+                frames += (samples.len() / ch) as u64;
+                let _ = times_tx.push((now, frames));
+            }
         })?;
         let info = stream.info().clone();
         // If the file cannot be created, dropping `stream` stops capture.
@@ -141,6 +204,9 @@ impl Recorder {
         Ok(Self {
             stream: Some(stream),
             sink: Sink::new(rx, writer, info.channels),
+            times_rx,
+            times: Times::default(),
+            delivered: 0,
             meter,
             path: path.to_path_buf(),
             device: info.device,
@@ -153,6 +219,10 @@ impl Recorder {
     /// Returns whether the recording must stop: the device failed or the
     /// longest loadable length is reached.
     pub fn drain(&mut self) -> Result<bool, String> {
+        while let Some(t) = self.times_rx.pop() {
+            self.delivered = t.1;
+            self.times.push(t);
+        }
         let full = self.sink.drain()?;
         if let Some(e) = self.stream.as_ref().and_then(InputStream::error) {
             return Err(e);
@@ -162,6 +232,56 @@ impl Recorder {
 
     pub fn seconds(&self) -> f64 {
         self.sink.frames() as f64 / f64::from(self.sample_rate)
+    }
+
+    /// The capture callbacks' times drained so far ([`Recorder::drain`]).
+    pub fn times(&self) -> &Times {
+        &self.times
+    }
+
+    /// Times capture went on after losing frames the backend did not fill.
+    pub fn gaps(&self) -> u32 {
+        self.stream.as_ref().map_or(0, InputStream::gaps)
+    }
+
+    /// The frames the device has delivered, as far as the times drained say.
+    pub fn delivered(&self) -> u64 {
+        self.delivered
+    }
+
+    pub fn sample_rate(&self) -> u32 {
+        self.sample_rate
+    }
+
+    /// Frames lost so far to a full ring.
+    pub fn dropped(&self) -> u64 {
+        self.meter.dropped.load(Ordering::Relaxed)
+    }
+
+    /// A recorder with no device, fed by the test: the frames it captures
+    /// and the callbacks' times go in through the two queues returned.
+    #[cfg(test)]
+    pub(crate) fn fed(
+        path: &Path,
+        sample_rate: u32,
+        channels: u16,
+    ) -> (Self, Producer<[f32; 2]>, Producer<(Instant, u64)>) {
+        let (tx, rx) = spsc::channel::<[f32; 2]>(RING_FRAMES);
+        let (times_tx, times_rx) = spsc::channel::<(Instant, u64)>(TIMES_QUEUE);
+        let writer = FileWriter::create(path, channels, sample_rate, SampleFormat::Float32).unwrap();
+        let r = Self {
+            stream: None,
+            sink: Sink::new(rx, writer, channels),
+            times_rx,
+            times: Times::default(),
+            delivered: 0,
+            meter: Arc::default(),
+            path: path.to_path_buf(),
+            device: "test input".into(),
+            sample_rate,
+            channels,
+        };
+        (r, tx, times_tx)
     }
 
     /// The input's peak since the last call.
@@ -181,7 +301,8 @@ impl Recorder {
     pub fn finish(mut self) -> Result<Recording, String> {
         // Joining the capture thread first means every frame it pushed is
         // in the ring when the sink drains it.
-        self.stream = None;
+        // Read once capture has stopped: it may have lost frames up to then.
+        let gaps = self.stream.take().map_or(0, InputStream::finish);
         let (frames, path) = self.sink.finish()?;
         Ok(Recording {
             path,
@@ -189,8 +310,79 @@ impl Recorder {
             sample_rate: self.sample_rate,
             channels: self.channels,
             dropped: self.meter.dropped.load(Ordering::Relaxed),
+            gaps,
         })
     }
+}
+
+/// The input frame (not a whole number) on which output frame `out` comes
+/// back: the output's and the input's callbacks' times put both streams on
+/// one clock, as `tinvo loopback` does (`out_times` noting the frame at a
+/// played buffer's start, `in_times` the frames delivered by the end of a
+/// captured one), and `round_trip` seconds, as `tinvo loopback` measures
+/// with those conventions, pass between them. `None` without times.
+pub fn heard_at(
+    out_times: &[(Instant, u64)],
+    out_rate: u32,
+    in_times: &[(Instant, u64)],
+    in_rate: u32,
+    round_trip: f64,
+    out: u64,
+) -> Option<f64> {
+    let t0 = out_times.first()?.0;
+    let out_zero = crate::loopback::stream_zero(out_times, t0, f64::from(out_rate))?;
+    let in_zero = crate::loopback::stream_zero(in_times, t0, f64::from(in_rate))?;
+    Some((out_zero + out as f64 / f64::from(out_rate) + round_trip - in_zero) * f64::from(in_rate))
+}
+
+/// Where frame 0 of a stream was, in seconds after `t0`, as its times
+/// near frame `frame` say ([`Times::near`]): the median of each half of
+/// them, by frame, gives a line through which the zero is read at `frame`,
+/// so a clock drifting against the instants' moves it no further than it
+/// has drifted there, even with times on one side only.
+pub fn zero_at(times: &[(Instant, u64)], t0: Instant, rate: f64, frame: f64) -> Option<f64> {
+    // Too few for a line to be more than the scheduler's jitter.
+    if times.len() < 2 * MIN_HALF {
+        return crate::loopback::stream_zero(times, t0, rate);
+    }
+    let mut sorted = times.to_vec();
+    sorted.sort_unstable_by_key(|&(_, f)| f);
+    let (a, b) = sorted.split_at(sorted.len() / 2);
+    let mid = |half: &[(Instant, u64)]| {
+        let mut frames: Vec<f64> = half.iter().map(|&(_, f)| f as f64).collect();
+        Some((crate::loopback::median(&mut frames)?, crate::loopback::stream_zero(half, t0, rate)?))
+    };
+    let ((fa, za), (fb, zb)) = (mid(a)?, mid(b)?);
+    // A drift beyond what clocks do is jitter, not drift: the median then.
+    let drift = (zb - za) / (fb - fa) * rate;
+    // Not a number (no drift to read) counts as beyond it too.
+    if fb - fa < 1.0 || drift.is_nan() || drift.abs() > MAX_DRIFT {
+        return crate::loopback::stream_zero(times, t0, rate);
+    }
+    Some(za + (zb - za) * (frame - fa) / (fb - fa))
+}
+
+/// [`heard_at`] with each stream's clock read where it matters: the
+/// output's at `out`, the input's where it comes back, each from its times
+/// within [`TIMES_WINDOW`] there ([`zero_at`]).
+pub fn heard_near(
+    out_times: &Times,
+    out_rate: u32,
+    in_times: &Times,
+    in_rate: u32,
+    round_trip: f64,
+    out: u64,
+) -> Option<f64> {
+    let outs = out_times.near(out as f64, out_rate);
+    let t0 = outs.first()?.0;
+    let (orate, irate) = (f64::from(out_rate), f64::from(in_rate));
+    let out_zero = zero_at(&outs, t0, orate, out as f64)?;
+    let heard = |in_zero: f64| (out_zero + out as f64 / orate + round_trip - in_zero) * irate;
+    // Where it comes back, roughly, then exactly by the input's clock there.
+    let first = heard(crate::loopback::stream_zero(&in_times.near(0.0, in_rate), t0, irate)?);
+    let ins = in_times.near(first, in_rate);
+    let near = heard(zero_at(&ins, t0, irate, first)?);
+    Some(heard(zero_at(&ins, t0, irate, near)?))
 }
 
 /// The first `<dir>/<stem>-<take>-NN.wav` that does not exist yet.
@@ -274,6 +466,63 @@ mod tests {
         assert!(sink.finish().unwrap_err().contains("nothing"));
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "no file and no temporary left");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_output_frame_is_heard_on_the_input_frame_the_clocks_and_round_trip_say() {
+        // Output buffers of 480 frames at 48 kHz from t0; input buffers of
+        // 441 at 44.1 kHz from 3 ms later, noted at their end.
+        let t0 = Instant::now();
+        let at = |s: f64| t0 + std::time::Duration::from_secs_f64(s);
+        let out: Vec<_> = (0..100u64).map(|k| (at(k as f64 * 0.01), k * 480)).collect();
+        let input: Vec<_> = (0..100u64).map(|j| (at(0.003 + (j + 1) as f64 * 0.01), (j + 1) * 441)).collect();
+        // Output frame 96 000 leaves at 2 s, comes back 7.5 ms later, 2.0045 s
+        // after the input's frame 0.
+        let f = heard_at(&out, 48_000, &input, 44_100, 0.0075, 96_000).unwrap();
+        assert!((f - 2.0045 * 44_100.0).abs() < 1e-6, "{f}");
+        assert_eq!(heard_at(&[], 48_000, &input, 44_100, 0.0, 0), None);
+    }
+
+    #[test]
+    fn times_near_a_place_put_it_on_the_clock_through_drift() {
+        // Over 100 s the input's clock runs 100 ppm fast: 10 ms by the end.
+        let t0 = Instant::now();
+        let at = |s: f64| t0 + std::time::Duration::from_secs_f64(s);
+        let (mut out, mut input) = (Times::default(), Times::default());
+        for k in 0..10_000u64 {
+            out.push((at(k as f64 * 0.01), k * 480));
+            input.push((at(0.003 + (k + 1) as f64 * 0.01 * (1.0 - 1e-4)), (k + 1) * 480));
+        }
+        assert_eq!(out.head.len() + out.tail.len(), 10_000);
+        // Frame 4 800 000 leaves at 100 s; the input's frame 0 was at 3 ms,
+        // and it reaches 100 s by frame (100 - 0.003) / (1 - 1e-4) s.
+        let f = heard_near(&out, 48_000, &input, 48_000, 0.0, 4_800_000).unwrap();
+        let want = (100.0 - 0.003) / (1.0 - 1e-4) * 48_000.0;
+        assert!((f - want).abs() < 2.0, "{f} against {want}");
+        // Without windows, the input's zero comes from the whole take.
+        let whole = heard_at(&out.near(0.0, 1).to_vec(), 48_000, &input.near(0.0, 1), 48_000, 0.0, 4_800_000).unwrap();
+        assert!((whole - want).abs() > 100.0, "{whole}");
+    }
+
+    #[test]
+    fn a_few_late_callbacks_are_not_taken_for_drift() {
+        // Eight callbacks 10 ms apart, the last four 4 ms late.
+        let t0 = Instant::now();
+        let times: Vec<_> = (0..8u64)
+            .map(|k| {
+                (t0 + std::time::Duration::from_secs_f64(k as f64 * 0.01 + if k >= 4 { 0.004 } else { 0.0 }), k * 480)
+            })
+            .collect();
+        let z = zero_at(&times, t0, 48_000.0, 0.0).unwrap();
+        assert!(z.abs() < 0.0021, "{z}");
+        // Many, the last 40 % late by a jump: a slope no clock has, so the
+        // median of them all.
+        let late = |k: u64| if k >= 120 { 0.004 } else { 0.0 };
+        let times: Vec<_> = (0..200u64)
+            .map(|k| (t0 + std::time::Duration::from_secs_f64(k as f64 * 0.01 + late(k)), k * 480))
+            .collect();
+        let z = zero_at(&times, t0, 48_000.0, 0.0).unwrap();
+        assert!(z.abs() < 1e-9, "{z}");
     }
 
     #[test]

@@ -306,8 +306,8 @@ mod tests {
         t
     }
 
-    const OVERDUB: Recording = Recording { replace: false, quantize: false, count_in: 0 };
-    const REPLACE: Recording = Recording { replace: true, quantize: false, count_in: 0 };
+    const OVERDUB: Recording = Recording { replace: false, quantize: false, count_in: 0, round_trip_us: 0 };
+    const REPLACE: Recording = Recording { replace: true, quantize: false, count_in: 0, round_trip_us: 0 };
 
     fn set(step: u8, value: Option<Step>) -> Edit {
         Edit::SetStep { track: 0, pattern: 0, step, value }
