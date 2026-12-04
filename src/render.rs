@@ -61,6 +61,9 @@ pub fn check_overwrite(project: &Project, project_path: Option<&Path>, out: &Pat
     if project.tracks.iter().flat_map(TrackData::clip_paths).any(|s| same(Path::new(s))) {
         return Err("is a clip the project plays".into());
     }
+    if project.tracks.iter().flat_map(TrackData::take_paths).any(|s| same(Path::new(s))) {
+        return Err("is a take the project keeps".into());
+    }
     Ok(())
 }
 

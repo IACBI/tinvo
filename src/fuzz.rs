@@ -487,7 +487,7 @@ fn mutate_bytes(rng: &mut Rng, b: &mut Vec<u8>, corpus: &[Vec<u8>]) {
 
 // ---------------------------------------------------------------- projects
 
-const PROJECT_KEYS: [&str; 30] = [
+const PROJECT_KEYS: [&str; 31] = [
     "tinvo",
     "master_insert",
     "master_insert_param",
@@ -516,6 +516,7 @@ const PROJECT_KEYS: [&str; 30] = [
     "param",
     "step",
     "clip",
+    "take",
     "end",
     "#",
 ];
@@ -758,6 +759,7 @@ fn project_seeds() -> Vec<Vec<u8>> {
             // Plugins by a few ids, so a long run keeps finding ids it has
             // seen: the ids a run takes are never given back.
             "tinvo 21\nsong A B\n\ntrack audio\nclip 0 0 0 48000 0 0 0 a.wav\nclip 1 6 100 9 -6 1 2 b c.wav\nend\n",
+            "tinvo 22\nsong A B\nloop 1 1\n\ntrack audio\nclip 1 0 10 100 0 0 0 t.wav\ntake 1 0 10 100 t.wav\ntake 1 0 0 90 u v.wav\nend\n",
             "tinvo 16\nmaster_insert 0 plugin org.tinvo.fuzz.fx\n\ngroup G\ninsert 7 plugin org.tinvo.fuzz.fx\nend\n\ntrack plugin org.tinvo.fuzz.synth\ngroup 1\nparam send_reverb -12\ninsert 1 plugin org.tinvo.fuzz.fx\ninsert_param 1 bypass 1\nstep 0 60 100 1 100 1 0 -\nend\n",
         ]
         .map(String::from),
@@ -847,6 +849,15 @@ fn check_clips(p: &Project) -> Result<(), String> {
         if let Some(c) = t.clips.iter().find(|c| usize::from(c.entry) >= p.song.len()) {
             return Err(format!("track {i} has a clip {c:?} past the song's {} entries", p.song.len()));
         }
+        if !t.takes.is_empty() && t.kind != InstrumentKind::Audio {
+            return Err(format!("track {i}, a {} track, has takes", t.kind.id()));
+        }
+        if t.takes.len() > clip::MAX_TAKES {
+            return Err(format!("track {i} keeps {} takes", t.takes.len()));
+        }
+        if let Some(c) = t.takes.iter().find(|c| usize::from(c.entry) >= p.song.len() || c.problem().is_some()) {
+            return Err(format!("track {i} has a take {c:?} no project may hold"));
+        }
     }
     Ok(())
 }
@@ -892,6 +903,7 @@ fn without_meta(p: &Project) -> Project {
         t.sample = None;
         t.zones = Arc::new([]);
         t.clips = Arc::new([]);
+        t.takes = Arc::new([]);
     }
     for g in &mut p.groups {
         g.name.clear();

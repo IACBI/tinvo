@@ -19,6 +19,8 @@ use std::sync::Arc;
 
 /// Most clips on one track.
 pub const MAX_CLIPS: usize = 256;
+/// Most takes one track keeps.
+pub const MAX_TAKES: usize = 256;
 /// Clip anchors lie before this pulse of their entry: the longest entry,
 /// 64 steps of 1/8, is 768 pulses.
 pub const MAX_PULSE: u16 = 768;

@@ -210,6 +210,9 @@ actions! {
     ClipGainDown "clip_gain_down" Clips [c('-')] "clip gain down 1 dB";
     ClipGainUp "clip_gain_up" Clips [c('=')] "clip gain up 1 dB";
     ClipZoom "clip_zoom" Clips [c('/')] "column length: 1/32, 1/16, 1/8, 1/4, 1/2, a whole note";
+    ClipSplit "clip_split" Clips [c('|')] "split the clip at the cursor's column, the two parts crossfading over 3 ms";
+    TakeNext "take_next" Clips [c(';')] "play the same span from the track's next take instead";
+    TakePrev "take_prev" Clips [c(':')] "play the same span from the track's previous take instead";
     PrevClip "prev_clip" Clips [PageUp] "to the start of the clip before";
     NextClip "next_clip" Clips [PageDown] "to the start of the next clip";
     CoarseUp "coarse_up" Params [PageUp] "value up, coarse";
@@ -253,6 +256,9 @@ const LATE: &[Action] = &[
     Action::ClipZoom,
     Action::PrevClip,
     Action::NextClip,
+    Action::ClipSplit,
+    Action::TakeNext,
+    Action::TakePrev,
 ];
 
 /// Whether `a` and `b` are active at the same time somewhere, so cannot
