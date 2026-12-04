@@ -323,6 +323,7 @@ struct TrackMeta {
     sample: Option<String>,
     zones: Arc<[ZoneData]>,
     clips: Arc<[ClipData]>,
+    takes: Arc<[ClipData]>,
 }
 
 impl TrackMeta {
@@ -908,13 +909,29 @@ struct SongTake {
     out_times: record_mod::Times,
     out_rate: u32,
     round_trip_us: u32,
-    /// The song in time when it began: a take over a song changed in time
-    /// meanwhile, even if changed back, is not placed.
+    /// The song in time, and its loop region, when it began: a take over a
+    /// song changed in either meanwhile, even if changed back, is not placed.
     song: Timeline,
+    region: Option<(u16, u16)>,
     changed: bool,
+    /// A punch over song entries (first, last): the song plays from
+    /// `entry`, the one before, and the take is placed from the first.
+    punch: Option<(u16, u16)>,
 }
 
 impl SongTake {
+    /// Whether `p`'s song is not as it was in time, or its loop region not,
+    /// when the take began.
+    fn differs(&self, p: &Project) -> bool {
+        Timeline::new(p, 1) != self.song || p.active_loop() != self.region
+    }
+
+    /// Where the take is placed from: its punch's first entry, or the entry
+    /// the song started from.
+    fn anchor(&self) -> u16 {
+        self.punch.map_or(self.entry, |p| p.0)
+    }
+
     /// The input frame of `recorder` on which output frame `out` comes back.
     fn heard(&self, recorder: &Recorder, out: u64) -> Option<f64> {
         let (rate, trip) = (recorder.sample_rate(), f64::from(self.round_trip_us) / 1e6);
@@ -942,6 +959,20 @@ fn in_take(tl: &Timeline, entry: u16, secs: f64, rate: f64, c: &ClipData) -> boo
 fn tail_deadline(now: Instant, heard: f64, delivered: u64, rate: u32) -> Instant {
     let left = ((heard - delivered as f64) / f64::from(rate.max(1))).clamp(0.0, 3600.0);
     now + Duration::from_secs_f64(left) + TAKE_TAIL
+}
+
+/// The header of the WAV file at `path`, with no limit on its length (a
+/// long take streams).
+fn wav_header(path: &Path) -> Result<crate::wav::Info, String> {
+    let fail = |e: &dyn std::fmt::Display| format!("{}: {e}", crate::fsutil::shown(path));
+    let file = sample_mod::open_plain(path).map_err(|e| fail(&e))?;
+    crate::wav::read_info(&mut std::io::BufReader::new(file)).map_err(|e| fail(&e))
+}
+
+/// The frames a clip fades in over where it takes over from one cut off:
+/// as long as the cut's fade-out.
+fn crossfade(rate: f64) -> u64 {
+    ((rate * 0.003).round() as u64).max(1)
 }
 
 /// How long the input is waited for, after a take ends, to hear the end.
@@ -1560,7 +1591,19 @@ impl App {
             _ => std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
         };
         let stem = self.path.as_ref().and_then(|p| p.file_stem()).map_or("untitled".into(), |s| s.to_string_lossy());
-        record_mod::next_take_path(&dir, &stem, &self.project.tracks[self.track].name)
+        // Not a name the project or its history still gives a clip or take
+        // whose file is gone: undo would bring it back on the new audio.
+        // Compared without case, as some file systems do.
+        let fold = |s: &str| s.to_lowercase();
+        let mut names: std::collections::HashSet<String> =
+            self.project.tracks.iter().flat_map(|t| t.clip_paths().chain(t.take_paths())).map(fold).collect();
+        for c in self.undo.iter().chain(&self.redo) {
+            for m in c.meta_before.tracks.iter().chain(&c.meta_after.tracks) {
+                names.extend(m.clips.iter().chain(m.takes.iter()).map(|c| fold(&c.path)));
+            }
+        }
+        let named = |p: &Path| names.contains(&fold(&sample_mod::absolute(&p.to_string_lossy()).to_string_lossy()));
+        record_mod::next_take_path_except(&dir, &stem, &self.project.tracks[self.track].name, named)
     }
 
     /// Records a take onto the selected audio track: the input opens, the
@@ -1590,7 +1633,13 @@ impl App {
     /// the input has delivered its first buffer.
     fn begin_song_take(&mut self, recorder: Recorder) {
         let tl = self.clip_timeline();
-        let entry = if self.clip_view { self.clip_cursor(&tl).0 as u16 } else { 0 };
+        // A loop region is a punch: from the entry before it, if any, to its end.
+        let region = self.project.active_loop();
+        let entry = match region {
+            Some((a, _)) => a.saturating_sub(1),
+            None if self.clip_view => self.clip_cursor(&tl).0 as u16,
+            None => 0,
+        };
 
         // Only the output's times from here on.
         if let Some(l) = &mut self.link {
@@ -1608,15 +1657,17 @@ impl App {
             out_rate: self.sample_rate,
             round_trip_us: self.recording.round_trip_us,
             song: Timeline::new(&self.project, 1),
+            region,
             changed: false,
+            punch: region,
         };
         let stop = self.k(Action::Record);
         let name = self.project.tracks[self.track].name.clone();
-        self.set_status(format!(
-            "Recording onto {name} from {}, entry {} ({stop} stops)",
-            recorder.device(),
-            entry + 1
-        ));
+        let from = match region {
+            Some((a, b)) => format!("punching in over entries {}-{} from entry {}", a + 1, b + 1, entry + 1),
+            None => format!("entry {}", entry + 1),
+        };
+        self.set_status(format!("Recording onto {name} from {}, {from} ({stop} stops)", recorder.device()));
         self.take = Some(Take { recorder, track: Some(self.track), level: 0.0, song: Some(song) });
     }
 
@@ -1649,8 +1700,7 @@ impl App {
         let ended = report(&link.shared.take_end);
         let started = report(&link.shared.take_start);
         let bars = self.recording.count_in;
-        let changed =
-            self.take.as_ref().and_then(|t| t.song.as_ref()).is_some_and(|s| s.song != Timeline::new(&self.project, 1));
+        let changed = self.take.as_ref().and_then(|t| t.song.as_ref()).is_some_and(|s| s.differs(&self.project));
         let Some(take) = &mut self.take else { return };
         let Some(s) = &mut take.song else { return };
         s.changed |= changed;
@@ -1672,8 +1722,8 @@ impl App {
             s.id = self.song_take_id;
             let meter = self.project.meters[usize::from(pattern)];
             let count_in = (bars > 0).then(|| (bars, meter.beats(), meter.beat_pulses() as u16));
-            let (id, entry) = (s.id, s.entry);
-            self.send(Command::RecordAudio { id, entry, count_in });
+            let (id, entry, end) = (s.id, s.entry, s.punch.map(|p| p.1));
+            self.send(Command::RecordAudio { id, entry, end, count_in });
             return;
         }
         if let Some((_, f, moved)) = ended.filter(|r| r.0 == s.id && s.end.is_none()) {
@@ -1693,7 +1743,9 @@ impl App {
             Some((None, _)) => self.end_song_take(None, false),
             Some((Some(end), _)) => {
                 let heard = s.heard(&take.recorder, end).unwrap_or(0.0);
-                let done = take.recorder.delivered() as f64 >= heard.ceil();
+                // And the few frames a crossfade into a clip after it takes.
+                let more = crossfade(f64::from(take.recorder.sample_rate())) + 2;
+                let done = take.recorder.delivered() as f64 >= heard.ceil() + more as f64;
                 if done || s.deadline.is_some_and(|d| Instant::now() >= d) {
                     self.end_song_take(None, true);
                 }
@@ -1712,10 +1764,17 @@ impl App {
         if s.sent && s.end.is_none() {
             self.send(Command::StopAudioTake(s.id));
         }
-        let span = s
-            .start
-            .zip(s.end.and_then(|e| e.0))
-            .and_then(|(a, b)| Some((s.heard(&take.recorder, a)?, s.heard(&take.recorder, b)?, b.saturating_sub(a))));
+        // From where the anchor entry starts: after the pre-roll of a punch.
+        let tl = Timeline::new(&self.project, 1);
+        let pre = (tl.seconds(usize::from(s.anchor()), 0.0) - tl.seconds(usize::from(s.entry), 0.0)).max(0.0);
+        let pre = (pre * f64::from(s.out_rate)).round() as u64;
+        let span = s.start.zip(s.end.and_then(|e| e.0)).and_then(|(a, b)| {
+            let a = a + pre;
+            if b <= a {
+                return Some(None);
+            }
+            Some(Some((s.heard(&take.recorder, a)?, s.heard(&take.recorder, b)?, b - a)))
+        });
         let why = why.map_or(String::new(), |w| format!("{w}; "));
         let rec = match take.recorder.finish() {
             Ok(r) => r,
@@ -1747,7 +1806,7 @@ impl App {
         s: &SongTake,
         rec: &record_mod::Recording,
         track: Option<usize>,
-        span: Option<(f64, f64, u64)>,
+        span: Option<Option<(f64, f64, u64)>>,
     ) -> Result<String, String> {
         if rec.dropped > 0 {
             return Err(format!("{} input frames were lost, so where it lands is not known", rec.dropped));
@@ -1764,7 +1823,9 @@ impl App {
         if s.changed || tl != s.song {
             return Err("the song changed in time while it played".into());
         }
-        let (from, to, out_frames) = span.ok_or("where the song started or ended is not known")?;
+        let span = span.ok_or("where the song started or ended is not known")?;
+        let (from, to, out_frames) = span.ok_or("it stopped before the punch-in")?;
+        let anchor = s.anchor();
         let from = from.round();
         if from < 0.0 {
             return Err("the song's start came back before the input started".into());
@@ -1779,10 +1840,39 @@ impl App {
         if let Some(why) = sample_mod::unstorable(&key) {
             return Err(why.into());
         }
-        let clip = ClipData { start, ..ClipData::new(key.clone(), s.entry, 0, len) };
+        let clip = ClipData { start, ..ClipData::new(key.clone(), anchor, 0, len) };
         let secs = out_frames as f64 / f64::from(s.out_rate);
-        let within = |c: &ClipData| in_take(&tl, s.entry, secs, f64::from(s.out_rate), c);
+        // A punch that ran to its last entry's end ends there exactly: the
+        // frames the engine rounded it to say no more than that.
+        let a_secs = tl.seconds(usize::from(anchor), 0.0);
+        let boundary = s.punch.map(|(_, b)| {
+            let b = usize::from(b) + 1;
+            if b < tl.len() { tl.seconds(b, 0.0) - a_secs } else { tl.end() - a_secs }
+        });
+        let whole = boundary.filter(|&full| (full - secs).abs() * f64::from(s.out_rate) <= 2.0);
+        let secs = whole.unwrap_or(secs);
+        let within = |c: &ClipData| in_take(&tl, anchor, secs, f64::from(s.out_rate), c);
+        // A clip from before the take that was playing where it ends plays
+        // on there again, crossfading in.
+        // Only a punch hands over to what plays after it.
+        let after = match s.punch {
+            Some(_) => self.carried_on(&self.project.tracks[t].clips, &tl, anchor, secs, whole.is_some())?,
+            None => None,
+        };
         let mut clips: Vec<ClipData> = self.project.tracks[t].clips.iter().filter(|c| !within(c)).cloned().collect();
+        let mut clip = clip;
+        if let Some(r) = after.filter(|r| clips.iter().all(|c| c.at() != r.at())) {
+            clips.insert(clips.partition_point(|c| c.at() < r.at()), r);
+        }
+        // A clip on the punch's end fading in (one carried on, now or by an
+        // earlier punch): the take plays on into it, to fade out as it is
+        // cut off there.
+        let next = whole.and_then(|_| tl.position(tl.seconds(usize::from(anchor), 0.0) + secs + clipview::EPSILON));
+        let handoff = next.filter(|&(_, p)| p.round() == 0.0).map(|(e, _)| (e as u16, 0));
+        if clips.iter().any(|c| Some(c.at()) == handoff && c.fade_in > 0) {
+            let more = crossfade(f64::from(rec.sample_rate)) + 2;
+            clip.len = (clip.len + more).min(rec.frames - clip.start);
+        }
         clips.insert(clips.partition_point(|c| c.at() < clip.at()), clip.clone());
         if let Some(why) = crate::clip::list_problem(&clips) {
             return Err(why);
@@ -1796,8 +1886,16 @@ impl App {
             return Err(format!("it takes more than the {left} values of audio the project has left"));
         }
         self.clip_bank.insert(key, Arc::clone(&audio));
-        let replaced = self.project.tracks[t].clips.len() + 1 - clips.len();
-        self.set_clips(t, clips, "record clip", None);
+        let replaced = self.project.tracks[t].clips.iter().filter(|c| within(c)).count();
+        // Kept for comping, the oldest forgotten once there are as many as
+        // a track keeps (its file stays).
+        let mut takes = self.project.tracks[t].takes.to_vec();
+        if takes.len() >= crate::clip::MAX_TAKES {
+            takes.remove(0);
+        }
+        takes.push(clip.clone());
+        let count = takes.len();
+        self.set_clips_with(t, clips, Some(takes), "record clip", None);
         self.clip_pick = Some((t, clip.at()));
         let trip = match s.round_trip_us {
             0 => "the round trip not measured (tinvo loopback --save measures it)".to_string(),
@@ -1805,10 +1903,10 @@ impl App {
         };
         let gave = if replaced > 0 { format!(", in place of {replaced} clip(s)") } else { String::new() };
         Ok(format!(
-            "Recorded {} onto {}, entry {}{gave} · {trip}",
+            "Recorded take {count}: {} onto {}, entry {}{gave} · {trip}",
             clipview::describe(&clip, Some(&audio)),
             self.project.tracks[t].name,
-            s.entry + 1
+            anchor + 1
         ))
     }
 
@@ -2420,7 +2518,7 @@ impl App {
                     // Latched as it is applied: changed back before the next
                     // tick, the song still played changed.
                     if let Some(s) = &mut take.song {
-                        s.changed |= Timeline::new(&self.project, 1) != s.song;
+                        s.changed |= s.differs(&self.project);
                     }
                 }
                 if let Some(r) = &mut self.note_rec {
@@ -2483,6 +2581,7 @@ impl App {
                     sample: t.sample.clone(),
                     zones: Arc::clone(&t.zones),
                     clips: Arc::clone(&t.clips),
+                    takes: Arc::clone(&t.takes),
                 })
                 .collect(),
             groups: self.project.groups.iter().map(|g| g.name.clone()).collect(),
@@ -2608,6 +2707,7 @@ impl App {
                 self.send_sample(i);
             }
             let t = &mut self.project.tracks[i];
+            t.takes = Arc::clone(&m.takes);
             if t.clips != m.clips {
                 t.clips = Arc::clone(&m.clips);
                 self.send_clips(i);
@@ -6438,6 +6538,8 @@ impl App {
                 self.change_clip(Some((Nudge::FadeOut, a == Action::FadeOutLonger)));
             }
             Action::ClipGainDown | Action::ClipGainUp => self.change_clip(Some((Nudge::Gain, a == Action::ClipGainUp))),
+            Action::ClipSplit => self.split_clip(),
+            Action::TakeNext | Action::TakePrev => self.cycle_take(a == Action::TakeNext),
             _ => return false,
         }
         true
@@ -6514,12 +6616,28 @@ impl App {
     /// started and where it starts now) joins the last step when it quickly
     /// repeats that step's change on the same clip.
     fn set_clips(&mut self, track: usize, clips: Vec<ClipData>, what: &'static str, merge: Option<ClipMerge>) {
+        self.set_clips_with(track, clips, None, what, merge);
+    }
+
+    /// [`App::set_clips`], also putting `takes` (if given) in place of the
+    /// track's, in the same undo step.
+    fn set_clips_with(
+        &mut self,
+        track: usize,
+        clips: Vec<ClipData>,
+        takes: Option<Vec<ClipData>>,
+        what: &'static str,
+        merge: Option<ClipMerge>,
+    ) {
         // Apart from every key an edit merges by: those start below it.
         let key = merge.map(|(kind, ..)| (u8::MAX, kind, track as u8, 0));
         let same_clip = merge.is_some_and(|(kind, before, _)| self.clip_merge == Some((track, kind, before)));
         self.clip_merge = merge.map(|(kind, _, after)| (track, kind, after));
         let meta_before = self.meta();
         self.project.tracks[track].clips = clips.into();
+        if let Some(takes) = takes {
+            self.project.tracks[track].takes = takes.into();
+        }
         self.send_clips(track);
         self.touch();
         self.redo.clear();
@@ -6540,6 +6658,233 @@ impl App {
             key,
             at: now,
             param: None,
+        });
+    }
+
+    /// For a take placed from entry `anchor`'s start for `secs` seconds
+    /// over `clips` (its track's, as they were): the clip that started before
+    /// it and was playing where it ends, as a clip playing on from there,
+    /// crossfading in. A take that ends where an entry starts (`on_entry`)
+    /// hands over there; one that ends elsewhere, where a clip plays on, is
+    /// not placed, as no clip can start there.
+    fn carried_on(
+        &self,
+        clips: &[ClipData],
+        tl: &Timeline,
+        anchor: u16,
+        secs: f64,
+        on_entry: bool,
+    ) -> Result<Option<ClipData>, String> {
+        let a = tl.seconds(usize::from(anchor), 0.0);
+        let end = a + secs;
+        let spans = clipview::spans(tl, clips, |p| self.clip_bank.get(p).map(|a| &**a));
+        let Some(s) = spans.iter().find(|s| s.start < a - clipview::EPSILON && s.sounds_at(end)) else {
+            return Ok(None);
+        };
+        if !on_entry {
+            return Err(
+                "it stopped inside the punch while a clip from before it plays on: let it run to the region's end"
+                    .into(),
+            );
+        }
+        let Some((e, p)) = tl.position(end + clipview::EPSILON) else { return Ok(None) };
+        if p.round() != 0.0 || e >= tl.len() {
+            return Ok(None);
+        }
+        let r = &clips[s.index];
+        let Some(audio) = self.clip_bank.get(&r.path) else { return Ok(None) };
+        let rate = f64::from(audio.sample_rate());
+        let skip = ((end - s.start) * rate).round() as u64;
+        let Some(len) = r.len.checked_sub(skip).filter(|&l| l > 0) else { return Ok(None) };
+        let fade_in = crossfade(rate).min(len);
+        Ok(Some(ClipData {
+            entry: e as u16,
+            pulse: 0,
+            start: r.start + skip,
+            len,
+            fade_in,
+            fade_out: r.fade_out.min(len),
+            ..r.clone()
+        }))
+    }
+
+    /// Splits the clip under the clip view's cursor where the cursor's
+    /// column starts, as an undo step: the second part starts there, from
+    /// the file's frame the first got to, and fades in over the 3 ms the
+    /// first fades out in as it is cut off.
+    fn split_clip(&mut self) {
+        let Some(t) = self.clip_track() else { return self.no_audio_track() };
+        let tl = self.clip_timeline();
+        let Some(k) = self.cursor_clip(t, &tl) else {
+            return self.set_status(format!("No clip under the cursor ({} places one)", self.k(Action::Enter)));
+        };
+        let (e, p) = self.clip_cursor(&tl);
+        let spans = self.clip_spans(t, &tl);
+        let Some(span) = spans.iter().find(|s| s.index == k).copied() else { return };
+        let c = self.project.tracks[t].clips[k].clone();
+        let Some(audio) = self.clip_bank.get(&c.path).map(Arc::clone) else {
+            return self.set_status("Its file is missing: it can be removed, not changed");
+        };
+        let at = tl.seconds(e, p as f64);
+        let rate = f64::from(audio.sample_rate());
+        let first = ((at - span.start) * rate).round();
+        if at <= span.start + clipview::EPSILON || at >= span.end - clipview::EPSILON || first < 1.0 {
+            return self.set_status("Split where the clip plays, after its start: move the cursor into it");
+        }
+        let first = first as u64;
+        if first >= c.len || first < c.fade_in || c.len - first < c.fade_out {
+            return self.set_status("Split outside the clip's fades: shorten them first");
+        }
+        // Room for the crossfade on both sides of the split.
+        if c.len - first < 2 * crossfade(rate) + 2 {
+            return self.set_status("Too near the clip's end to split");
+        }
+        let len = c.len - first;
+        // Playing on into the second part, so it is still playing when that
+        // starts, and fades out as it is cut off there.
+        let left = ClipData { len: first + (crossfade(rate) + 2).min(len), fade_out: 0, ..c.clone() };
+        let right = ClipData {
+            entry: e as u16,
+            pulse: p as u16,
+            start: c.start + first,
+            len,
+            fade_in: crossfade(rate).min(len),
+            ..c.clone()
+        };
+        let mut clips = self.project.tracks[t].clips.to_vec();
+        clips[k] = left;
+        clips.insert(clips.partition_point(|x| x.at() < right.at()), right.clone());
+        if let Some(why) = crate::clip::list_problem(&clips) {
+            return self.set_status(format!("Cannot split: {why}"));
+        }
+        // A streamed file's second part keeps a start of its own in memory.
+        let budget = sample_mod::PROJECT_FRAMES.max(self.project_cost_now());
+        if self.project_cost(t, &clips, &self.clip_bank) > budget {
+            return self
+                .set_status("Cannot split: the second part's start takes more memory than the project has left");
+        }
+        self.set_clips(t, clips, "split clip", None);
+        self.clip_pick = Some((t, right.at()));
+        self.set_status(format!("Split: {}", clipview::describe(&right, Some(&audio))));
+    }
+
+    /// Which of audio track `t`'s takes clip `c` plays, by its file and where
+    /// in it the clip starts (within a frame of where the take puts the
+    /// clip's place on the song).
+    fn take_of(&self, t: usize, tl: &Timeline, c: &ClipData) -> Option<usize> {
+        let rate = f64::from(self.clip_bank.get(&c.path)?.sample_rate());
+        let at = tl.seconds(usize::from(c.entry), f64::from(c.pulse));
+        self.project.tracks[t].takes.iter().position(|k| {
+            let from = k.start as f64 + (at - tl.seconds(usize::from(k.entry), f64::from(k.pulse))) * rate;
+            k.path == c.path && (from - c.start as f64).abs() <= 1.0 && c.start + c.len <= k.start + k.len
+        })
+    }
+
+    /// Puts in place of the clip under the clip view's cursor the same span
+    /// of the song from the track's next (`later`) or previous take that
+    /// holds it whole, as an undo step; its gain kept, its fades as long.
+    /// The span is where the clip plays, up to the song's end, and on as far
+    /// as the clip's own length if the take has it, so a crossfade into
+    /// the clip after it stays. Only the take taken is loaded.
+    fn cycle_take(&mut self, later: bool) {
+        let Some(t) = self.clip_track() else { return self.no_audio_track() };
+        let tl = self.clip_timeline();
+        let Some(k) = self.cursor_clip(t, &tl) else {
+            return self.set_status(format!("No clip under the cursor ({} places one)", self.k(Action::Enter)));
+        };
+        let takes = self.project.tracks[t].takes.to_vec();
+        if takes.is_empty() {
+            let rec = self.k(Action::Record);
+            return self.set_status(format!("This track has no takes: {rec} records one while the song plays"));
+        }
+        let spans = self.clip_spans(t, &tl);
+        let Some(span) = spans.iter().find(|s| s.index == k).copied() else { return };
+        let c = self.project.tracks[t].clips[k].clone();
+        let Some(old_rate) = self.clip_bank.get(&c.path).map(|a| f64::from(a.sample_rate())) else {
+            return self.set_status("Its file is missing: it can be removed, not changed");
+        };
+        let (from, to) = (span.start, span.end.min(tl.end()));
+        let own_end = span.start + c.len as f64 / old_rate;
+        let n = takes.len();
+        let order: Vec<usize> = match (self.take_of(t, &tl, &c), later) {
+            (Some(i), true) => (i + 1..n).chain(0..i).collect(),
+            (Some(i), false) => (0..i).rev().chain((i + 1..n).rev()).collect(),
+            (None, true) => (0..n).collect(),
+            (None, false) => (0..n).rev().collect(),
+        };
+        let mut why = None;
+        for i in order {
+            let kt = &takes[i];
+            // Its rate and length from the header, unless it is loaded.
+            let (rate, frames) = match self.clip_bank.get(&kt.path) {
+                Some(a) => (f64::from(a.sample_rate()), a.frames() as u64),
+                None => match wav_header(Path::new(&kt.path)) {
+                    Ok(info) => (f64::from(info.sample_rate), info.frames),
+                    Err(e) => {
+                        why = Some(e);
+                        continue;
+                    }
+                },
+            };
+            let at = tl.seconds(usize::from(kt.entry), f64::from(kt.pulse));
+            let frame = |s: f64| ((s - at) * rate).round();
+            let (a, b) = (frame(from), frame(to));
+            let limit = (kt.start + kt.len).min(frames);
+            if a < 0.0 || b <= a || kt.start + b as u64 > limit {
+                continue;
+            }
+            // Where the clip plays on past its span, into a crossfade, the take
+            // must too.
+            let own = frame(own_end).max(b);
+            if own_end > to + clipview::EPSILON && kt.start + own as u64 > limit {
+                continue;
+            }
+            let start = kt.start + a as u64;
+            let end = (kt.start + own as u64).min(limit);
+            let len = end - start;
+            let scale = |f: u64| ((f as f64 * rate / old_rate).round() as u64).min(len);
+            let new = ClipData {
+                path: kt.path.clone(),
+                start,
+                len,
+                fade_in: scale(c.fade_in),
+                fade_out: scale(c.fade_out),
+                ..c.clone()
+            };
+            // The same frames again: on to the next.
+            if new.path == c.path && new.start == c.start && new.len == c.len {
+                continue;
+            }
+            let mut clips = self.project.tracks[t].clips.to_vec();
+            clips[k] = new.clone();
+            let mut bank = self.clip_bank.clone();
+            let audio = match bank.get(&kt.path) {
+                Some(a) => Arc::clone(a),
+                None => {
+                    let left = sample_mod::PROJECT_FRAMES.saturating_sub(self.project_cost(t, &clips, &bank));
+                    match crate::clip::load_within(Path::new(&kt.path), left, &self.streamer) {
+                        Ok(a) => Arc::new(a),
+                        Err(e) => {
+                            why = Some(e);
+                            continue;
+                        }
+                    }
+                }
+            };
+            bank.insert(kt.path.clone(), Arc::clone(&audio));
+            let budget = sample_mod::PROJECT_FRAMES.max(self.project_cost_now());
+            if self.project_cost(t, &clips, &bank) > budget {
+                why = Some("its audio is more than the project has left".into());
+                continue;
+            }
+            self.clip_bank.insert(kt.path.clone(), Arc::clone(&audio));
+            self.set_clips(t, clips, "comp take", None);
+            self.clip_pick = Some((t, new.at()));
+            return self.set_status(format!("Take {} of {n}: {}", i + 1, clipview::describe(&new, Some(&audio))));
+        }
+        self.set_status(match why {
+            Some(e) => format!("No other take holds the whole of this clip that can be used ({e})"),
+            None => "No other take holds the whole of this clip".into(),
         });
     }
 
@@ -7694,7 +8039,7 @@ impl App {
         let dim = self.style(Role::Dim);
         let k = &self.keys;
         let keys = format!(
-            "{} column  {} track  {} place  {} remove  {} move  {} start  {} end  {} fade in  {} fade out  {} gain  {} columns  {} clip  {} play  {} grid",
+            "{} column  {} track  {} place  {} remove  {} move  {} start  {} end  {} fade in  {} fade out  {} gain  {} columns  {} clip  {} split  {} take  {} record  {} play  {} grid",
             k.labels(&[Action::Left, Action::Right]),
             k.labels(&[Action::Up, Action::Down]),
             k.label(Action::Enter),
@@ -7707,6 +8052,9 @@ impl App {
             k.labels(&[Action::ClipGainDown, Action::ClipGainUp]),
             k.label(Action::ClipZoom),
             k.labels(&[Action::PrevClip, Action::NextClip]),
+            k.label(Action::ClipSplit),
+            k.labels(&[Action::TakePrev, Action::TakeNext]),
+            k.label(Action::Record),
             k.label(Action::Play),
             k.label(Action::ClipView),
         );
@@ -7719,7 +8067,14 @@ impl App {
         if let Some(t) = selected.filter(|_| !tl.is_empty()) {
             let clip = self.cursor_clip(t, &tl).map(|i| &p.tracks[t].clips[i]);
             let what = match clip {
-                Some(c) => clipview::describe(c, self.clip_bank.get(&c.path).map(|a| &**a)),
+                Some(c) => {
+                    let what = clipview::describe(c, self.clip_bank.get(&c.path).map(|a| &**a));
+                    // From a take the track keeps: which, of how many.
+                    match self.take_of(t, &Timeline::new(p, 1), c) {
+                        Some(i) => format!("{what} · take {} of {}", i + 1, p.tracks[t].takes.len()),
+                        None => what,
+                    }
+                }
                 None => format!("no clip here ({} places one)", self.k(Action::Enter)),
             };
             // Those anchored past their entry's end, as after the entry got
@@ -8114,6 +8469,9 @@ impl App {
                 one(Action::Enter, "place clip"),
                 two(&[Action::ClipEarlier, Action::ClipLater], "clip"),
                 two(&[Action::ClipGainDown, Action::ClipGainUp], "gain"),
+                one(Action::ClipSplit, "split"),
+                two(&[Action::TakePrev, Action::TakeNext], "take"),
+                one(Action::Record, "record"),
                 one(Action::Undo, "undo"),
                 one(Action::Play, "play"),
                 one(Action::ClipView, "grid"),
@@ -14746,6 +15104,17 @@ mod tests {
     /// and the round trip 7.5 ms. `during` runs at callback 100. Returns
     /// the app and where the song started as heard (output frame).
     fn room_take(name: &str, during: impl FnOnce(&mut App)) -> (App, u64) {
+        room_take_with(name, |_| {}, 100, during)
+    }
+
+    /// [`room_take`] with the project as `setup` leaves it, the app as
+    /// `ready` does before the take begins.
+    fn room_take_with(
+        name: &str,
+        ready: impl FnOnce(&mut App),
+        when: u64,
+        during: impl FnOnce(&mut App),
+    ) -> (App, u64) {
         let mut p = Project::new();
         p.song = vec![0, 0];
         p.apply(Edit::AddTrack(InstrumentKind::Audio)).unwrap();
@@ -14759,6 +15128,7 @@ mod tests {
         let mut a = App::new(p, None, Some(link), 48_000, "t".into());
         a.recording.round_trip_us = 7_500;
         a.track = 0;
+        ready(&mut a);
         let dir = std::env::temp_dir().join(format!("tinvo-room-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -14786,7 +15156,7 @@ mod tests {
                 let sent = a.take.as_ref().and_then(|t| t.song.as_ref()).is_some_and(|s| s.sent);
                 assert!(!sent, "the song waits for the input");
             }
-            if k == 100 {
+            if k == when {
                 if let Some(f) = during.take() {
                     f(&mut a);
                 }
@@ -14817,7 +15187,7 @@ mod tests {
         assert_eq!(c.len, heard(start + 192_000).round() as u64 - c.start);
         let status = a.status_text().unwrap_or_default();
         assert!(
-            status.starts_with("Recorded take.wav · 4.00 s from ") && status.ends_with("· 7.5 ms round trip"),
+            status.starts_with("Recorded take 1: take.wav · 4.00 s from ") && status.ends_with("· 7.5 ms round trip"),
             "{status}"
         );
         // The input was listened to until the song's end came back.
@@ -14825,6 +15195,295 @@ mod tests {
         keys(&mut a, &[Key::Char('u')]);
         assert_eq!(a.project.tracks[0].clips.len(), 1, "one undo step");
         assert_eq!(a.project.tracks[0].clips[0].path, "gone.wav");
+    }
+
+    #[test]
+    fn a_take_punched_into_the_loop_region_replaces_only_what_plays_there() {
+        // Three entries of 2 s; the loop region the second: the song plays
+        // from the first, and the take is placed on the second.
+        let (a, start) = room_take_with(
+            "punch",
+            |a| {
+                a.edit(Edit::InsertSongEntry { index: 2, pattern: 0 });
+                a.edit(Edit::SetLoop(Some((1, 1))));
+                // A clip from the song's start playing on past the punch.
+                let long = Arc::new(crate::clip::ClipAudio::new(vec![vec![0.1; 300_000]], 48_000).unwrap());
+                a.clip_bank.insert("long.wav".into(), long);
+                a.project.tracks[0].clips = vec![ClipData::new("long.wav".into(), 0, 0, 300_000)].into();
+            },
+            100,
+            |_| {},
+        );
+        let heard = |out: u64| (out as f64 / 48_000.0 + 0.0075 - 0.003) * 44_100.0;
+        let clips = a.project.tracks[0].clips.to_vec();
+        let at: Vec<_> =
+            clips.iter().map(|c| (c.at(), c.path.rsplit(['/', '\\']).next().unwrap().to_string())).collect();
+        assert_eq!(
+            at,
+            [((0, 0), "long.wav".into()), ((1, 0), "take.wav".into()), ((2, 0), "long.wav".into())],
+            "{:?}",
+            a.status_text()
+        );
+        // The take from where entry 2 came back, to where it ended, and on
+        // into the crossfade with the clip after it (3 ms at 44.1 kHz).
+        let take = &clips[1];
+        assert_eq!(take.start, heard(start + 96_000).round() as u64);
+        let len = heard(start + 192_000).round() as u64 - take.start;
+        assert_eq!(take.len, len + 134);
+        // The clip it played over plays on after it, from 4 s into its file,
+        // crossfading in.
+        assert_eq!((clips[2].start, clips[2].len, clips[2].fade_in), (192_000, 108_000, 144));
+        // Kept as placed, for comping.
+        assert_eq!(a.project.tracks[0].takes.as_ref(), std::slice::from_ref(take));
+        assert_eq!(a.take_of(0, &Timeline::new(&a.project, 1), take), Some(0), "its own take");
+        assert!(a.status_text().is_some_and(|s| s.starts_with("Recorded take 1: take.wav")));
+        let mut a = a;
+        keys(&mut a, &[Key::Char('u')]);
+        assert_eq!(a.project.tracks[0].clips.len(), 1);
+        assert!(a.project.tracks[0].takes.is_empty(), "the take goes with its undo step");
+    }
+
+    /// A punch over the second of three 2 s entries, with a clip from the
+    /// song's start playing on past it (`long`) and `inside` within it,
+    /// stopped by the user at callback `stop` (none: it runs to the end).
+    fn punch_take(name: &str, inside: ClipData, stop: Option<u64>) -> App {
+        let (a, _) = room_take_with(
+            name,
+            |a| {
+                a.edit(Edit::InsertSongEntry { index: 2, pattern: 0 });
+                a.edit(Edit::SetLoop(Some((1, 1))));
+                let long = Arc::new(crate::clip::ClipAudio::new(vec![vec![0.1; 300_000]], 48_000).unwrap());
+                a.clip_bank.insert("long.wav".into(), long);
+                a.project.tracks[0].clips = vec![ClipData::new("long.wav".into(), 0, 0, 300_000), inside].into();
+            },
+            stop.unwrap_or(10_000),
+            |a| a.toggle_recording(),
+        );
+        a
+    }
+
+    #[test]
+    fn a_punch_brings_back_only_what_was_playing_where_it_ends() {
+        // A short clip inside the punch had cut the long one off already.
+        let short = crate::clip::ClipAudio::new(vec![vec![0.2; 1000]], 48_000).unwrap();
+        let a = {
+            let mut a = punch_take("cut-off", ClipData::new("short.wav".into(), 1, 12, 1000), None);
+            a.clip_bank.insert("short.wav".into(), Arc::new(short));
+            a
+        };
+        let names: Vec<_> = a.project.tracks[0]
+            .clips
+            .iter()
+            .map(|c| (c.at(), c.path.rsplit(['/', '\\']).next().unwrap().to_string()))
+            .collect();
+        assert_eq!(names, [((0, 0), "long.wav".into()), ((1, 0), "take.wav".into())], "{:?}", a.status_text());
+    }
+
+    #[test]
+    fn a_punch_stopped_early_is_kept_unplaced() {
+        // In the pre-roll: before the punch-in.
+        let a = punch_take("pre-roll", ClipData::new("gone.wav".into(), 1, 12, 1000), Some(100));
+        let status = a.status_text().unwrap_or_default();
+        assert!(status.contains("but not placed: it stopped before the punch-in"), "{status}");
+        // Inside the punch, while the long clip plays on past it (the clip
+        // inside starts later).
+        let a = punch_take("inside", ClipData::new("gone.wav".into(), 1, 84, 1000), Some(300));
+        let status = a.status_text().unwrap_or_default();
+        assert!(status.contains("but not placed: it stopped inside the punch while a clip"), "{status}");
+        assert!(a.project.tracks[0].takes.is_empty());
+    }
+
+    #[test]
+    fn a_new_take_never_takes_a_name_the_project_or_its_history_still_gives() {
+        let dir = std::env::temp_dir().join(format!("tinvo-names-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut p = Project::new();
+        p.song = vec![0];
+        p.apply(Edit::AddTrack(InstrumentKind::Audio)).unwrap();
+        let name = |n: u32| dir.join(format!("song-Audio-{n:02}.wav")).display().to_string();
+        // Take 1's file is gone, but the project still names it.
+        p.tracks[0].takes = vec![ClipData::new(name(1), 0, 0, 10)].into();
+        let mut a = App::new(p, Some(dir.join("song.tvo")), None, 48_000, "t".into());
+        a.track = 0;
+        assert_eq!(a.take_path(), dir.join("song-Audio-02.wav"));
+        // A clip on take 2's name, removed: undo would bring it back.
+        a.set_clips(0, vec![ClipData::new(name(2), 0, 0, 10)], "place clip", None);
+        a.set_clips(0, vec![], "remove clip", None);
+        assert_eq!(a.take_path(), dir.join("song-Audio-03.wav"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_take_from_a_later_entry_over_a_clip_playing_on_is_placed() {
+        // No punch: a take from entry 2 while a clip from entry 1 plays on
+        // past the song's end.
+        let (a, _) = room_take_with(
+            "later",
+            |a| {
+                let long = Arc::new(crate::clip::ClipAudio::new(vec![vec![0.1; 300_000]], 48_000).unwrap());
+                a.clip_bank.insert("long.wav".into(), long);
+                a.project.tracks[0].clips = vec![ClipData::new("long.wav".into(), 0, 0, 300_000)].into();
+                a.clip_view = true;
+                a.clip_cursor = (1, 0);
+            },
+            100,
+            |_| {},
+        );
+        let at: Vec<_> = a.project.tracks[0].clips.iter().map(|c| c.at()).collect();
+        assert_eq!(at, [(0, 0), (1, 0)], "{:?}", a.status_text());
+    }
+
+    #[test]
+    fn a_punch_over_one_carried_on_crossfades_into_it_again() {
+        // As an earlier punch leaves it: the clip from before carried on at
+        // the next entry's start, fading in. Punched again, the take reaches
+        // into it once more.
+        let heard = |out: u64| (out as f64 / 48_000.0 + 0.0075 - 0.003) * 44_100.0;
+        let (a, start) = room_take_with(
+            "again",
+            |a| {
+                a.edit(Edit::InsertSongEntry { index: 2, pattern: 0 });
+                a.edit(Edit::SetLoop(Some((1, 1))));
+                let long = Arc::new(crate::clip::ClipAudio::new(vec![vec![0.1; 300_000]], 48_000).unwrap());
+                a.clip_bank.insert("long.wav".into(), long);
+                let carried =
+                    ClipData { start: 192_000, fade_in: 144, ..ClipData::new("long.wav".into(), 2, 0, 108_000) };
+                a.project.tracks[0].clips = vec![ClipData::new("long.wav".into(), 0, 0, 300_000), carried].into();
+            },
+            100,
+            |_| {},
+        );
+        let clips = a.project.tracks[0].clips.to_vec();
+        assert_eq!(clips.iter().map(|c| c.at()).collect::<Vec<_>>(), [(0, 0), (1, 0), (2, 0)], "{:?}", a.status_text());
+        assert_eq!((clips[2].start, clips[2].fade_in), (192_000, 144), "kept as it was");
+        let take = &clips[1];
+        assert_eq!(take.len, heard(start + 192_000).round() as u64 - take.start + 134);
+    }
+
+    #[test]
+    fn names_are_reserved_whatever_their_case() {
+        let dir = std::env::temp_dir().join(format!("tinvo-names-case-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut p = Project::new();
+        p.song = vec![0];
+        p.apply(Edit::AddTrack(InstrumentKind::Audio)).unwrap();
+        p.tracks[0].takes = vec![ClipData::new(dir.join("SONG-Audio-01.wav").display().to_string(), 0, 0, 10)].into();
+        let mut a = App::new(p, Some(dir.join("song.tvo")), None, 48_000, "t".into());
+        a.track = 0;
+        assert_eq!(a.take_path(), dir.join("song-Audio-02.wav"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_punch_whose_loop_region_changes_is_kept_unplaced() {
+        let (a, _) = room_take_with(
+            "region",
+            |a| {
+                a.edit(Edit::SetLoop(Some((1, 1))));
+            },
+            100,
+            |a| {
+                a.edit(Edit::SetLoop(None));
+                a.edit(Edit::SetLoop(Some((1, 1))));
+            },
+        );
+        assert!(a.project.tracks[0].takes.is_empty());
+        let status = a.status_text().unwrap_or_default();
+        assert!(status.contains("but not placed: the song changed in time while it played"), "{status}");
+    }
+
+    /// An app on a song of two 2 s entries with an audio track, takes `a`
+    /// and `b` of 4 s at 48 kHz written to `dir` (b's 100 frames later in
+    /// its file), and a clip of the whole of take a, in the clip view.
+    fn comp_app(dir: &Path) -> App {
+        std::fs::create_dir_all(dir).unwrap();
+        let mut p = Project::new();
+        p.song = vec![0, 0];
+        p.apply(Edit::AddTrack(InstrumentKind::Audio)).unwrap();
+        let mut takes = Vec::new();
+        for (name, start) in [("a.wav", 0), ("b.wav", 100)] {
+            let path = dir.join(name);
+            let audio: Vec<f32> = (0..200_000).map(|i| (i as f32 * 0.001).sin() * 0.5).collect();
+            wav::write_file(&path, &audio, 1, 48_000, SampleFormat::Float32).unwrap();
+            takes.push(ClipData { start, ..ClipData::new(path.display().to_string(), 0, 0, 192_000) });
+        }
+        p.tracks[0].clips = vec![takes[0].clone()].into();
+        p.tracks[0].takes = takes.into();
+        let mut a = App::new(p, None, None, 48_000, "t".into());
+        let (bank, _) = a.project.load_clips(&HashMap::new(), &Streamer::manual());
+        a.clip_bank = bank;
+        a.track = 0;
+        keys(&mut a, &[Key::Char('\'')]);
+        a
+    }
+
+    #[test]
+    fn a_clip_split_and_its_parts_taken_from_other_takes_make_a_comp() {
+        let dir = std::env::temp_dir().join(format!("tinvo-comp-{}", std::process::id()));
+        let mut a = comp_app(&dir);
+        let names = |a: &App| {
+            a.project.tracks[0]
+                .clips
+                .iter()
+                .map(|c| (c.at(), c.path.rsplit(['/', '\\']).next().unwrap().to_string(), c.start, c.len, c.fade_in))
+                .collect::<Vec<_>>()
+        };
+        assert!(frame(&a).row_text(1).contains("· take 1 of 2"), "{}", frame(&a).row_text(1));
+        // Split a beat in (24 pulses, 0.5 s).
+        a.clip_cursor = (0, 24);
+        keys(&mut a, &[Key::Char('|')]);
+        // The first part plays on 3 ms into the second, which fades in as it
+        // fades out there.
+        assert_eq!(
+            names(&a),
+            [((0, 0), "a.wav".into(), 0, 24_146, 0), ((0, 24), "a.wav".into(), 24_000, 168_000, 144)]
+        );
+        // The second part from take b, the same span of the song; and back.
+        keys(&mut a, &[Key::Char(';')]);
+        assert_eq!(names(&a)[1], ((0, 24), "b.wav".into(), 24_100, 168_000, 144));
+        assert!(a.status_text().is_some_and(|s| s.starts_with("Take 2 of 2: b.wav")), "{:?}", a.status_text());
+        keys(&mut a, &[Key::Char(';')]);
+        assert_eq!(names(&a)[1].1, "a.wav");
+        keys(&mut a, &[Key::Char(':')]);
+        assert_eq!(names(&a)[1].1, "b.wav");
+        assert_eq!(names(&a)[0].1, "a.wav", "the first part stays");
+        // The first part from take b keeps playing on into the second.
+        a.clip_cursor = (0, 0);
+        keys(&mut a, &[Key::Char(';')]);
+        assert_eq!(names(&a)[0], ((0, 0), "b.wav".into(), 100, 24_146, 0));
+        assert!(frame(&a).row_text(1).contains("· take 2 of 2"), "{}", frame(&a).row_text(1));
+        keys(&mut a, &[Key::Char('u')]);
+        // Each an undo step.
+        keys(&mut a, &[Key::Char('u'), Key::Char('u'), Key::Char('u'), Key::Char('u')]);
+        assert_eq!(names(&a), [((0, 0), "a.wav".into(), 0, 192_000, 0)]);
+        // Not at the clip's start, nor in a fade.
+        a.clip_cursor = (0, 0);
+        keys(&mut a, &[Key::Char('|')]);
+        assert_eq!(a.status_text(), Some("Split where the clip plays, after its start: move the cursor into it"));
+        let mut clips = a.project.tracks[0].clips.to_vec();
+        clips[0].fade_in = 48_000;
+        a.project.tracks[0].clips = clips.into();
+        a.clip_cursor = (0, 24);
+        keys(&mut a, &[Key::Char('|')]);
+        assert_eq!(a.status_text(), Some("Split outside the clip's fades: shorten them first"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_takes_that_hold_the_whole_span_are_taken() {
+        let dir = std::env::temp_dir().join(format!("tinvo-comp-short-{}", std::process::id()));
+        let mut a = comp_app(&dir);
+        // Take b shorter than the clip: no other take holds it.
+        let mut takes = a.project.tracks[0].takes.to_vec();
+        takes[1].len = 1000;
+        a.project.tracks[0].takes = takes.into();
+        keys(&mut a, &[Key::Char(';')]);
+        assert_eq!(a.status_text(), Some("No other take holds the whole of this clip"));
+        // With no takes at all, it says how to make one.
+        a.project.tracks[0].takes = Arc::new([]);
+        keys(&mut a, &[Key::Char(';')]);
+        assert!(a.status_text().is_some_and(|s| s.starts_with("This track has no takes")));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

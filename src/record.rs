@@ -387,6 +387,12 @@ pub fn heard_near(
 
 /// The first `<dir>/<stem>-<take>-NN.wav` that does not exist yet.
 pub fn next_take_path(dir: &Path, stem: &str, take: &str) -> PathBuf {
+    next_take_path_except(dir, stem, take, |_| false)
+}
+
+/// [`next_take_path`], passing over the paths `taken` says are taken
+/// (a project still names them, though their files are gone).
+pub fn next_take_path_except(dir: &Path, stem: &str, take: &str, taken: impl Fn(&Path) -> bool) -> PathBuf {
     let clean = |s: &str| -> String {
         let c: String = s.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
         if c.is_empty() { "take".into() } else { c }
@@ -394,7 +400,7 @@ pub fn next_take_path(dir: &Path, stem: &str, take: &str) -> PathBuf {
     let (stem, take) = (clean(stem), clean(take));
     (1..)
         .map(|n| dir.join(format!("{stem}-{take}-{n:02}.wav")))
-        .find(|p| !p.exists())
+        .find(|p| !p.exists() && !taken(p))
         .expect("some take number is free")
 }
 

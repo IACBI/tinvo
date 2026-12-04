@@ -917,8 +917,10 @@ fn clips() -> usize {
             5 => Command::Edit(Edit::SetTempo(90.0 + (k % 60) as f32)),
             6 if k % 2 == 0 => Command::Stop,
             6 => Command::StopAudioTake((k % 5) as u16 + 1),
-            7 if k % 3 == 0 => Command::RecordAudio { id: (k % 5) as u16 + 1, entry: (k % 3) as u16, count_in: None },
-            7 if k % 3 == 1 => Command::RecordAudio { id: 9, entry: 0, count_in: Some((1, 4, 24)) },
+            7 if k % 3 == 0 => {
+                Command::RecordAudio { id: (k % 5) as u16 + 1, entry: (k % 3) as u16, end: None, count_in: None }
+            }
+            7 if k % 3 == 1 => Command::RecordAudio { id: 9, entry: 0, end: None, count_in: Some((1, 4, 24)) },
             7 => Command::PlaySong { entry: (k % 3) as u16 },
             _ => Command::Edit(Edit::SetPatternLength { pattern: 0, len: 4 + (k % 13) as u8 }),
         };

@@ -841,4 +841,17 @@ mod tests {
         );
         assert_eq!(update_text("[keys]\n", &new).unwrap(), "[keys]\n\n[options]\nround_trip = 9.75\n");
     }
+
+    #[test]
+    fn a_file_giving_the_comp_keys_away_still_loads() {
+        // Written before the clip view could split and take: ':' and '|'
+        // went to actions that work beside it (';' was the inserts' already).
+        let s = parse("[keys]\nredo = :\nleft = | left\n").unwrap();
+        for a in [Action::ClipSplit, Action::TakePrev] {
+            assert!(s.keys.keys(a).is_empty(), "{a:?} yields its key");
+        }
+        assert_eq!(s.keys.keys(Action::Redo), [crate::tui::Key::Char(':')]);
+        let d = Settings::default();
+        assert_eq!(d.keys.keys(Action::TakeNext), [crate::tui::Key::Char(';')]);
+    }
 }

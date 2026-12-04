@@ -704,7 +704,7 @@ Done: files over 2^22 values stream, each clip keeping its first 65,536 frames i
 
 - Recording onto an audio track while the song plays, with a count-in, the round trip compensated, punch-in over a range, and takes kept per range to build a comp from.
 
-The first half is in: a take onto an audio track while the song plays, counted in, aligned by the round trip `tinvo loopback --save` measures, placed as a clip in place of those starting within it. Still to come: punch-in over a range, and takes kept per range to build a comp from.
+Both halves are in: a take onto an audio track while the song plays, counted in, aligned by the round trip `tinvo loopback --save` measures, placed as a clip in place of those starting within it; punch-in over the loop region after a pre-roll entry (when there is one); takes kept on their track, up to 256 (format 22), and comps built by splitting clips and taking each part from another take, crossfading where they meet.
 
 ## Known limitations of the foundation
 

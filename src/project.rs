@@ -109,7 +109,7 @@ use std::fmt::{self, Write as _};
 use std::path::Path;
 use std::sync::Arc;
 
-pub const FORMAT_VERSION: u32 = 21;
+pub const FORMAT_VERSION: u32 = 22;
 /// Oldest format version this build can read.
 pub const MIN_FORMAT_VERSION: u32 = 1;
 pub const FILE_EXTENSION: &str = "tvo";
@@ -157,6 +157,9 @@ pub struct TrackData {
     /// Audio tracks: their clips, in song order, paths kept as `sample`'s.
     /// Shared, as the history keeps them.
     pub clips: Arc<[ClipData]>,
+    /// An audio track's recorded takes, oldest first: whole, unplayed,
+    /// kept for comping its clips from them.
+    pub takes: Arc<[ClipData]>,
 }
 
 pub use crate::engine::PluginPlace;
@@ -276,6 +279,11 @@ impl TrackData {
         self.clips.iter().map(|c| c.path.as_str())
     }
 
+    /// The files of an audio track's takes, oldest first.
+    pub fn take_paths(&self) -> impl Iterator<Item = &str> {
+        self.takes.iter().map(|c| c.path.as_str())
+    }
+
     /// The engine's list of an audio track's clips, with what `bank` holds
     /// of their files; `None` for a track that has none.
     pub fn clip_list(&self, bank: &ClipBank) -> Option<Box<ClipList>> {
@@ -309,6 +317,7 @@ impl TrackData {
             chain: [const { None }; MAX_SLOTS],
             state: None,
             clips: Arc::new([]),
+            takes: Arc::new([]),
         }
     }
 }
@@ -1112,9 +1121,17 @@ impl Project {
     /// Moves every clip to the entry `to` gives for its own, or removes it
     /// for `None`.
     fn move_clips(&mut self, to: impl Fn(u16) -> Option<u16>) {
+        let moved = |list: &Arc<[ClipData]>| {
+            list.iter()
+                .any(|c| to(c.entry) != Some(c.entry))
+                .then(|| list.iter().filter_map(|c| Some(ClipData { entry: to(c.entry)?, ..c.clone() })).collect())
+        };
         for t in &mut self.tracks {
-            if t.clips.iter().any(|c| to(c.entry) != Some(c.entry)) {
-                t.clips = t.clips.iter().filter_map(|c| Some(ClipData { entry: to(c.entry)?, ..c.clone() })).collect();
+            if let Some(l) = moved(&t.clips) {
+                t.clips = l;
+            }
+            if let Some(l) = moved(&t.takes) {
+                t.takes = l;
             }
         }
     }
@@ -1654,6 +1671,10 @@ impl Project {
                     crate::sample::relativize(&c.path, dir)
                 );
             }
+            for c in t.takes.iter() {
+                let path = crate::sample::relativize(&c.path, dir);
+                let _ = writeln!(s, "take {} {} {} {} {path}", c.entry, c.pulse, c.start, c.len);
+            }
             let _ = writeln!(s, "gain_db {}", t.gain_db);
             let _ = writeln!(s, "pan {}", t.pan);
             let _ = writeln!(s, "mute {}", t.mute);
@@ -1745,6 +1766,7 @@ impl Project {
         // The current track's zones and clips, and where each clip was read.
         let mut zones: Vec<ZoneData> = Vec::new();
         let mut clips: Vec<ClipData> = Vec::new();
+        let mut takes: Vec<ClipData> = Vec::new();
         let mut clip_lines = Vec::new();
 
         for (idx, raw) in text.lines().enumerate() {
@@ -1838,6 +1860,17 @@ impl Project {
                         }
                         clip_lines.push((c.entry, line_no));
                         clips.push(c);
+                    }
+                    "take" if ver >= 22 => {
+                        if t.kind != InstrumentKind::Audio {
+                            return Err(err(format!("a {} track has no takes", t.kind.id())));
+                        }
+                        if takes.len() >= crate::clip::MAX_TAKES {
+                            return Err(err(format!("more than {} takes in a track", crate::clip::MAX_TAKES)));
+                        }
+                        let c = parse_take(rest).map_err(err)?;
+                        clip_lines.push((c.entry, line_no));
+                        takes.push(c);
                     }
                     "gain_db" => t.gain_db = parse_in(rest, &VOLUME).map_err(err)?,
                     "pan" => t.pan = parse_in(rest, &PAN).map_err(err)?,
@@ -2044,6 +2077,7 @@ impl Project {
                         let mut t = current.take().expect("inside a track block");
                         t.zones = std::mem::take(&mut zones).into();
                         t.clips = std::mem::take(&mut clips).into();
+                        t.takes = std::mem::take(&mut takes).into();
                         p.tracks.push(t);
                     }
                     _ => return Err(err(format!("unknown track key '{key}'"))),
@@ -2263,11 +2297,10 @@ impl Project {
         unicode_path(path).map_err(std::io::Error::other)?;
         // Each sample path as it would be written, which a load must take.
         let dir = project_dir(path);
-        for (p, what) in self
-            .tracks
-            .iter()
-            .flat_map(|t| t.sample_paths().map(|p| (p, "sample")).chain(t.clip_paths().map(|p| (p, "clip"))))
-        {
+        for (p, what) in self.tracks.iter().flat_map(|t| {
+            let clips = t.clip_paths().map(|p| (p, "clip")).chain(t.take_paths().map(|p| (p, "take")));
+            t.sample_paths().map(|p| (p, "sample")).chain(clips)
+        }) {
             let written = crate::sample::relativize(p, dir.as_deref());
             if let Some(why) = crate::sample::unwritable(&written) {
                 let shown = crate::tui::printable_line(&written);
@@ -2399,6 +2432,9 @@ impl Project {
             }
             if !t.clips.is_empty() {
                 t.clips = t.clips.iter().map(|c| ClipData { path: resolve(&c.path), ..c.clone() }).collect();
+            }
+            if !t.takes.is_empty() {
+                t.takes = t.takes.iter().map(|c| ClipData { path: resolve(&c.path), ..c.clone() }).collect();
             }
         }
         Ok(p)
@@ -2811,6 +2847,36 @@ fn parse_clip(rest: &str) -> Result<ClipData, String> {
     };
     match c.problem() {
         Some(why) => Err(why),
+        None => Ok(c),
+    }
+}
+
+/// A take line: `<entry> <pulse> <start> <frames> <path>`.
+fn parse_take(rest: &str) -> Result<ClipData, String> {
+    const FORM: &str = "expected 'take <entry> <pulse> <start> <frames> <path>'";
+    let mut left = rest;
+    let mut f = [""; 4];
+    for slot in &mut f {
+        let (word, after) = left.split_once(char::is_whitespace).ok_or(FORM)?;
+        *slot = word;
+        left = after.trim_start();
+    }
+    if left.is_empty() {
+        return Err(FORM.into());
+    }
+    if left.len() > crate::sample::MAX_PATH_BYTES {
+        return Err(format!("a take path is at most {} bytes long", crate::sample::MAX_PATH_BYTES));
+    }
+    let entry: u16 = parse_num(f[0])?;
+    if usize::from(entry) >= MAX_SONG {
+        return Err(format!("a song has at most {MAX_SONG} entries"));
+    }
+    let c = ClipData {
+        start: parse_num(f[2])?,
+        ..ClipData::new(left.to_string(), entry, parse_num(f[1])?, parse_num(f[3])?)
+    };
+    match c.problem() {
+        Some(why) => Err(why.replace("clip", "take")),
         None => Ok(c),
     }
 }
@@ -4745,13 +4811,63 @@ pattern_division A 1/8
         let file = dir.join("song.tvo");
         p.save(&file).unwrap();
         let text = std::fs::read_to_string(&file).unwrap();
-        assert!(text.starts_with("tinvo 21\n"), "{text}");
+        assert!(text.starts_with(&format!("tinvo {FORMAT_VERSION}\n")), "{text}");
         assert!(text.contains("\nclip 0 0 0 1048576 0 0 0 takes/vocal 1.wav\n"), "{text}");
         assert!(text.contains(&format!("\nclip 1 95 480 96000 -3.5 64 2000 {outside}\n")), "{text}");
         let back = Project::load(&file).unwrap();
         assert_eq!(std::path::Path::new(&back.tracks[t].clips[0].path), std::path::Path::new(&inside));
         assert_eq!(back.tracks[t].clips[1], late);
         assert_eq!(Project::from_text(&p.to_text()).unwrap(), p);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn takes_round_trip_in_format_22_and_move_with_their_entries() {
+        let dir = std::env::temp_dir().join(format!("tinvo-takes-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let inside = dir.join("takes").join("vox 2.wav").to_string_lossy().into_owned();
+        let mut p = Project::new();
+        for i in 0..3 {
+            p.apply(Edit::InsertSongEntry { index: i, pattern: 0 }).unwrap();
+        }
+        p.apply(Edit::AddTrack(InstrumentKind::Audio)).unwrap();
+        // Takes on a track that plays no clip: their paths still resolve.
+        let takes = vec![
+            ClipData { start: 300, ..ClipData::new(inside.clone(), 1, 0, 5000) },
+            ClipData { start: 12, ..ClipData::new(inside.clone(), 1, 0, 4000) },
+            ClipData::new(inside.clone(), 2, 24, 100),
+        ];
+        p.tracks[0].takes = takes.clone().into();
+        let file = dir.join("song.tvo");
+        p.save(&file).unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("\ntake 1 0 300 5000 takes/vox 2.wav\ntake 1 0 12 4000 takes/vox 2.wav\n"), "{text}");
+        let back = Project::load(&file).unwrap();
+        assert_eq!(back.tracks[0].takes.len(), 3);
+        assert_eq!(std::path::Path::new(&back.tracks[0].takes[0].path), std::path::Path::new(&inside));
+        assert_eq!(Project::from_text(&p.to_text()).unwrap(), p);
+        // An entry inserted before moves them; the entry removed takes its own.
+        p.apply(Edit::InsertSongEntry { index: 0, pattern: 0 }).unwrap();
+        assert_eq!(p.tracks[0].takes.iter().map(|c| c.entry).collect::<Vec<_>>(), [2, 2, 3]);
+        p.apply(Edit::RemoveSongEntry(2)).unwrap();
+        assert_eq!(p.tracks[0].takes.iter().map(|c| (c.entry, c.pulse)).collect::<Vec<_>>(), [(2, 24)]);
+        // Not before format 22, nor on another kind of track, nor past the song.
+        let audio = |v: u32, kind: &str, body: &str| format!("tinvo {v}\nsong A B\n\ntrack {kind}\n{body}end\n");
+        Project::from_text(&audio(22, "audio", "take 1 0 0 10 a.wav\n")).unwrap();
+        assert!(Project::from_text(&audio(21, "audio", "take 1 0 0 10 a.wav\n")).is_err());
+        let e = Project::from_text(&audio(22, "sampler", "take 0 0 0 10 a.wav\n")).unwrap_err();
+        assert!(e.message.contains("a sampler track has no takes"), "{e:?}");
+        let e = Project::from_text(&audio(22, "audio", "take 5 0 0 10 a.wav\n")).unwrap_err();
+        assert!(e.message.contains("past the end of the song"), "{e:?}");
+        let e = Project::from_text(&audio(22, "audio", "take 0 0 0 0 a.wav\n")).unwrap_err();
+        assert!(e.message.contains("a take is at least one frame long"), "{e:?}");
+        // A take's file is not written over by an export.
+        std::fs::create_dir_all(dir.join("takes")).unwrap();
+        std::fs::write(&inside, b"RIFF").unwrap();
+        assert_eq!(
+            crate::render::check_destination(&back, None, std::path::Path::new(&inside)),
+            Err("is a take the project keeps".into())
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
