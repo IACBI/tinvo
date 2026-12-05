@@ -121,7 +121,7 @@ impl Sink {
             self.frames += 1;
         }
         if !self.buf.is_empty() {
-            self.writer.write(&self.buf)?;
+            self.writer.write(&self.buf).map_err(|e| self.writer.kept_error(&e))?;
         }
         Ok(self.frames >= MAX_FRAMES as u64)
     }
@@ -131,14 +131,16 @@ impl Sink {
     }
 
     /// Writes what is left and completes the file, under a free name if
-    /// its own was taken meanwhile. Returns the frames written and where.
-    pub fn finish(mut self) -> Result<(u64, PathBuf), String> {
+    /// its own was taken meanwhile (and not one `taken` says is). Returns
+    /// the frames written and where. A recording's writer
+    /// ([`FileWriter::keeping`]) keeps what it holds where that fails.
+    pub fn finish(mut self, taken: impl Fn(&Path) -> bool) -> Result<(u64, PathBuf), String> {
         self.drain()?;
         if self.frames == 0 {
-            // Dropping the writer removes its temporary file.
+            self.writer.discard();
             return Err("nothing was recorded".into());
         }
-        let (_, path) = self.writer.finish_new()?;
+        let (_, path) = self.writer.finish_new_except(taken)?;
         Ok((self.frames, path))
     }
 }
@@ -200,7 +202,7 @@ impl Recorder {
         })?;
         let info = stream.info().clone();
         // If the file cannot be created, dropping `stream` stops capture.
-        let writer = FileWriter::create(path, info.channels, info.sample_rate, SampleFormat::Float32)?;
+        let writer = FileWriter::create(path, info.channels, info.sample_rate, SampleFormat::Float32)?.keeping();
         Ok(Self {
             stream: Some(stream),
             sink: Sink::new(rx, writer, info.channels),
@@ -268,7 +270,7 @@ impl Recorder {
     ) -> (Self, Producer<[f32; 2]>, Producer<(Instant, u64)>) {
         let (tx, rx) = spsc::channel::<[f32; 2]>(RING_FRAMES);
         let (times_tx, times_rx) = spsc::channel::<(Instant, u64)>(TIMES_QUEUE);
-        let writer = FileWriter::create(path, channels, sample_rate, SampleFormat::Float32).unwrap();
+        let writer = FileWriter::create(path, channels, sample_rate, SampleFormat::Float32).unwrap().keeping();
         let r = Self {
             stream: None,
             sink: Sink::new(rx, writer, channels),
@@ -298,12 +300,18 @@ impl Recorder {
     }
 
     /// Stops capture and completes the file.
-    pub fn finish(mut self) -> Result<Recording, String> {
+    pub fn finish(self) -> Result<Recording, String> {
+        self.finish_except(|_| false)
+    }
+
+    /// [`Recorder::finish`], the file never going under a name `taken`
+    /// says is taken (a project still names it, though it is gone).
+    pub fn finish_except(mut self, taken: impl Fn(&Path) -> bool) -> Result<Recording, String> {
         // Joining the capture thread first means every frame it pushed is
         // in the ring when the sink drains it.
         // Read once capture has stopped: it may have lost frames up to then.
         let gaps = self.stream.take().map_or(0, InputStream::finish);
-        let (frames, path) = self.sink.finish()?;
+        let (frames, path) = self.sink.finish(taken)?;
         Ok(Recording {
             path,
             frames,
@@ -393,11 +401,19 @@ pub fn next_take_path(dir: &Path, stem: &str, take: &str) -> PathBuf {
 /// [`next_take_path`], passing over the paths `taken` says are taken
 /// (a project still names them, though their files are gone).
 pub fn next_take_path_except(dir: &Path, stem: &str, take: &str, taken: impl Fn(&Path) -> bool) -> PathBuf {
-    let clean = |s: &str| -> String {
-        let c: String = s.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
+    // Short enough that the name fits where a project's does (255 bytes on
+    // most file systems), whatever the project and track are called.
+    let clean = |s: &str, most: usize| -> String {
+        let mut c = String::new();
+        for ch in s.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' }) {
+            if c.len() + ch.len_utf8() > most {
+                break;
+            }
+            c.push(ch);
+        }
         if c.is_empty() { "take".into() } else { c }
     };
-    let (stem, take) = (clean(stem), clean(take));
+    let (stem, take) = (clean(stem, 96), clean(take, 48));
     (1..)
         .map(|n| dir.join(format!("{stem}-{take}-{n:02}.wav")))
         .find(|p| !p.exists() && !taken(p))
@@ -433,7 +449,7 @@ mod tests {
             }
             assert_eq!(meter.dropped.load(Ordering::Relaxed), 0);
             assert!((meter.peak.take() - signal.iter().fold(0.0f32, |m, x| m.max(x.abs()))).abs() < 1e-9);
-            let (frames, wrote) = sink.finish().unwrap();
+            let (frames, wrote) = sink.finish(|_| false).unwrap();
             assert_eq!(frames, 1000);
             // The second take finds the first one's file there and goes
             // beside it.
@@ -469,7 +485,7 @@ mod tests {
         let path = dir.join("none.wav");
         let (_tx, rx) = spsc::channel::<[f32; 2]>(8);
         let sink = Sink::new(rx, FileWriter::create(&path, 2, 48_000, SampleFormat::Float32).unwrap(), 2);
-        assert!(sink.finish().unwrap_err().contains("nothing"));
+        assert!(sink.finish(|_| false).unwrap_err().contains("nothing"));
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "no file and no temporary left");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -539,6 +555,48 @@ mod tests {
         std::fs::write(&first, b"x").unwrap();
         assert_eq!(next_take_path(&dir, "my song", "Vox/1"), dir.join("my_song-Vox_1-02.wav"));
         assert_eq!(next_take_path(&dir, "", ""), dir.join("take-take-01.wav"));
+        // A long project and track name still make a name a file can have.
+        let long = next_take_path(&dir, &"é".repeat(200), &"v".repeat(64));
+        assert!(long.file_name().unwrap().len() <= 160, "{long:?}");
+        std::fs::write(&long, b"x").unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_recording_is_never_deleted_where_it_cannot_be_put_in_place() {
+        let dir = temp_dir("kept");
+        let path = dir.join("take.wav");
+        let tmp_files = || -> Vec<PathBuf> {
+            std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()).filter(|p| p != &path).collect()
+        };
+        // Every name taken: the audio stays in its temporary file, named.
+        let (mut tx, rx) = spsc::channel(64);
+        let w = FileWriter::create(&path, 1, 48_000, SampleFormat::Float32).unwrap().keeping();
+        let sink = Sink::new(rx, w, 1);
+        for _ in 0..10 {
+            tx.push([0.5, 0.0]).unwrap();
+        }
+        let e = sink.finish(|_| true).unwrap_err();
+        let kept = tmp_files();
+        assert_eq!(kept.len(), 1);
+        assert!(e.contains("what was recorded is kept in"), "{e}");
+        assert_eq!(crate::wav::decode(&std::fs::read(&kept[0]).unwrap()).unwrap().samples, vec![0.5; 10]);
+        std::fs::remove_file(&kept[0]).unwrap();
+        // Dropped unfinished, as when the input fails: a whole WAV file.
+        let mut w = FileWriter::create(&path, 1, 48_000, SampleFormat::Float32).unwrap().keeping();
+        w.write(&[0.25; 7]).unwrap();
+        drop(w);
+        let kept = tmp_files();
+        assert_eq!(crate::wav::decode(&std::fs::read(&kept[0]).unwrap()).unwrap().samples, vec![0.25; 7]);
+        std::fs::remove_file(&kept[0]).unwrap();
+        // A name the project still gives a file gone is passed over.
+        std::fs::write(&path, b"theirs").unwrap();
+        let (mut tx, rx) = spsc::channel(64);
+        let w = FileWriter::create(&path, 1, 48_000, SampleFormat::Float32).unwrap().keeping();
+        let sink = Sink::new(rx, w, 1);
+        tx.push([0.5, 0.0]).unwrap();
+        let (_, to) = sink.finish(|p| p == dir.join("take-2.wav")).unwrap();
+        assert_eq!(to, dir.join("take-3.wav"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

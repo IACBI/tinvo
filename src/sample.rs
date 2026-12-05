@@ -419,6 +419,8 @@ pub fn unstorable(path: &str) -> Option<&'static str> {
         Some("A sample path can be at most 4096 bytes long")
     } else if path.contains(['\n', '\r']) {
         Some("A sample path cannot contain line breaks")
+    } else if path.contains('\0') {
+        Some("A sample path cannot contain a NUL character")
     } else if path.split(std::path::is_separator).any(|c| c.trim() != c) {
         Some("A sample path cannot have a folder or file name that starts or ends with whitespace")
     } else {

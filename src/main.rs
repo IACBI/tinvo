@@ -271,10 +271,15 @@ fn cmd_render(args: &[String]) -> Result<(), String> {
     if !errors.is_empty() {
         return Err(format!("cannot load samples:\n  {}", errors.join("\n  ")));
     }
-    // An export reads streamed files itself: no reader thread.
-    let (clips, errors) = project.load_clips(&bank, &tinvo::stream::Streamer::manual());
+    // An export reads streamed files itself: no reader thread, nor heads. A pattern
+    // plays no clip, so needs none of their files.
+    let (clips, errors) =
+        if render::plays_clips(&project, opts.source) { project.load_clips_offline(&bank) } else { Default::default() };
     if !errors.is_empty() {
         return Err(format!("cannot load clips:\n  {}", errors.join("\n  ")));
+    }
+    if let Some(e) = project.short_clip(&clips, render::entries_played(&project, opts.source)) {
+        return Err(e);
     }
     // Every stem's file is checked before the mix is written.
     let out_path = std::path::Path::new(out);
@@ -322,9 +327,19 @@ fn cmd_render(args: &[String]) -> Result<(), String> {
     }
     // The stems go in first, each under a name nothing took meanwhile: one
     // that fails leaves the mix as it was.
+    let named: Vec<_> = project
+        .tracks
+        .iter()
+        .flat_map(|t| t.sample_paths().chain(t.clip_paths()).chain(t.take_paths()))
+        .map(|p| tinvo::fsutil::resolved(std::path::Path::new(p)))
+        .collect();
+    let taken = |p: &std::path::Path| {
+        let p = tinvo::fsutil::resolved(p);
+        named.iter().any(|n| tinvo::fsutil::same_resolved(n, &p))
+    };
     let mut stems_done = Vec::new();
     for (_, file) in files {
-        let (st, to) = file.finish_new()?;
+        let (st, to) = file.finish_new_except(taken)?;
         stems_done.push((to, st));
     }
     let stats = file.finish()?;
@@ -471,6 +486,15 @@ fn cmd_slice(args: &[String]) -> Result<(), String> {
 
 fn cmd_demo(args: &[String]) -> Result<(), String> {
     let [out] = args else { return Err("demo needs exactly one output path".into()) };
+    // Not over a project a session has open: its next save would bring the
+    // old one back, or this would replace what it is about to save.
+    let path = std::path::Path::new(out);
+    // Where a lock cannot be made (a name too long for `.lock`), the demo is
+    // still written, as a save is.
+    let _lock = match tinvo::lock::Lock::acquire(path) {
+        Err(e @ tinvo::lock::Error::Held(_)) => return Err(e.describe(path)),
+        lock => lock.ok(),
+    };
     Project::demo().save(out.as_ref()).map_err(|e| format!("{}: {e}", shown(out)))?;
     println!("Wrote demo project to {}", shown(out));
     Ok(())
@@ -654,8 +678,20 @@ fn cmd_record(args: &[String]) -> Result<(), String> {
     let start = Instant::now();
     let mut peak = 0.0f32;
     while start.elapsed().as_secs_f64() < seconds {
-        if r.drain()? {
-            break;
+        match r.drain() {
+            Ok(true) => break,
+            Ok(false) => {}
+            // What was captured before the input failed is kept.
+            Err(e) => {
+                return Err(match r.finish() {
+                    Ok(rec) => format!(
+                        "{e}; the {:.2} s recorded before are in {}",
+                        rec.seconds(),
+                        shown(&rec.path.display().to_string())
+                    ),
+                    Err(e2) => format!("{e}; {e2}"),
+                });
+            }
         }
         peak = peak.max(r.take_peak());
         std::thread::sleep(Duration::from_millis(20));
@@ -1317,6 +1353,25 @@ mod tests {
         let e = cmd_render(&args(&[&s, &s])).unwrap_err();
         assert!(e.ends_with("is not a .wav or .mid file"), "{e}");
         assert_eq!(std::fs::read(&song).unwrap(), before);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn demo_writes_over_no_project_a_session_has_open() {
+        let dir = std::env::temp_dir().join(format!("tinvo-cli-demo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let song = dir.join("song.tvo");
+        std::fs::write(&song, "tinvo 22\n").unwrap();
+        let s = song.display().to_string();
+        let held = tinvo::lock::Lock::acquire(&song).unwrap();
+        let e = cmd_demo(&args(&[&s])).unwrap_err();
+        assert!(e.contains("open in another TINVO session"), "{e}");
+        assert_eq!(std::fs::read(&song).unwrap(), b"tinvo 22\n");
+        drop(held);
+        cmd_demo(&args(&[&s])).unwrap();
+        assert!(Project::load(&song).is_ok());
+        assert!(!tinvo::lock::path_for(&song).unwrap().exists(), "its lock goes with it");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
