@@ -338,6 +338,19 @@ impl TrackMeta {
     }
 }
 
+/// Every file `project` names: samples, clips and takes.
+fn files_of(project: &Project) -> Vec<String> {
+    let mut files: Vec<String> = project
+        .tracks
+        .iter()
+        .flat_map(|t| t.sample_paths().chain(t.clip_paths()).chain(t.take_paths()))
+        .map(str::to_string)
+        .collect();
+    files.sort_unstable();
+    files.dedup();
+    files
+}
+
 /// What lives outside the [`Edit`] stream: each track's name and samples,
 /// each group's name, the song's markers and the plugins' states.
 #[derive(Clone, Debug, PartialEq)]
@@ -988,6 +1001,9 @@ pub struct App {
     pub autosave: Autosave,
     /// A failed autosave was reported; stays quiet until one succeeds.
     autosave_failed: bool,
+    /// The files the project's saved file plays (as opened or last saved):
+    /// no export or save writes over them, as opening it again plays them.
+    saved_files: Vec<String>,
     /// Keeps other sessions off the project; `None` where it could not be
     /// taken (and in tests until a save takes one).
     lock: Option<Lock>,
@@ -1291,6 +1307,7 @@ impl App {
                 t.steps.iter().flatten().flatten().next().copied().unwrap_or(Step::new(t.kind.default_note(), 100, 1))
             })
             .collect();
+        let saved_files = files_of(&project);
         Self {
             project,
             path,
@@ -1298,6 +1315,7 @@ impl App {
             revision: 0,
             autosave: Autosave::default(),
             autosave_failed: false,
+            saved_files,
             lock: None,
             track: 0,
             step: 0,
@@ -1591,19 +1609,22 @@ impl App {
             _ => std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
         };
         let stem = self.path.as_ref().and_then(|p| p.file_stem()).map_or("untitled".into(), |s| s.to_string_lossy());
-        // Not a name the project or its history still gives a clip or take
-        // whose file is gone: undo would bring it back on the new audio.
-        // Compared without case, as some file systems do.
-        let fold = |s: &str| s.to_lowercase();
-        let mut names: std::collections::HashSet<String> =
-            self.project.tracks.iter().flat_map(|t| t.clip_paths().chain(t.take_paths())).map(fold).collect();
-        for c in self.undo.iter().chain(&self.redo) {
-            for m in c.meta_before.tracks.iter().chain(&c.meta_after.tracks) {
-                names.extend(m.clips.iter().chain(m.takes.iter()).map(|c| fold(&c.path)));
-            }
+        record_mod::next_take_path_except(&dir, &stem, &self.project.tracks[self.track].name, self.named_files())
+    }
+
+    /// Whether a path leads where a file the project, its saved file or its
+    /// history names is, or was: a recording put there would play in its
+    /// place once undo brings it back, or the project is opened again.
+    fn named_files(&self) -> impl Fn(&Path) -> bool + use<> {
+        let mut files = self.kept_files();
+        files.extend(files_of(&self.project));
+        files.sort_unstable();
+        files.dedup();
+        let keys: Vec<PathBuf> = files.iter().map(|f| crate::fsutil::resolved(Path::new(f))).collect();
+        move |p: &Path| {
+            let p = crate::fsutil::resolved(p);
+            keys.iter().any(|k| crate::fsutil::same_resolved(k, &p))
         }
-        let named = |p: &Path| names.contains(&fold(&sample_mod::absolute(&p.to_string_lossy()).to_string_lossy()));
-        record_mod::next_take_path_except(&dir, &stem, &self.project.tracks[self.track].name, named)
     }
 
     /// Records a take onto the selected audio track: the input opens, the
@@ -1776,7 +1797,7 @@ impl App {
             Some(Some((s.heard(&take.recorder, a)?, s.heard(&take.recorder, b)?, b - a)))
         });
         let why = why.map_or(String::new(), |w| format!("{w}; "));
-        let rec = match take.recorder.finish() {
+        let rec = match take.recorder.finish_except(self.named_files()) {
             Ok(r) => r,
             Err(e) => return self.set_status(format!("Recording stopped: {why}{e}")),
         };
@@ -1919,7 +1940,7 @@ impl App {
         }
         let Some(take) = self.take.take() else { return };
         let why = why.map_or(String::new(), |w| format!("{w}; "));
-        let rec = match take.recorder.finish() {
+        let rec = match take.recorder.finish_except(self.named_files()) {
             Ok(r) => r,
             Err(e) => {
                 self.set_status(format!("Recording stopped: {why}{e}"));
@@ -4627,8 +4648,7 @@ impl App {
                         } else {
                             render::check_length(&self.project, &self.export_options(), self.export_format).is_err()
                         };
-                        let refused =
-                            render::check_destination(&self.project, self.path.as_deref(), &path).is_err() || too_long;
+                        let refused = self.check_destination(&path).is_err() || too_long;
                         if std::fs::symlink_metadata(&path).is_err() {
                             // A file another program puts there meanwhile is
                             // kept: the export takes the next free name.
@@ -7197,6 +7217,7 @@ impl App {
                     ),
                     (None, None) => format!("Saved {}", path.display()),
                 });
+                self.saved_files = files_of(&self.project);
                 self.path = Some(path);
                 // The old project is let go of even if the new one could
                 // not be locked.
@@ -7208,12 +7229,43 @@ impl App {
         }
     }
 
+    /// The files the undo history or the project's saved file still play,
+    /// besides those the project does: nothing is written over them.
+    fn kept_files(&self) -> Vec<String> {
+        // Steps share their tracks' lists: each list is gone through once.
+        let mut lists = std::collections::HashSet::new();
+        let mut files: std::collections::HashSet<&str> = self.saved_files.iter().map(String::as_str).collect();
+        for c in self.undo.iter().chain(&self.redo) {
+            for m in c.meta_before.tracks.iter().chain(&c.meta_after.tracks) {
+                files.extend(m.sample.as_deref());
+                if lists.insert(Arc::as_ptr(&m.zones).cast::<()>()) {
+                    files.extend(m.zones.iter().map(|z| z.path.as_str()));
+                }
+                for l in [&m.clips, &m.takes] {
+                    if lists.insert(Arc::as_ptr(l).cast::<()>()) {
+                        files.extend(l.iter().map(|c| c.path.as_str()));
+                    }
+                }
+            }
+        }
+        files.into_iter().map(str::to_string).collect()
+    }
+
+    /// Why an export to `path` is refused, if it is
+    /// ([`render::check_destination_keeping`]).
+    fn check_destination(&self, path: &Path) -> Result<(), String> {
+        let kept = self.kept_files();
+        render::check_destination_keeping(&self.project, self.path.as_deref(), path, kept.iter().map(String::as_str))
+    }
+
     /// Why saving to `path` is refused, if it is: a file the project needs,
     /// a project another session has open, or one with the autosave of a
     /// session that did not end, which saving would delete. Otherwise the
     /// lock taken when `moving` there, or why it could not be taken.
     fn save_check(&self, path: &Path, moving: bool) -> Result<(Option<Lock>, Option<String>), String> {
-        render::check_overwrite(&self.project, None, path).map_err(|e| format!("{} {e}", path.display()))?;
+        let kept = self.kept_files();
+        render::check_overwrite_keeping(&self.project, None, path, kept.iter().map(String::as_str))
+            .map_err(|e| format!("{} {e}", path.display()))?;
         if !moving {
             return Ok((None, None));
         }
@@ -7226,7 +7278,7 @@ impl App {
         };
         // This session's own autosave is replaced by the save, as always.
         let other = autosave::path_for(Some(path)).filter(|a| self.autosave.path() != Some(a.as_path()));
-        if other.is_some_and(|a| std::fs::symlink_metadata(a).is_ok()) {
+        if other.is_some() && autosave::pending(path) {
             let name = path.display();
             return Err(format!(
                 "{name} has an autosave of a session that did not end; open {name} to recover it first"
@@ -7277,7 +7329,7 @@ impl App {
 
     fn export(&mut self, path: &Path, replace: bool) {
         let failed = self.sync_states();
-        if let Err(e) = render::check_destination(&self.project, self.path.as_deref(), path) {
+        if let Err(e) = self.check_destination(path) {
             return self.set_status(format!("Not exported: {} {e}", path.display()));
         }
         if crate::smf::is_midi_path(path) {
@@ -7329,13 +7381,23 @@ impl App {
                 None => return self.set_status(format!("Not exported: {}", self.plugins.why_no_catalog())),
             }
         };
-        let missing =
-            self.project.tracks.iter().flat_map(TrackData::clip_paths).find(|p| !self.clip_bank.contains_key(*p));
-        if let Some(p) = missing {
-            return self.set_status(format!(
-                "Not exported: the clip file {p} is missing; put it back and open the project again"
-            ));
+        if render::plays_clips(&self.project, opts.source) {
+            let missing =
+                self.project.tracks.iter().flat_map(TrackData::clip_paths).find(|p| !self.clip_bank.contains_key(*p));
+            if let Some(p) = missing {
+                return self.set_status(format!(
+                    "Not exported: the clip file {p} is missing; put it back and open the project again"
+                ));
+            }
+            if let Some(e) =
+                self.project.short_clip(&self.clip_bank, render::entries_played(&self.project, opts.source))
+            {
+                return self.set_status(format!("Not exported: {e}"));
+            }
         }
+        // A file another program puts at the name meanwhile is kept: the
+        // export takes the next free name the project does not give a file.
+        let named = self.named_files();
         let started = Instant::now();
         let samples = self.track_samples();
         let mut meter = ExportMeter::new(self.sample_rate);
@@ -7360,7 +7422,8 @@ impl App {
                     meter.push(b);
                     file.write(b)
                 })?;
-            let (stats, to) = if replace { (file.finish()?, path.to_path_buf()) } else { file.finish_new()? };
+            let (stats, to) =
+                if replace { (file.finish()?, path.to_path_buf()) } else { file.finish_new_except(named)? };
             Ok((frames, stats, to))
         });
         self.serve_plugins(asked);
@@ -9530,6 +9593,8 @@ pub unsafe fn run(
             return Err(e.clone());
         }
     }
+    // What the file on disk plays, whatever is recovered over it.
+    let on_disk = files_of(&project);
     let (project, recovered) = match found {
         None => (project, false),
         Some(found) => match &found.project {
@@ -9586,6 +9651,7 @@ pub unsafe fn run(
         // Unsaved until the user saves; the autosave is rewritten from it.
         app.touch();
     }
+    app.saved_files = on_disk;
     app.autosave = match &base {
         Some(b) if !stuck => Autosave::new(Some(b), 0),
         _ => Autosave::default(),
@@ -13568,6 +13634,114 @@ mod tests {
         assert_eq!(a.autosave.path(), None);
         assert!(song.exists());
         assert!(!dir.join("song.tvo.autosave").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn nothing_the_history_or_the_saved_file_plays_is_written_over_nor_recorded_onto() {
+        let dir = std::env::temp_dir().join(format!("tinvo-app-kept-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let take = dir.join("take.wav");
+        wav::write_file(&take, &[0.5; 4800], 1, 48_000, SampleFormat::Float32).unwrap();
+        let before = std::fs::read(&take).unwrap();
+        let mut p = Project::new();
+        p.song = vec![0];
+        let mut a = App::new(p, Some(dir.join("song.tvo")), None, 48_000, "test".into());
+        assert!(a.edit(Edit::AddTrack(InstrumentKind::Audio)));
+        let t = a.track_count() - 1;
+        a.track = t;
+        a.place_clip(t, &take.display().to_string()).unwrap();
+        // Its track removed, undo would bring the clip back.
+        assert!(a.edit(Edit::RemoveTrack(t as u8)));
+        a.export_to(&take);
+        assert!(
+            a.status_text().unwrap().contains("the undo history or the saved project still plays"),
+            "{:?}",
+            a.status_text()
+        );
+        assert_eq!(std::fs::read(&take).unwrap(), before);
+        // Saved with it, and its history gone, the saved file still plays it.
+        let mut saved = Project::new();
+        saved.song = vec![0];
+        saved.apply(Edit::AddTrack(InstrumentKind::Audio)).unwrap();
+        saved.tracks[0].clips = vec![ClipData::new(take.display().to_string(), 0, 0, 4800)].into();
+        let mut a = App::new(saved, Some(dir.join("song.tvo")), None, 48_000, "test".into());
+        assert!(a.edit(Edit::RemoveTrack(0)));
+        a.undo.clear();
+        a.export_to(&take);
+        assert!(a.status_text().unwrap().contains("still plays"), "{:?}", a.status_text());
+        a.save_to(dir.join("song.tvo"));
+        assert!(a.status_text().unwrap().starts_with("Saved"), "{:?}", a.status_text());
+        // Saved without it, it may go.
+        a.export_to(&take);
+        assert!(a.status_text().unwrap().starts_with("Exported"), "{:?}", a.status_text());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_take_is_not_named_as_a_file_the_project_names_though_it_is_gone() {
+        let dir = std::env::temp_dir().join(format!("tinvo-app-take-names-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        let mut p = Project::new();
+        p.song = vec![0];
+        let mut a = App::new(p, Some(dir.join("song.tvo")), None, 48_000, "test".into());
+        assert!(a.edit(Edit::AddTrack(InstrumentKind::Audio)));
+        let t = a.track_count() - 1;
+        a.track = t;
+        let first = a.take_path();
+        // A sampler's sample, spelled another way, gone.
+        assert!(a.edit(Edit::AddTrack(InstrumentKind::Sampler)));
+        let s = a.track_count() - 1;
+        let spelled = dir.join("sub").join("..").join(first.file_name().unwrap());
+        a.project.tracks[s].sample = Some(spelled.display().to_string());
+        let next = a.take_path();
+        assert_ne!(crate::fsutil::resolved(&next), crate::fsutil::resolved(&first));
+        assert!(!next.exists());
+        // Its track removed, the history still names it; then only the
+        // saved file does.
+        assert!(a.edit(Edit::RemoveTrack(s as u8)));
+        assert_eq!(a.take_path(), next);
+        a.undo.clear();
+        a.redo.clear();
+        assert_eq!(a.take_path(), first);
+        a.saved_files = vec![spelled.display().to_string()];
+        assert_eq!(a.take_path(), next);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_pattern_exports_without_clip_files_and_the_song_not_with_one_changed() {
+        let dir = std::env::temp_dir().join(format!("tinvo-app-clip-export-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let take = dir.join("take.wav");
+        wav::write_file(&take, &[0.5; 4800], 1, 48_000, SampleFormat::Float32).unwrap();
+        let mut p = Project::new();
+        p.song = vec![0];
+        let mut a = App::new(p, None, None, 48_000, "test".into());
+        a.export_loops = 1;
+        assert!(a.edit(Edit::AddTrack(InstrumentKind::Audio)));
+        let t = a.track_count() - 1;
+        a.place_clip(t, &take.display().to_string()).unwrap();
+        // Its file changed since: shorter than the clip plays to.
+        let mut c = a.project.tracks[t].clips[0].clone();
+        c.len = 9600;
+        a.project.tracks[t].clips = vec![c.clone()].into();
+        let out = dir.join("out.wav");
+        a.export_source = Source::Song;
+        a.export_to(&out);
+        assert!(a.status_text().unwrap().contains("holds 4800 frames, fewer than"), "{:?}", a.status_text());
+        assert!(!out.exists());
+        // Missing, it stops the song's export, not a pattern's.
+        c.path = dir.join("gone.wav").display().to_string();
+        a.project.tracks[t].clips = vec![c].into();
+        a.export_to(&out);
+        assert!(a.status_text().unwrap().contains("the clip file"), "{:?}", a.status_text());
+        a.export_source = Source::Pattern(0);
+        a.export_to(&out);
+        assert!(a.status_text().unwrap().starts_with("Exported"), "{:?}", a.status_text());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

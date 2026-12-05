@@ -78,10 +78,38 @@ pub struct Found {
 pub fn find(project: Option<&Path>) -> Option<Found> {
     let path = path_for(project)?;
     let meta = std::fs::metadata(&path).ok()?;
-    if !meta.is_file() {
+    if !meta.is_file() || foreign(&path) {
         return None;
     }
     Some(Found { project: Project::load(&path), modified: meta.modified().ok(), path })
+}
+
+/// Whether the file at `path` is a WAV file, as a clip or sample may be
+/// under the autosave's name, or anything else not to be touched (not a
+/// plain file, or not readable): it is neither recovered, set aside,
+/// written over nor deleted. (A damaged autosave is still set aside.)
+fn foreign(path: &Path) -> bool {
+    use std::io::Read;
+    match std::fs::metadata(path) {
+        // A link to a file gone stands for that file.
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return std::fs::symlink_metadata(path).is_ok(),
+        Err(_) => return true,
+        Ok(m) if !m.is_file() => return true,
+        Ok(_) => {}
+    }
+    // Not waiting, were it replaced by a FIFO meanwhile.
+    let Ok(f) = crate::fsutil::open_without_waiting(path) else { return true };
+    if !f.metadata().is_ok_and(|m| m.is_file()) {
+        return true;
+    }
+    let mut head = Vec::with_capacity(4);
+    f.take(4).read_to_end(&mut head).is_err() || head == b"RIFF"
+}
+
+/// Whether an autosave of the project at `project` is there, left by a
+/// session that did not end: not a WAV file under its name.
+pub fn pending(project: &Path) -> bool {
+    path_for(Some(project)).is_some_and(|a| std::fs::symlink_metadata(&a).is_ok() && !foreign(&a))
 }
 
 /// Moves an autosave that cannot be read out of the way, so the next
@@ -153,6 +181,9 @@ impl Autosave {
     pub fn write(&mut self, project: &Project, revision: u64, now: Instant) -> io::Result<()> {
         let Some(path) = &self.path else { return Ok(()) };
         self.last = Some(now);
+        if foreign(path) {
+            return Err(io::Error::other("another file has that name; it is left as it is"));
+        }
         if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
             std::fs::create_dir_all(dir)?;
         }
@@ -174,7 +205,7 @@ impl Autosave {
 
     /// Deletes the autosave file, for a normal end of the session.
     pub fn discard(&mut self) {
-        if let Some(p) = &self.path {
+        if let Some(p) = self.path.as_deref().filter(|p| !foreign(p)) {
             let _ = std::fs::remove_file(p);
         }
         self.last = None;
@@ -287,5 +318,35 @@ mod tests {
         assert_eq!(moved, dir.join("song.tvo.autosave.unreadable"));
         assert!(find(Some(&song)).is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_that_is_not_a_project_under_the_autosave_name_is_left_alone() {
+        let d = temp_dir("foreign");
+        let song = d.join("song.tvo");
+        let a = path_for(Some(&song)).unwrap();
+        // Such as a WAV file a clip plays.
+        let wav = b"RIFF\x24\0\0\0WAVEfmt ".to_vec();
+        std::fs::write(&a, &wav).unwrap();
+        assert!(find(Some(&song)).is_none(), "not offered for recovery nor set aside");
+        let mut s = Autosave::new(Some(&song), 0);
+        assert!(s.write(&Project::default(), 1, Instant::now()).is_err());
+        s.discard();
+        s.saved(&song, 1);
+        assert_eq!(std::fs::read(&a).unwrap(), wav);
+        assert!(!pending(&song));
+        // Nor a folder there.
+        std::fs::remove_file(&a).unwrap();
+        std::fs::create_dir(&a).unwrap();
+        assert!(Autosave::new(Some(&song), 0).write(&Project::default(), 1, Instant::now()).is_err());
+        assert!(!pending(&song));
+        std::fs::remove_dir(&a).unwrap();
+        // A real autosave there is still written, found and deleted.
+        let mut s = Autosave::new(Some(&song), 0);
+        s.write(&Project::default(), 1, Instant::now()).unwrap();
+        assert!(find(Some(&song)).is_some_and(|f| f.project.is_ok()));
+        assert!(pending(&song));
+        s.discard();
+        assert!(!a.exists());
     }
 }

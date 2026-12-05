@@ -1829,8 +1829,8 @@ impl Project {
                         if t.kind != InstrumentKind::Sampler && !table {
                             return Err(err(format!("a {} track has no sample", t.kind.id())));
                         }
-                        if rest.is_empty() {
-                            return Err(err("expected 'sample <path>'".into()));
+                        if rest.is_empty() || rest.contains('\0') {
+                            return Err(err("expected 'sample <path>', without NUL characters".into()));
                         }
                         if rest.len() > crate::sample::MAX_PATH_BYTES {
                             let max = crate::sample::MAX_PATH_BYTES;
@@ -2372,6 +2372,17 @@ impl Project {
     /// ([`crate::clip::cost`]: the files in memory, and the starts of the
     /// clips on streamed ones). Long files are streamed by `streamer`.
     pub fn load_clips_within(&self, budget: usize, streamer: &Streamer) -> (ClipBank, Vec<String>) {
+        self.load_clips_with(budget, streamer, true)
+    }
+
+    /// [`Project::load_clips`] for an offline render, which reads every
+    /// block of a streamed file itself: their heads take nothing.
+    pub fn load_clips_offline(&self, samples: &Bank) -> (ClipBank, Vec<String>) {
+        let used: usize = samples.values().map(|s| s.frames()).sum();
+        self.load_clips_with(crate::sample::PROJECT_FRAMES.saturating_sub(used), &Streamer::manual(), false)
+    }
+
+    fn load_clips_with(&self, budget: usize, streamer: &Streamer, heads: bool) -> (ClipBank, Vec<String>) {
         let (mut bank, mut errors, mut tried) = (ClipBank::new(), Vec::new(), std::collections::HashSet::new());
         let clips = || self.tracks.iter().flat_map(|t| t.clips.iter());
         let mut used = 0;
@@ -2380,10 +2391,10 @@ impl Project {
                 continue;
             }
             let left = budget.saturating_sub(used);
-            match crate::clip::load_within(Path::new(path), left, streamer) {
+            match crate::clip::load_with(Path::new(path), left, streamer, heads) {
                 Ok(a) => {
                     bank.insert(path.to_string(), Arc::new(a));
-                    let now = crate::clip::cost(clips(), &bank);
+                    let now = crate::clip::cost_with(clips(), &bank, heads);
                     if now > budget {
                         bank.remove(path);
                         let shown = crate::fsutil::shown(Path::new(path));
@@ -2396,6 +2407,30 @@ impl Project {
             }
         }
         (bank, errors)
+    }
+
+    /// Why a clip starting before entry `before` plays less of its file
+    /// than it was placed to, if one does: its file as `bank` holds it is
+    /// shorter than the clip reaches (the file was changed since), so the
+    /// clip would be cut short or silent.
+    pub fn short_clip(&self, bank: &ClipBank, before: usize) -> Option<String> {
+        let clips = self.tracks.iter().flat_map(|t| t.clips.iter().map(move |c| (t, c)));
+        // One past its entry's end plays nowhere.
+        let plays = |c: &&ClipData| {
+            self.song.get(usize::from(c.entry)).is_some_and(|&p| u64::from(c.pulse) < self.pattern_pulses(p))
+        };
+        clips.filter(|(_, c)| usize::from(c.entry) < before && plays(c)).find_map(|(t, c)| {
+            let have = bank.get(&c.path)?.frames() as u64;
+            (c.start + c.len > have).then(|| {
+                let shown = crate::fsutil::shown(Path::new(&c.path));
+                format!(
+                    "the clip file {shown} holds {have} frames, fewer than {}'s clip in entry {} plays to ({}); it changed since the clip was placed, so place it again",
+                    t.name,
+                    c.entry + 1,
+                    c.start + c.len
+                )
+            })
+        })
     }
 
     /// The engine's list of each track's clips, with what `bank` holds of
@@ -2803,6 +2838,9 @@ fn parse_zone(rest: &str, ver: u32) -> Result<ZoneData, String> {
         mode: if ver >= 19 { parse_mode(mode)? } else { Mode::Track },
     };
     place.check()?;
+    if left.contains('\0') {
+        return Err("a zone's path holds no NUL character".into());
+    }
     Ok(ZoneData { place, path: left.to_string() })
 }
 
@@ -4872,6 +4910,30 @@ pattern_division A 1/8
     }
 
     #[test]
+    fn an_offline_render_counts_no_heads_of_streamed_files() {
+        let dir = std::env::temp_dir().join(format!("tinvo-proj-offline-heads-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let long = dir.join("long.wav");
+        let frames = (crate::stream::STREAM_VALUES / 2 + 1) as usize;
+        crate::wav::write_file(&long, &vec![0.25; 2 * frames], 2, 48_000, crate::wav::SampleFormat::Pcm16).unwrap();
+        let mut p = Project::new();
+        p.song = vec![0];
+        p.apply(Edit::AddTrack(InstrumentKind::Audio)).unwrap();
+        let path = long.display().to_string();
+        p.tracks[0].clips = (0..3u16)
+            .map(|k| ClipData { start: u64::from(k) * 1000, ..ClipData::new(path.clone(), 0, k * 24, 100) })
+            .collect::<Vec<_>>()
+            .into();
+        // Three heads where two fit: refused live, not offline.
+        let budget = 2 * crate::stream::head_cost(2) + 1;
+        let (bank, errors) = p.load_clips_within(budget, &Streamer::manual());
+        assert!(bank.is_empty() && errors[0].contains("the starts of its clips"), "{errors:?}");
+        let (bank, errors) = p.load_clips_with(budget, &Streamer::manual(), false);
+        assert!(errors.is_empty() && bank.contains_key(&path), "{errors:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_project_holds_only_clips_an_audio_track_can_play() {
         let audio = |body: &str| format!("tinvo 21\nsong A B\n\ntrack audio\n{body}end\n");
         Project::from_text(&audio("clip 0 0 0 10 0 0 0 a.wav\nclip 1 767 5 1 6 1 1 b c.wav\n")).unwrap();
@@ -4887,6 +4949,9 @@ pattern_division A 1/8
             (audio("clip 0 0 0 10 0 11 0 a.wav\n"), "a fade longer than the clip"),
             (audio("clip 0 0 0 10 NaN 0 0 a.wav\n"), "a gain that is no number"),
             (audio("clip 0 0 0 10 0 0 0\n"), "no path"),
+            (audio("clip 0 0 0 10 0 0 0 a\0.wav\n"), "a NUL in a clip's path"),
+            ("tinvo 22\nsong A\n\ntrack audio\ntake 0 0 0 10 a\0.wav\nend\n".into(), "a NUL in a take's path"),
+            ("tinvo 21\nsong A\n\ntrack sampler\nsample a\0.wav\nend\n".into(), "a NUL in a sample's path"),
             (audio("step 0 60 100 1\n"), "a step on an audio track"),
             (audio("midi_out true\n"), "MIDI out on an audio track"),
             (audio("parts A B\n"), "parts on an audio track"),

@@ -67,8 +67,9 @@ impl ClipData {
     pub fn problem(&self) -> Option<String> {
         // As a sample's path: whatever a line holds, with what the project
         // writes checked when it saves.
-        if self.path.is_empty() || self.path.contains(['\n', '\r']) {
-            return Some("a clip's path is one line, not empty".into());
+        // No system opens a path holding a NUL.
+        if self.path.is_empty() || self.path.contains(['\n', '\r', '\0']) {
+            return Some("a clip's path is one line, not empty, without NUL characters".into());
         }
         if self.path.len() > sample::MAX_PATH_BYTES {
             return Some(format!("a clip path is at most {} bytes long", sample::MAX_PATH_BYTES));
@@ -329,13 +330,19 @@ fn overview(channels: &[Vec<f32>]) -> Box<[f32]> {
 /// than [`sample::MAX_FRAMES`] frames. Either way, one with more than two
 /// channels is refused.
 pub fn load_within(path: &Path, max_values: usize, streamer: &Streamer) -> Result<ClipAudio, String> {
+    load_with(path, max_values, streamer, true)
+}
+
+/// [`load_within`], counting a streamed file's heads against `max_values`
+/// only if `heads`: an offline render reads every block itself.
+pub fn load_with(path: &Path, max_values: usize, streamer: &Streamer, heads: bool) -> Result<ClipAudio, String> {
     let fail = |e: &dyn std::fmt::Display| format!("{}: {e}", crate::fsutil::shown(path));
     let mut file = sample::open_plain(path).map_err(|e| fail(&e))?;
     let info = wav::read_info(&mut std::io::BufReader::new(&mut file)).map_err(|e| fail(&e))?;
     if info.frames.saturating_mul(u64::from(info.channels)) > stream::STREAM_VALUES {
         // Refused from its header before it is read through.
         let head = stream::head_cost(usize::from(info.channels).clamp(1, 2));
-        if head > max_values {
+        if heads && head > max_values {
             return Err(fail(&format!(
                 "the start a clip of it keeps in memory ({head} values) is more than the {max_values} left of the {} a project's audio may hold",
                 sample::PROJECT_FRAMES
@@ -350,13 +357,18 @@ pub fn load_within(path: &Path, max_values: usize, streamer: &Streamer) -> Resul
 /// each file in memory once, and each head of a streamed file once (by
 /// file and where in it the clip starts).
 pub fn cost<'a>(clips: impl IntoIterator<Item = &'a ClipData>, bank: &ClipBank) -> usize {
+    cost_with(clips, bank, true)
+}
+
+/// [`cost`], counting the heads of streamed files only if `with_heads`.
+pub fn cost_with<'a>(clips: impl IntoIterator<Item = &'a ClipData>, bank: &ClipBank, with_heads: bool) -> usize {
     let mut files = std::collections::HashSet::new();
     let mut heads = std::collections::HashSet::new();
     let mut total = 0;
     for c in clips {
         let Some(a) = bank.get(&c.path) else { continue };
         if a.stream.is_some() {
-            if heads.insert((c.path.as_str(), c.start)) {
+            if with_heads && heads.insert((c.path.as_str(), c.start)) {
                 total += stream::head_cost(a.channels());
             }
         } else if files.insert(c.path.as_str()) {
