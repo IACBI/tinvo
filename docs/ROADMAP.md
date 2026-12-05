@@ -477,7 +477,7 @@ Known limits (left as they are):
 
 ## More kinds of music
 
-TINVO is at home with pattern-based electronic music: techno, house, electro, synthwave, lo-fi and boom bap, ambient loops. Phase 9 added triplet and 32nd-note grids, time signatures and tempo changes, and Phase 10 live-played parts: recording, the pedal and wheels, MIDI files and MIDI output. The phases below take it further, toward larger arrangements, plugins, sampled instruments and recorded vocals and instruments. Phases 11 to 14 have shipped; Phase 15 is under way. They are ordered so that each builds on the ones before. Like every phase so far, each ends with a usable, tested program and adds no dependency. Sizes are relative.
+TINVO is at home with pattern-based electronic music: techno, house, electro, synthwave, lo-fi and boom bap, ambient loops. Phase 9 added triplet and 32nd-note grids, time signatures and tempo changes, and Phase 10 live-played parts: recording, the pedal and wheels, MIDI files and MIDI output. The phases below take it further, toward larger arrangements, plugins, sampled instruments and recorded vocals and instruments. Phases 11 to 15 have shipped. They are ordered so that each builds on the ones before. Like every phase so far, each ends with a usable, tested program and adds no dependency. Sizes are relative.
 
 ### Phase 11: Mixer (medium) ✅ (0.25.0)
 
@@ -670,27 +670,27 @@ It comes in two parts, each merged on its own, and ships whole with 0.29.0, whic
 - Band-limited by mipmaps: each frame is kept at ten bandwidths (harmonics 1, 2, 4 ... 512), each inverse-transformed (`dsp::fft` gained the inverse) with at least 32 samples per period of its top harmonic, so the images linear interpolation makes stay faint. A pitch blends the two fullest levels below Nyquist, the fuller fading in as it falls, so the brightness never steps. At a steady position, the energy off the built-in tables' harmonics stays more than 70 dB below the whole signal's, measured at 48 kHz at eight pitches from 27 Hz to 11 kHz and three positions of each table; on the high note tested (note 100, the sync table at position 0.9), the PolyBLEP saw folded back over 20 dB more. A position moved fast modulates the partials, and sidebands of those near Nyquist can fold back.
 - Tests: the levels' harmonics and their blending as a pitch glides, a cycle's harmonics read back, frames spread over a long file, the built-in tables' spectra against their shapes, the aliasing of every table from low to high, the position moved by the LFO, the envelope and the wheel, a file table given and handed back, the load as one undo step, the format and fuzzing of tables from every WAV file the fuzzer reads. A bench scenario of both oscillators in unison on a table, the position and pitch swept.
 
-### Phase 15: Audio tracks (large)
+### Phase 15: Audio tracks (large) ✅ (0.30.0)
 
 For vocals, guitars and other live instruments: pop, rock, singer-songwriter.
-- Audio tracks holding clips placed on the song (at a bar and step), apart from patterns, with gain, fades and trims that leave the file untouched.
-- Recording onto an audio track while the song plays, with a count-in, the round trip compensated (as `tinvo loopback` measures it), punch-in over a range, and takes kept per range to build a comp from.
+- Audio tracks holding clips placed on the song (at a song entry and a pulse into it), apart from patterns, with gain, fades and trims that leave the file untouched.
+- Recording onto an audio track while the song plays, with a count-in, the round trip compensated (as `tinvo loopback` measures it), punch-in over a range, and takes kept on the track to build a comp from.
 - Long clips streamed from disk: a reader thread fills buffers ahead of the audio thread, which never touches a file or allocates.
-- A clip view: clips as blocks along the song, one row per track, with a waveform overview in block characters.
+- A clip view: clips as blocks along the song, one row per audio track, with a waveform overview in block characters.
 - Export and stems include audio tracks. A new project format (clip paths stored like sample paths).
 - Not in this phase: time-stretching and pitch correction.
 - Tests: clips on their exact frames, a slow reader making a reported dropout rather than blocking the audio thread, latency compensation measured the way the loopback check measures it, comp edits as undo steps.
 
-It comes in three parts, each merged on its own, in project format 21.
+It came in three parts, each merged on its own, all shipped in 0.30.0: project format 21 brought audio tracks and clips, format 22 the takes kept on them.
 
 #### 15a: Clips in memory
 
-- An audio track (`track audio`) holds up to 256 clips, each at a song entry and a pulse into it, with a trim, a gain and fades. Its files load whole, mono or stereo, against the project's sample budget. It takes no steps, parts, MIDI channel or MIDI out.
+- An audio track (`track audio`) holds up to 256 clips, each at a song entry and a pulse into it, with a trim, a gain and fades. Its files load whole (15b streams the long ones), mono or stereo, against the project's sample budget. It takes no steps, parts, MIDI channel or MIDI out.
 - The engine plays one clip at a time per track, the latest to start, at the file's rate through sinc, from its exact frame at any buffer size, with a 3 ms fade at every cut. Starting partway through the song, or a loop going back, finds the clip where it would be, from the tempo of the entries before.
 - Song entries inserted or removed move the clips, also in the engine's list while it plays. The history restores a track's clips whole, like its zones.
 - Export, stems and `tinvo render` play them; a file a clip plays is never written over.
 - An `audio` bench scenario, with an instruction budget.
-- The clip view: clips as blocks along the song, one row per track, with a waveform overview, a key to add an audio track, and clips placed, moved, trimmed and faded there as undo steps.
+- The clip view: clips as blocks along the song, one row per audio track, with a waveform overview, a key to add an audio track, and clips placed, moved, trimmed and faded there as undo steps.
 
 Both halves are in: the clips in memory, and the clip view (`'`), where clips are placed from WAV files, moved, trimmed, faded and turned up or down at the cursor, each change an undo step (quick repeats on one clip make one).
 
@@ -702,7 +702,7 @@ Done: files over 2^22 values stream, each clip keeping its first 65,536 frames i
 
 #### 15c: Recording
 
-- Recording onto an audio track while the song plays, with a count-in, the round trip compensated, punch-in over a range, and takes kept per range to build a comp from.
+- Recording onto an audio track while the song plays, with a count-in, the round trip compensated, punch-in over a range, and takes kept on the track to build a comp from.
 
 Both halves are in: a take onto an audio track while the song plays, counted in, aligned by the round trip `tinvo loopback --save` measures, placed as a clip in place of those starting within it; punch-in over the loop region after a pre-roll entry (when there is one); takes kept on their track, up to 256 (format 22), and comps built by splitting clips and taking each part from another take, crossfading where they meet.
 

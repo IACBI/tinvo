@@ -56,9 +56,10 @@ USAGE:
     tinvo loopback [AUDIO] [--input NAME] [--save] [--settings FILE]
                                         play five short sweeps on the output and find
                                         them on the input: checks both end to end and
-                                        measures the round-trip latency; --save keeps
-                                        it as the settings' round_trip, which moves
-                                        takes recorded onto audio tracks into time
+                                        measures the round-trip latency (both at one
+                                        rate); --save writes it as round_trip (ms) to
+                                        the settings file, which moves takes recorded
+                                        onto audio tracks into time
     tinvo bench [--check]               time each scenario in 128-frame callbacks; --check
                                         fails when one is over its time budget
     tinvo bench --instructions FILE     count instructions per scenario with Valgrind
@@ -74,7 +75,7 @@ USAGE:
     tinvo plugins [--rescan]            list the CLAP plugins in CLAP's folders and in
                                         CLAP_PATH; files read before are taken from a
                                         cache until they change, unless --rescan
-    tinvo settings [FILE]               check the settings file (keys and colours) and print
+    tinvo settings [FILE]               check the settings file (keys, colours, options) and print
                                         every setting it gives, ready to copy and edit
     tinvo --help | --version
 
@@ -87,9 +88,10 @@ AUDIO:
                                         part of its name; default: the first one)
     --midi-out NAME                     send MIDI-out tracks and the clock to this MIDI
                                         output (Z in the editor; default: none)
-    --input NAME                        record from this audio input (I in the editor;
-                                        default: the system default)
-    --settings FILE                     read keys and colours from FILE instead of the
+    --input NAME                        record from this audio input (I in the editor, into
+                                        a sampler track or onto an audio track; default:
+                                        the system default)
+    --settings FILE                     read the settings from FILE instead of the
                                         settings file (see tinvo settings); the editor's
                                         settings page (F2) writes its changes there
 ";
