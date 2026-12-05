@@ -72,25 +72,27 @@ pub fn same_file(a: &Path, b: &Path) -> bool {
 
 /// [`same_file`] for paths already [`resolved`].
 pub fn same_resolved(a: &Path, b: &Path) -> bool {
-    if cfg!(any(windows, target_os = "macos")) {
-        // As these file systems compare names: each character by its one
-        // upper case form, where it has one (σ, ς and Σ alike; ß as itself).
-        let fold = |p: &Path| -> String {
-            p.to_string_lossy()
-                .chars()
-                .map(|c| {
-                    let mut u = c.to_uppercase();
-                    match (u.next(), u.next()) {
-                        (Some(one), None) => one,
-                        _ => c,
-                    }
-                })
-                .collect()
-        };
-        fold(a) == fold(b)
-    } else {
-        a == b
-    }
+    if cfg!(any(windows, target_os = "macos")) { same_any_case(a, b) } else { a == b }
+}
+
+/// Whether `a` and `b`, [`resolved`], are one path but for case, as
+/// Windows and macOS compare names: each character by its one upper case
+/// form, where it has one (σ, ς and Σ alike; ß as itself). For names to
+/// keep free, as a folder on any system may ignore case.
+pub fn same_any_case(a: &Path, b: &Path) -> bool {
+    let fold = |p: &Path| -> String {
+        p.to_string_lossy()
+            .chars()
+            .map(|c| {
+                let mut u = c.to_uppercase();
+                match (u.next(), u.next()) {
+                    (Some(one), None) => one,
+                    _ => c,
+                }
+            })
+            .collect()
+    };
+    fold(a) == fold(b)
 }
 
 /// Creates a new, empty temporary file in the directory of `path`. Its name

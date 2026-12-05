@@ -1621,9 +1621,11 @@ impl App {
         files.sort_unstable();
         files.dedup();
         let keys: Vec<PathBuf> = files.iter().map(|f| crate::fsutil::resolved(Path::new(f))).collect();
+        // Without case anywhere: the folder may be on a file system that
+        // ignores it.
         move |p: &Path| {
             let p = crate::fsutil::resolved(p);
-            keys.iter().any(|k| crate::fsutil::same_resolved(k, &p))
+            keys.iter().any(|k| crate::fsutil::same_any_case(k, &p))
         }
     }
 
