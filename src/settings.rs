@@ -138,7 +138,11 @@ pub const OPTIONS: [(&str, &[&str], &str); 6] = [
         &["keep", "quantize"],
         "keep: recorded notes keep their timing as micro-timing; quantize: they land on the step",
     ),
-    ("count_in", &["off", "1", "2"], "bars counted in with a click when recording starts from a stop"),
+    (
+        "count_in",
+        &["off", "1", "2"],
+        "bars counted in with a click when recording notes starts from a stop, and before a take onto an audio track",
+    ),
     (
         "midi_clock",
         &["off", "on"],
