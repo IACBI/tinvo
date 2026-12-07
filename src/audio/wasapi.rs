@@ -80,6 +80,15 @@ fn dropped(expected: Option<u64>, position: u64, flags: u32, most: u64) -> u64 {
     expected.map_or(0, |e| position.saturating_sub(e).min(most))
 }
 
+/// Whether a packet after the first says frames were dropped before it that
+/// [`dropped`] does not put back, or not all of: the device's position is
+/// not to be trusted, was not before, went back, or is more than `most` on.
+fn unfilled(expected: Option<u64>, position: u64, flags: u32, most: u64) -> bool {
+    flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY != 0
+        && (flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR != 0
+            || expected.is_none_or(|e| position < e || position - e > most))
+}
+
 /// Where the next packet is expected after one of `frames` at `position`
 /// with `flags`, given where this one was (`expected`): unknown after a
 /// position not to be trusted, and unchanged by an empty packet.
@@ -720,7 +729,7 @@ where
         let mut reported = false;
         // SAFETY: all COM calls follow the documented WASAPI contracts; the
         // objects live (and are released) on this thread.
-        let result = unsafe { capture(device.as_deref(), factory, &stop, report, &mut reported) };
+        let result = unsafe { capture(device.as_deref(), factory, &stop, &health, report, &mut reported) };
         match result {
             Err(e) if !reported => report(Err(e)),
             Err(e) => health.fail(e),
@@ -734,6 +743,7 @@ unsafe fn capture<F, C>(
     id: Option<&str>,
     factory: F,
     stop: &AtomicBool,
+    health: &StreamHealth,
     report: &dyn Fn(Result<InputInfo, String>),
     reported: &mut bool,
 ) -> Result<(), String>
@@ -807,6 +817,7 @@ where
         let mut result = Ok(());
         // Where the last packet ended, in the device's frames.
         let mut expected = None;
+        let mut first = true;
         'run: while !stop.load(Ordering::Acquire) {
             if WaitForSingleObject(event.0, 2000) != WAIT_OBJECT_0 {
                 result = Err("input device stopped responding".to_string());
@@ -828,7 +839,12 @@ where
                     break 'run;
                 }
                 // Up to two seconds' worth: the most the wait above allows.
-                let mut gap = dropped(expected, position, flags, 2 * u64::from(sample_rate)) as usize;
+                let most = 2 * u64::from(sample_rate);
+                let mut gap = dropped(expected, position, flags, most) as usize;
+                if !first && unfilled(expected, position, flags, most) {
+                    health.gap();
+                }
+                first &= frames == 0;
                 expected = next_expected(expected, position, frames, flags);
                 while gap > 0 {
                     let chunk = gap.min(scratch.len() / keep);
@@ -879,6 +895,22 @@ mod tests {
         // Bounded, and never a step back.
         assert_eq!(dropped(Some(0), u64::MAX, GAP, 96_000), 96_000);
         assert_eq!(dropped(Some(2_000), 1_000, GAP, 96_000), 0);
+    }
+
+    #[test]
+    fn a_drop_not_put_back_is_a_gap() {
+        const GAP: u32 = AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY;
+        const BAD: u32 = AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR;
+        // Nothing said to be dropped, or all of it put back.
+        assert!(!unfilled(Some(960), 960, 0, 96_000));
+        assert!(!unfilled(None, 0, BAD, 96_000));
+        assert!(!unfilled(Some(960), 1_440, GAP, 96_000));
+        assert!(!unfilled(Some(0), 96_000, GAP, 96_000));
+        // How much is not known, or more than is put back.
+        assert!(unfilled(Some(960), 1_440, GAP | BAD, 96_000));
+        assert!(unfilled(None, 1_440, GAP, 96_000));
+        assert!(unfilled(Some(960), 480, GAP, 96_000));
+        assert!(unfilled(Some(0), 96_001, GAP, 96_000));
     }
 
     #[test]

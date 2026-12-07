@@ -18,6 +18,10 @@ Author: 𝓐.𝓒.𝓑
 - `tinvo render` no longer counts the starts of streamed clips against the project's budget, as it reads every block itself.
 - A project path holding a NUL character (on a sample, zone, clip or take line) is refused when the project is read, as no system opens it.
 - A WAV file whose extensible format names another codec's GUID is refused, not read as PCM or float.
+- Audio an input lost is noticed on every system: an xrun of the JACK server, a jump in CoreAudio's sample times and a loss WASAPI cannot put a length to now count, as ALSA's overruns did. A take onto an audio track that lost some stays unplaced, `tinvo loopback` asks to try again, and `tinvo record` and a sampler's recording say so.
+- With JACK periods longer than 1024 frames, takes land where they were played: each period (up to 8192 frames) is now timed once, from when it began. Measure the round trip again there (`tinvo loopback --save`): the one saved is too long.
+- A punched-in take no longer plays past the loop region (but for the 3 ms crossfade into a clip after it) where the input's clock runs faster than the output's.
+- An ALSA device another program holds is refused at once; the editor used to wait for it.
 
 ## [0.30.0] - 2026-12-05
 

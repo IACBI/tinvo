@@ -54,7 +54,20 @@ struct AudioQueueBuffer {
 type AudioQueueRef = *mut c_void;
 /// (user data, queue, buffer, start time, packet description count, packet descriptions).
 type InputCallback =
-    unsafe extern "C" fn(*mut c_void, AudioQueueRef, *mut AudioQueueBuffer, *const c_void, u32, *const c_void);
+    unsafe extern "C" fn(*mut c_void, AudioQueueRef, *mut AudioQueueBuffer, *const AudioTimeStamp, u32, *const c_void);
+
+/// CoreAudio's `AudioTimeStamp`.
+#[repr(C)]
+struct AudioTimeStamp {
+    sample_time: f64,
+    host_time: u64,
+    rate_scalar: f64,
+    word_clock_time: u64,
+    smpte_time: [u32; 6],
+    flags: u32,
+    reserved: u32,
+}
+const TIME_STAMP_SAMPLE_TIME_VALID: u32 = 1;
 
 #[link(name = "AudioToolbox", kind = "framework")]
 unsafe extern "C" {
@@ -783,6 +796,9 @@ struct InputState<C> {
     health: Arc<StreamHealth>,
     /// Buffers delivered, for the owning thread to see the queue alive.
     delivered: AtomicU64,
+    /// The sample time the next buffer starts at if no frames are lost;
+    /// the callback's alone.
+    expected: Option<f64>,
 }
 
 /// How long a capture that has delivered buffers may go without one before
@@ -802,7 +818,7 @@ unsafe extern "C" fn captured<C: CaptureCallback>(
     user: *mut c_void,
     queue: AudioQueueRef,
     buffer: *mut AudioQueueBuffer,
-    _start: *const c_void,
+    start: *const AudioTimeStamp,
     _packets: u32,
     _descs: *const c_void,
 ) {
@@ -818,6 +834,18 @@ unsafe extern "C" fn captured<C: CaptureCallback>(
     let samples = (buf.audio_data_byte_size / 4) as usize & !1;
     // SAFETY: the buffer holds `audio_data_byte_size` bytes of stereo f32.
     let data = unsafe { std::slice::from_raw_parts(buf.audio_data as *const f32, samples) };
+    // SAFETY: as above; a field only this callback uses.
+    let expected = unsafe { &mut *ptr::addr_of_mut!((*state).expected) };
+    // SAFETY: the queue passes the buffer's start time, or null. Only the
+    // flags are always set, so each field is read by itself.
+    let at = unsafe {
+        let timed = !start.is_null() && (*start).flags & TIME_STAMP_SAMPLE_TIME_VALID != 0;
+        timed.then(|| (*start).sample_time)
+    };
+    if at.is_some_and(|at| super::skipped(*expected, at)) {
+        health.gap();
+    }
+    *expected = at.or(*expected).map(|at| at + (samples / 2) as f64);
     callback.capture(data);
     // SAFETY: as above; a shared field.
     unsafe { &(*state).delivered }.fetch_add(1, Ordering::Relaxed);
@@ -856,6 +884,7 @@ where
             stopping: AtomicBool::new(false),
             health,
             delivered: AtomicU64::new(0),
+            expected: None,
         }));
         let format = float_stereo(rate);
         let mut queue: AudioQueueRef = ptr::null_mut();
@@ -1043,7 +1072,7 @@ mod tests {
         // Both ends run at the device's own rate, so nothing is resampled.
         assert_eq!(input.info().sample_rate, output.info().sample_rate);
         std::thread::sleep(Duration::from_millis(1500));
-        drop(input);
+        let gaps = input.finish();
         drop(output);
         let got = got.lock().unwrap();
         let first = got.chunks_exact(2).position(|f| f != [0.0, 0.0]).expect("nothing came back through BlackHole");
@@ -1056,5 +1085,6 @@ mod tests {
             let want = ramp(start + i as u64);
             assert_eq!(f, [want, -want], "frame {i} after the first");
         }
+        assert_eq!(gaps, 0, "nothing was lost");
     }
 }

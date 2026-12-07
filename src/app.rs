@@ -5,7 +5,7 @@
 //! change goes through [`App::edit`], which records how to undo it, applies
 //! it to the project and forwards the exact applied edit to the engine.
 
-use crate::audio::{self, AudioCallback, Device, Stream, StreamConfig};
+use crate::audio::{self, AudioCallback, CallbackClock, Device, Stream, StreamConfig};
 use crate::autosave::{self, Autosave};
 use crate::clap::PluginRef;
 use crate::clap::ffi::{CLAP_PARAM_CLEAR_ALL, CLAP_PARAM_CLEAR_AUTOMATIONS};
@@ -278,17 +278,21 @@ struct EngineCallback {
     /// When each buffer was asked for, and the engine's frame at its start,
     /// to put the output on the clock an input's takes are timed by.
     clock: Producer<(Instant, u64)>,
+    began: CallbackClock,
 }
 
 impl AudioCallback for EngineCallback {
     fn begin(&mut self, frames: u32) {
+        self.began.begin();
         self.engine.begin(frames);
     }
 
     fn process(&mut self, out: &mut [f32]) {
         let start = Instant::now();
         // A full ring drops the newest: the UI drains it every frame.
-        let _ = self.clock.push((start, self.engine.now()));
+        if let Some(t) = self.began.tick() {
+            let _ = self.clock.push((t, self.engine.now()));
+        }
         self.engine.process(out);
         let frames = out.len() / 2;
         if frames > 0 {
@@ -1874,6 +1878,13 @@ impl App {
         });
         let whole = boundary.filter(|&full| (full - secs).abs() * f64::from(s.out_rate) <= 2.0);
         let secs = whole.unwrap_or(secs);
+        // A punch lasts no longer than what it punched into, even where the
+        // input's clock, running fast, counted more frames for it.
+        let mut clip = clip;
+        if s.punch.is_some() {
+            let most = (secs * f64::from(rec.sample_rate) + 1e-6).floor().max(1.0);
+            clip.len = clip.len.min(most as u64);
+        }
         let within = |c: &ClipData| in_take(&tl, anchor, secs, f64::from(s.out_rate), c);
         // A clip from before the take that was playing where it ends plays
         // on there again, crossfading in.
@@ -1883,7 +1894,6 @@ impl App {
             None => None,
         };
         let mut clips: Vec<ClipData> = self.project.tracks[t].clips.iter().filter(|c| !within(c)).cloned().collect();
-        let mut clip = clip;
         if let Some(r) = after.filter(|r| clips.iter().all(|c| c.at() != r.at())) {
             clips.insert(clips.partition_point(|c| c.at() < r.at()), r);
         }
@@ -1949,11 +1959,13 @@ impl App {
                 return;
             }
         };
-        let lost = if rec.dropped > 0 {
-            format!(" ({} frames lost: the editor fell behind)", rec.dropped)
-        } else {
-            String::new()
-        };
+        let mut lost = String::new();
+        if rec.dropped > 0 {
+            lost += &format!(" ({} frames lost: the editor fell behind)", rec.dropped);
+        }
+        if rec.gaps > 0 {
+            lost += &format!(" (the input lost frames {} time(s))", rec.gaps);
+        }
         let file = rec.path.display().to_string();
         match take.track {
             Some(t) if load && self.project.tracks.get(t).is_some_and(|t| t.kind == InstrumentKind::Sampler) => {
@@ -9199,7 +9211,14 @@ pub fn start_audio(
             engine.set_clips(track, list);
         }
         engine.attach_streams(streams);
-        EngineCallback { engine, shared: cb_shared, sample_rate: sample_rate as f32, load: 0.0, clock: clock_tx }
+        EngineCallback {
+            engine,
+            shared: cb_shared,
+            sample_rate: sample_rate as f32,
+            load: 0.0,
+            clock: clock_tx,
+            began: CallbackClock::default(),
+        }
     })?;
     let sr = stream.info().sample_rate;
     let link = EngineLink::new(tx, shared).with_retirement(retire_rx, held).with_takes(take_rx).with_clock(clock_rx);
@@ -13640,6 +13659,36 @@ mod tests {
     }
 
     #[test]
+    fn a_callback_filled_in_parts_is_on_the_clock_from_when_it_began() {
+        let shared = Arc::new(Shared::new());
+        let (tx, mut rx) = spsc::channel(16);
+        let mut cb = EngineCallback {
+            engine: Engine::with_edits(48_000.0, &[], shared.clone(), None),
+            shared,
+            sample_rate: 48_000.0,
+            load: 0.0,
+            clock: tx,
+            began: CallbackClock::default(),
+        };
+        let mut out = vec![0.0; 2 * 1024];
+        // Filled at once: each call noted.
+        cb.process(&mut out);
+        cb.process(&mut out);
+        let whole: Vec<_> = std::iter::from_fn(|| rx.pop()).collect();
+        assert_eq!(whole.iter().map(|t| t.1).collect::<Vec<_>>(), [0, 1024]);
+        // In two parts, the second rendered late: noted once, as it began.
+        let began = Instant::now();
+        cb.begin(2048);
+        cb.process(&mut out);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        cb.process(&mut out);
+        let parts: Vec<_> = std::iter::from_fn(|| rx.pop()).collect();
+        assert_eq!(parts.len(), 1);
+        assert_eq!(parts[0].1, 2048);
+        assert!(parts[0].0.duration_since(began) < std::time::Duration::from_millis(10));
+    }
+
+    #[test]
     fn nothing_the_history_or_the_saved_file_plays_is_written_over_nor_recorded_onto() {
         let dir = std::env::temp_dir().join(format!("tinvo-app-kept-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -15291,6 +15340,17 @@ mod tests {
         when: u64,
         during: impl FnOnce(&mut App),
     ) -> (App, u64) {
+        room_take_drifting(name, ready, when, during, 44_100.0)
+    }
+
+    /// [`room_take_with`], the input's clock in truth running at `rate`.
+    fn room_take_drifting(
+        name: &str,
+        ready: impl FnOnce(&mut App),
+        when: u64,
+        during: impl FnOnce(&mut App),
+        rate: f64,
+    ) -> (App, u64) {
         let mut p = Project::new();
         p.song = vec![0, 0];
         p.apply(Edit::AddTrack(InstrumentKind::Audio)).unwrap();
@@ -15319,13 +15379,13 @@ mod tests {
             let mut out = vec![0.0; 2 * 480];
             e.process(&mut out);
             // The input's buffers that have ended by the end of this one.
-            while 0.003 + (delivered + 441) as f64 / 44_100.0 <= (k + 1) as f64 * 0.01 {
+            while 0.003 + (delivered + 441) as f64 / rate <= (k + 1) as f64 * 0.01 {
                 for i in delivered..delivered + 441 {
                     frames_tx.push([i as f32 / 1e6, 0.0]).unwrap();
                 }
                 delivered += 441;
                 let late = if delivered % 5 == 0 { 0.0011 } else { 0.0 };
-                times_tx.push((at(0.003 + delivered as f64 / 44_100.0 + late), delivered)).unwrap();
+                times_tx.push((at(0.003 + delivered as f64 / rate + late), delivered)).unwrap();
             }
             if k == 0 {
                 a.tick();
@@ -15417,6 +15477,19 @@ mod tests {
         keys(&mut a, &[Key::Char('u')]);
         assert_eq!(a.project.tracks[0].clips.len(), 1);
         assert!(a.project.tracks[0].takes.is_empty(), "the take goes with its undo step");
+    }
+
+    #[test]
+    fn a_punch_heard_by_a_fast_clock_still_ends_with_what_it_punched_into() {
+        let punch = |a: &mut App| {
+            a.edit(Edit::InsertSongEntry { index: 2, pattern: 0 });
+            a.edit(Edit::SetLoop(Some((1, 1))));
+        };
+        // 500 ppm fast: 44 frames more than the entry's 2 s hold.
+        let (a, _) = room_take_drifting("fast", punch, 10_000, |_| {}, 44_122.05);
+        let takes = &a.project.tracks[0].takes;
+        assert_eq!(takes.len(), 1, "{:?}", a.status_text());
+        assert_eq!(takes[0].len, 88_200);
     }
 
     /// A punch over the second of three 2 s entries, with a clip from the

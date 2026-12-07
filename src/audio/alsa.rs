@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 
 const SND_PCM_STREAM_PLAYBACK: c_int = 0;
 const SND_PCM_STREAM_CAPTURE: c_int = 1;
+const SND_PCM_NONBLOCK: c_int = 1;
 /// Capture latency; recording does not need it short.
 const CAPTURE_LATENCY_US: c_uint = 100_000;
 /// Native-endian float: the buffers passed are plain `f32`s.
@@ -45,6 +46,7 @@ unsafe extern "C" {
         soft_resample: c_int,
         latency_us: c_uint,
     ) -> c_int;
+    fn snd_pcm_nonblock(pcm: *mut c_void, nonblock: c_int) -> c_int;
     fn snd_pcm_hw_params_malloc(params: *mut *mut c_void) -> c_int;
     fn snd_pcm_hw_params_free(params: *mut c_void);
     fn snd_pcm_hw_params_any(pcm: *mut c_void, params: *mut c_void) -> c_int;
@@ -362,12 +364,19 @@ unsafe fn native_rate(pcm: *mut c_void) -> c_uint {
 unsafe fn open_pcm(name: &str, stream: c_int, latency_us: c_uint) -> Result<(Pcm, c_uint, usize, usize), String> {
     let mut handle = ptr::null_mut();
     let c_name = CString::new(name).map_err(|_| format!("bad ALSA device name '{name}'"))?;
+    // A device another program holds is refused at once: a blocking open
+    // waits until that program lets go of it, the editor with it.
     // SAFETY: valid out-pointer and NUL-terminated device name.
-    let r = unsafe { snd_pcm_open(&mut handle, c_name.as_ptr(), stream, 0) };
+    let r = unsafe { snd_pcm_open(&mut handle, c_name.as_ptr(), stream, SND_PCM_NONBLOCK) };
     if r < 0 {
         return Err(alsa_error(&format!("cannot open ALSA device '{name}'"), r));
     }
     let pcm = Pcm(handle);
+    // SAFETY: `pcm` is an open handle.
+    let r = unsafe { snd_pcm_nonblock(pcm.0, 0) };
+    if r < 0 {
+        return Err(alsa_error("cannot configure ALSA device", r));
+    }
     // SAFETY: `pcm` is an open handle.
     let rate = unsafe { native_rate(pcm.0) };
     // SAFETY: `pcm` is an open handle.

@@ -24,6 +24,7 @@ mod wasapi;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
+use std::time::Instant;
 
 /// Produces audio on the real-time thread. Implementations must not block,
 /// lock or allocate in `process`.
@@ -35,6 +36,42 @@ pub trait AudioCallback: Send + 'static {
     /// `process` that follow fill a part at a time. A backend that fills
     /// each callback in one call need not say so.
     fn begin(&mut self, _frames: u32) {}
+}
+
+/// When device callbacks begin, for an [`AudioCallback`] that puts its
+/// output on a clock: each `process` call, or, once the backend says where
+/// its callbacks begin, only the first call after each.
+#[derive(Debug, Default)]
+pub struct CallbackClock {
+    began: Option<Instant>,
+    parts: bool,
+}
+
+impl CallbackClock {
+    /// To be called from [`AudioCallback::begin`].
+    pub fn begin(&mut self) {
+        self.began = Some(Instant::now());
+        self.parts = true;
+    }
+
+    /// To be called as `process` starts: when the device callback whose
+    /// first frames it renders began; `None` for a later part of one, which
+    /// is rendered at a time that says nothing of when it plays.
+    pub fn tick(&mut self) -> Option<Instant> {
+        match self.began.take() {
+            Some(t) => Some(t),
+            None => (!self.parts).then(Instant::now),
+        }
+    }
+}
+
+/// Whether frames are missing between captured buffers, when one ended at
+/// `expected` and the next starts at `at` (the device's sample times): a
+/// few frames may be rounding, a device loses whole buffers.
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+fn skipped(expected: Option<f64>, at: f64) -> bool {
+    const ROUNDING: f64 = 8.0;
+    expected.is_some_and(|e| at - e > ROUNDING)
 }
 
 /// Facts about an opened output stream.
@@ -134,7 +171,9 @@ impl InputStream {
     }
 
     /// Times capture went on after losing frames, as far as the backend
-    /// can tell (ALSA's overruns; WASAPI fills its gaps with silence).
+    /// can tell: ALSA's overruns, JACK's xruns, jumps in CoreAudio's sample
+    /// times, and what WASAPI says it lost but not how much of (it fills the
+    /// rest with silence).
     pub fn gaps(&self) -> u32 {
         self.health.gaps.load(Ordering::Relaxed)
     }
@@ -235,7 +274,6 @@ impl StreamHealth {
     }
 
     /// Records that capture recovered from losing frames, leaving a gap.
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub(crate) fn gap(&self) {
         self.gaps.fetch_add(1, Ordering::Relaxed);
     }
@@ -553,6 +591,15 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn frames_missing_between_buffers_are_told_from_rounding() {
+        assert!(!skipped(None, 5_000.0), "the first buffer");
+        assert!(!skipped(Some(2_048.0), 2_048.0));
+        assert!(!skipped(Some(2_048.0), 2_048.7));
+        assert!(!skipped(Some(2_048.0), 0.0), "a timeline started again");
+        assert!(skipped(Some(2_048.0), 2_064.0));
+    }
 
     /// Exercises the platform's device listing (with or without devices);
     /// a bad FFI declaration would crash here rather than in the app.
