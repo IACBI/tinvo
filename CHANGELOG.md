@@ -6,11 +6,15 @@ Author: 𝓐.𝓒.𝓑
 
 ## [Unreleased]
 
+## [0.30.1] - 2026-12-07
+
+Fixes from a review of the whole project after 0.30.0. The project format is unchanged (22).
+
 ### Fixed
 - Recordings are never lost to a file name:
   - A take's name is kept short (under 160 bytes) whatever the project and track are called, where a 255-byte name could leave it nowhere to go.
   - It is not a name the project, its saved file or its undo history gives a sample, clip or take whose file is gone, also when that name is spelled another way (`sub/../take.wav`). This also holds for the free name a take goes to when another program took its own meanwhile.
-  - A recording that cannot be put in place, or whose input or disk fails, stays in its temporary file, finished as a WAV file where the disk lets it be, and the message names it. `tinvo record` keeps what it captured before the input failed.
+  - A recording that cannot be put in place, or whose disk fails, stays in its temporary file, finished as a WAV file where the disk lets it be, and the message names it. `tinvo record` keeps what it captured before the input failed.
 - An export or a save writes over no file the undo history or the project's saved file still plays, nor over a sample, clip or take whose file is gone (it may come back), however the path is spelled, also through a link to it. An export or stem whose name another program took meanwhile goes to the next free name none of these has.
 - A WAV file under the autosave's name (`song.tvo.autosave` placed as a clip), or anything there that is not a plain readable file, is never written over, deleted, recovered or set aside, and does not stop a save there as an autosave would.
 - `tinvo demo` writes over no project another session has open under that name.
@@ -33,6 +37,7 @@ Author: 𝓐.𝓒.𝓑
 - The waveform overviews of streamed clip files count against the project's audio budget (one value for each 1024 frames).
 - Song starts count for the work they can take in what the audio thread spends on commands in one callback.
 - `v` opens no piano roll on an audio track, and the key list's fixed keys name `0`, which adds one.
+- README and the usage text say how long a recording may get, when a take is not kept or not placed, which files a project needs beside it, and the ranges of `render`, `slice` and `round_trip`.
 
 ## [0.30.0] - 2026-12-05
 
@@ -692,7 +697,8 @@ A review of the 0.13.0 backends against their documentation and sources (alsa-li
 - `.tvo` project files and WAV export.
 - Command-line tools: `render`, `demo`, `probe` and `bench`.
 
-[Unreleased]: https://github.com/IACBI/tinvo/compare/v0.30.0...HEAD
+[Unreleased]: https://github.com/IACBI/tinvo/compare/v0.30.1...HEAD
+[0.30.1]: https://github.com/IACBI/tinvo/compare/v0.30.0...v0.30.1
 [0.30.0]: https://github.com/IACBI/tinvo/compare/v0.29.1...v0.30.0
 [0.29.1]: https://github.com/IACBI/tinvo/compare/v0.29.0...v0.29.1
 [0.29.0]: https://github.com/IACBI/tinvo/compare/v0.28.1...v0.29.0

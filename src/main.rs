@@ -32,8 +32,10 @@ USAGE:
                                         export WAV (the song if it has entries, else
                                         pattern A); --from alone is that marker's section,
                                         --to stops where its marker starts; --stems also
-                                        writes one file per track outside a group
-                                        and one per group
+                                        writes one file per track heard outside a group
+                                        and one per group heard; 24 bit, 48000 Hz and
+                                        4 loops by default (rates 8000 to 192000, up to
+                                        1000 loops)
     tinvo render PROJECT OUT.mid [--loops N] [--song | --region | --pattern A-P | ...]
                                         export a Standard MIDI File instead (one pass
                                         unless --loops, at most 32)
@@ -42,18 +44,21 @@ USAGE:
     tinvo sfz INSTRUMENT.sfz            check an SFZ instrument: what the sampler plays of
                                         it and what it leaves out (o on a sampler track
                                         imports it)
-    tinvo slice SAMPLE.wav [N | t [S]]  where the slicer cuts a sample: into N equal parts,
-                                        or at its transients with sensitivity S from 0 to
-                                        100 (50 by default; % on a sampler track slices)
+    tinvo slice SAMPLE.wav [N | t [S]]  where the slicer cuts a sample: into N equal parts
+                                        (2 to 64), or at its transients with sensitivity
+                                        S from 0 to 100 (50 by default; % on a sampler
+                                        track slices)
     tinvo demo OUT.tvo                  write the demo project to a file
     tinvo devices                       list the audio output devices
     tinvo midi                          list the MIDI inputs and outputs
     tinvo inputs                        list the audio input devices
     tinvo record OUT.wav [SECONDS] [--input NAME]
                                         record from an audio input (default 5 s) to a
-                                        32-bit float WAV file
-    tinvo probe [AUDIO] [SECONDS]       open the audio device, output silence, report timing
-    tinvo loopback [AUDIO] [--input NAME] [--save] [--settings FILE]
+                                        32-bit float WAV file, up to 2^25 frames (11 min
+                                        39 s at 48 kHz)
+    tinvo probe [--device NAME] [--low-latency] [SECONDS]
+                                        open the audio device, output silence, report timing
+    tinvo loopback [--device NAME] [--low-latency] [--input NAME] [--save] [--settings FILE]
                                         play five short sweeps on the output and find
                                         them on the input: checks both end to end and
                                         measures the round-trip latency (both at one
@@ -86,8 +91,9 @@ AUDIO:
                                         backend supports it (WASAPI, CoreAudio)
     --midi NAME | none                  play from this MIDI input (its id, or a unique
                                         part of its name; default: the first one)
-    --midi-out NAME                     send MIDI-out tracks and the clock to this MIDI
-                                        output (Z in the editor; default: none)
+    --midi-out NAME                     send MIDI-out tracks (and the clock, if midi_clock
+                                        is on) to this MIDI output (Z in the editor;
+                                        default: none)
     --input NAME                        record from this audio input (I in the editor, into
                                         a sampler track or onto an audio track; default:
                                         the system default)

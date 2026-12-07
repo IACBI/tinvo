@@ -207,8 +207,8 @@ actions! {
     FadeInLonger "fade_in_longer" Clips [c(')')] "longer fade-in";
     FadeOutShorter "fade_out_shorter" Clips [c('<')] "shorter fade-out";
     FadeOutLonger "fade_out_longer" Clips [c('>')] "longer fade-out";
-    ClipGainDown "clip_gain_down" Clips [c('-')] "clip gain down 1 dB";
-    ClipGainUp "clip_gain_up" Clips [c('=')] "clip gain up 1 dB";
+    ClipGainDown "clip_gain_down" Clips [c('-')] "clip gain down to the next whole dB";
+    ClipGainUp "clip_gain_up" Clips [c('=')] "clip gain up to the next whole dB";
     ClipZoom "clip_zoom" Clips [c('/')] "column length: 1/32, 1/16, 1/8, 1/4, 1/2, a whole note";
     ClipSplit "clip_split" Clips [c('|')] "split the clip at the cursor's column, the two parts crossfading over 3 ms";
     TakeNext "take_next" Clips [c(';')] "play the same span from the track's next take instead";
