@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use tinvo::app::MidiStart;
-use tinvo::audio::{self, AudioCallback, StreamConfig};
+use tinvo::audio::{self, AudioCallback, CallbackClock, StreamConfig};
 use tinvo::bench;
 use tinvo::dsp::loudness::ExportMeter;
 use tinvo::midi;
@@ -700,12 +700,13 @@ fn cmd_record(args: &[String]) -> Result<(), String> {
     let rec = r.finish()?;
     let peak_db = if peak > 0.0 { format!("{:.1} dBFS", 20.0 * peak.log10()) } else { "silence".into() };
     println!(
-        "Wrote {}: {:.2} s, {} Hz, {} channel(s), peak {peak_db}, {} frames dropped",
+        "Wrote {}: {:.2} s, {} Hz, {} channel(s), peak {peak_db}, {} frames dropped{}",
         shown(&rec.path.display().to_string()),
         rec.seconds(),
         rec.sample_rate,
         rec.channels,
-        rec.dropped
+        rec.dropped,
+        if rec.gaps > 0 { format!("; the input lost frames {} time(s)", rec.gaps) } else { String::new() }
     );
     Ok(())
 }
@@ -917,12 +918,19 @@ fn cmd_loopback(args: &[String]) -> Result<(), String> {
         sweep: Vec<f32>,
         starts: [u64; SWEEPS],
         frame: u64,
+        began: CallbackClock,
         times: spsc::Producer<(Instant, u64)>,
         played: Arc<AtomicU64>,
     }
     impl AudioCallback for Sweeps {
+        fn begin(&mut self, _frames: u32) {
+            self.began.begin();
+        }
+
         fn process(&mut self, out: &mut [f32]) {
-            let _ = self.times.push((Instant::now(), self.frame));
+            if let Some(t) = self.began.tick() {
+                let _ = self.times.push((t, self.frame));
+            }
             for (i, f) in out.chunks_exact_mut(2).enumerate() {
                 let n = self.frame + i as u64;
                 let x = self
@@ -943,7 +951,14 @@ fn cmd_loopback(args: &[String]) -> Result<(), String> {
     let outstream = audio::open_with(&config, move |rate| {
         // Half a second to settle, then the sweeps at the ruler's marks.
         let starts = loopback::offsets(rate).map(|o| u64::from(rate) / 2 + o as u64);
-        Sweeps { sweep: loopback::sweep(rate, LEVEL), starts, frame: 0, times: out_tx, played: p }
+        Sweeps {
+            sweep: loopback::sweep(rate, LEVEL),
+            starts,
+            frame: 0,
+            began: CallbackClock::default(),
+            times: out_tx,
+            played: p,
+        }
     })?;
     let out_info = outstream.info().clone();
     let rate = out_info.sample_rate;
@@ -989,8 +1004,9 @@ fn cmd_loopback(args: &[String]) -> Result<(), String> {
         }
         std::thread::sleep(Duration::from_millis(20));
     }
+    // The input first: closing the output may disturb it.
+    let gaps = instream.finish();
     drop(outstream);
-    drop(instream);
     while let Some(f) = rx.pop() {
         heard[0].push(f[0]);
         heard[1].push(f[1]);
@@ -1005,6 +1021,9 @@ fn cmd_loopback(args: &[String]) -> Result<(), String> {
     let dropped = meter.dropped.load(Ordering::Relaxed);
     if dropped > 0 {
         return Err(format!("{dropped} input frames were lost; try again"));
+    }
+    if gaps > 0 {
+        return Err("the input lost frames; try again".into());
     }
 
     // Where frame 0 of each stream was on the clock: a played frame left

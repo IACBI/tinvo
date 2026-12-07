@@ -36,6 +36,9 @@ const EEXIST: c_int = 17;
 /// Frames per call into TINVO's callbacks; longer JACK periods take
 /// several calls, so the scratch buffer never has to grow.
 const CHUNK: usize = 1024;
+/// As [`CHUNK`], for capture: the longest period jackd and PipeWire run by
+/// default, as one call per period is what puts the input on a clock.
+const CAPTURE_CHUNK: usize = 8192;
 
 unsafe extern "C" {
     fn dlopen(file: *const c_char, mode: c_int) -> *mut c_void;
@@ -45,6 +48,7 @@ unsafe extern "C" {
 
 type ProcessCallback = unsafe extern "C" fn(u32, *mut c_void) -> c_int;
 type ShutdownCallback = unsafe extern "C" fn(*mut c_void);
+type XrunCallback = unsafe extern "C" fn(*mut c_void) -> c_int;
 type MessageFunction = unsafe extern "C" fn(*const c_char);
 
 /// The libjack functions TINVO calls, as declared in `<jack/jack.h>`.
@@ -58,6 +62,7 @@ struct Lib {
     set_process_callback: unsafe extern "C" fn(*mut c_void, ProcessCallback, *mut c_void) -> c_int,
     on_shutdown: unsafe extern "C" fn(*mut c_void, ShutdownCallback, *mut c_void),
     set_sample_rate_callback: unsafe extern "C" fn(*mut c_void, ProcessCallback, *mut c_void) -> c_int,
+    set_xrun_callback: unsafe extern "C" fn(*mut c_void, XrunCallback, *mut c_void) -> c_int,
     port_register: unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char, c_ulong, c_ulong) -> *mut c_void,
     port_get_buffer: PortGetBuffer,
     port_name: unsafe extern "C" fn(*const c_void) -> *const c_char,
@@ -117,6 +122,7 @@ fn load() -> Result<Lib, String> {
             set_process_callback: symbol(handle, c"jack_set_process_callback")?,
             on_shutdown: symbol(handle, c"jack_on_shutdown")?,
             set_sample_rate_callback: symbol(handle, c"jack_set_sample_rate_callback")?,
+            set_xrun_callback: symbol(handle, c"jack_set_xrun_callback")?,
             port_register: symbol(handle, c"jack_port_register")?,
             port_get_buffer: symbol(handle, c"jack_port_get_buffer")?,
             port_name: symbol(handle, c"jack_port_name")?,
@@ -225,6 +231,9 @@ impl Client {
             if (self.lib.set_sample_rate_callback)(self.ptr, on_rate, watch) != 0 {
                 return Err("cannot set the JACK sample rate callback".into());
             }
+            if (self.lib.set_xrun_callback)(self.ptr, on_xrun, watch) != 0 {
+                return Err("cannot set the JACK xrun callback".into());
+            }
             if (self.lib.activate)(self.ptr) != 0 {
                 return Err("cannot activate the JACK client".into());
             }
@@ -245,16 +254,17 @@ impl Drop for Client {
     }
 }
 
-/// What JACK's own threads tell the stream's: the server gone, and the
-/// sample rate it runs at.
+/// What JACK's own threads tell the stream's: the server gone, the sample
+/// rate it runs at, and how often it lost audio.
 struct Watch {
     dead: AtomicBool,
     rate: AtomicU32,
+    xruns: AtomicU32,
 }
 
 impl Watch {
     fn new(rate: u32) -> Arc<Self> {
-        Arc::new(Self { dead: AtomicBool::new(false), rate: AtomicU32::new(rate) })
+        Arc::new(Self { dead: AtomicBool::new(false), rate: AtomicU32::new(rate), xruns: AtomicU32::new(0) })
     }
 }
 
@@ -267,6 +277,12 @@ unsafe extern "C" fn on_shutdown(arg: *mut c_void) {
 unsafe extern "C" fn on_rate(rate: u32, arg: *mut c_void) -> c_int {
     // SAFETY: as above.
     unsafe { &*(arg as *const Watch) }.rate.store(rate, Ordering::Release);
+    0
+}
+
+unsafe extern "C" fn on_xrun(arg: *mut c_void) -> c_int {
+    // SAFETY: as above.
+    unsafe { &*(arg as *const Watch) }.xruns.fetch_add(1, Ordering::AcqRel);
     0
 }
 
@@ -463,7 +479,7 @@ unsafe extern "C" fn capture<C: CaptureCallback>(frames: u32, arg: *mut c_void) 
     };
     let mut done = 0;
     while done < n {
-        let k = (n - done).min(CHUNK);
+        let k = (n - done).min(CAPTURE_CHUNK);
         let buf = &mut state.scratch[..k * 2];
         for i in 0..k {
             buf[2 * i] = left[done + i];
@@ -512,7 +528,7 @@ where
             callback: factory(rate, 2),
             ports,
             port_get_buffer: client.lib.port_get_buffer,
-            scratch: vec![0.0; CHUNK * 2].into_boxed_slice(),
+            scratch: vec![0.0; CAPTURE_CHUNK * 2].into_boxed_slice(),
         }));
         let watch = Watch::new(rate);
         let sources = client.capture_ports();
@@ -522,6 +538,8 @@ where
             }
             Ok(())
         });
+        // Connecting may have made the server miss a cycle.
+        let before = watch.xruns.load(Ordering::Acquire);
         match started {
             Ok(()) => {
                 report(Ok(InputInfo {
@@ -533,6 +551,9 @@ where
                     format: "F32".into(),
                 }));
                 wait(&stop, &watch, &health, rate);
+                for _ in before..watch.xruns.load(Ordering::Acquire) {
+                    health.gap();
+                }
             }
             Err(e) => report(Err(e)),
         }
