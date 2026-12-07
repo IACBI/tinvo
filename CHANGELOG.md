@@ -6,6 +6,9 @@ Author: 𝓐.𝓒.𝓑
 
 ## [Unreleased]
 
+### Added
+- Programs to download with each release, so TINVO no longer has to be built: Windows and Linux on x86-64 and ARM, and one for every Mac, with their checksums and signed proof of which commit they were built from.
+
 ## [0.30.1] - 2026-12-07
 
 Fixes from a review of the whole project after 0.30.0. The project format is unchanged (22).

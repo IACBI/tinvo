@@ -4,6 +4,7 @@
 A keyboard-driven digital audio workstation for the terminal: zero dependencies, real-time safe, offline.
 
 [![CI](https://github.com/IACBI/tinvo/actions/workflows/ci.yml/badge.svg)](https://github.com/IACBI/tinvo/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/IACBI/tinvo)](https://github.com/IACBI/tinvo/releases/latest)
 ![Rust 1.85+](https://img.shields.io/badge/rust-1.85%2B-orange)
 ![Dependencies: 0](https://img.shields.io/badge/dependencies-0-brightgreen)
 ![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS-blue)
@@ -58,12 +59,24 @@ The roadmap is in [docs/ROADMAP.md](docs/ROADMAP.md) and the design is described
 
 ### Requirements
 
-- Rust 1.85 or newer.
-- Linux: the ALSA development package (`libasound2-dev` on Debian/Ubuntu, `alsa-lib-devel` on Fedora). JACK is optional: TINVO uses it when a server (jackd, or PipeWire's JACK) is running and you pick it.
 - Windows 10 or later, or macOS 11 or later. Nothing extra is needed.
+- Linux: the ALSA library, which desktop distributions install (`libasound2` on Debian/Ubuntu, `alsa-lib` on Fedora); the download also needs glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36). JACK is optional: TINVO uses it when a server (jackd, or PipeWire's JACK) is running and you pick it.
+- To build it: Rust 1.85 or newer, and on Linux the ALSA development package (`libasound2-dev`, `alsa-lib-devel`).
 - A terminal of at least 64×16 characters with UTF-8 and ANSI colours (Windows Terminal, any modern Linux or macOS terminal).
 
 ### Installation
+
+Download the file for your system from the [latest release](https://github.com/IACBI/tinvo/releases/latest) and unpack it; there is nothing to install. Run `tinvo` from a terminal in the unpacked folder (`.\tinvo` in PowerShell, `./tinvo` on Linux and macOS).
+
+| System | File |
+|---|---|
+| Windows | `tinvo-VERSION-windows-x86_64.zip`, or `-windows-arm64.zip` on an ARM machine |
+| macOS (Apple silicon and Intel) | `tinvo-VERSION-macos-universal.tar.gz` |
+| Linux | `tinvo-VERSION-linux-x86_64.tar.gz`, or `-linux-arm64.tar.gz` on an ARM machine |
+
+The programs are not signed with a paid certificate, so the first start may be held up. On macOS, run `xattr -d com.apple.quarantine tinvo` in the folder; on Windows, if SmartScreen steps in, choose "More info", then "Run anyway". `SHA256SUMS` lists each file's checksum, and `gh attestation verify FILE --repo IACBI/tinvo` proves that this repository's release workflow built it.
+
+Or build it yourself:
 
 ```bash
 git clone https://github.com/IACBI/tinvo.git
@@ -252,12 +265,24 @@ Yol haritası [docs/ROADMAP.md](docs/ROADMAP.md), mimari [docs/ARCHITECTURE.md](
 
 ### Gereksinimler
 
-- Rust 1.85 veya üstü.
-- Linux: ALSA geliştirme paketi (Debian/Ubuntu'da `libasound2-dev`, Fedora'da `alsa-lib-devel`). JACK isteğe bağlı: bir sunucu (jackd ya da PipeWire'ın JACK'i) çalışıyorsa ve onu seçerseniz TINVO JACK üzerinden çalar.
 - Windows 10 ve üstü ya da macOS 11 ve üstü için ek bir şey gerekmez.
+- Linux: masaüstü dağıtımlarında kurulu gelen ALSA kütüphanesi (Debian/Ubuntu'da `libasound2`, Fedora'da `alsa-lib`); hazır sürüm için ayrıca glibc 2.35 veya üstü (Ubuntu 22.04, Debian 12, Fedora 36). JACK isteğe bağlı: bir sunucu (jackd ya da PipeWire'ın JACK'i) çalışıyorsa ve onu seçerseniz TINVO JACK üzerinden çalar.
+- Kaynaktan derlemek için Rust 1.85 veya üstü, Linux'ta ayrıca ALSA geliştirme paketi (`libasound2-dev`, `alsa-lib-devel`).
 - En az 64×16 karakterlik, UTF-8 ve ANSI renk destekli bir terminal (Windows Terminal ya da güncel herhangi bir Linux/macOS terminali).
 
 ### Kurulum
+
+[Son sürümden](https://github.com/IACBI/tinvo/releases/latest) sisteminize uyan dosyayı indirip açın, kurulum gerekmez. Açtığınız klasörde bir terminalden `tinvo`'yu çalıştırın (PowerShell'de `.\tinvo`, Linux ve macOS'ta `./tinvo`).
+
+| Sistem | Dosya |
+|---|---|
+| Windows | `tinvo-VERSION-windows-x86_64.zip`, ARM bir makinede `-windows-arm64.zip` |
+| macOS (Apple silicon ve Intel) | `tinvo-VERSION-macos-universal.tar.gz` |
+| Linux | `tinvo-VERSION-linux-x86_64.tar.gz`, ARM bir makinede `-linux-arm64.tar.gz` |
+
+Programlar ücretli bir sertifikayla imzalanmadığı için sistem ilk açılışta engelleyebilir. macOS'ta klasörün içinde `xattr -d com.apple.quarantine tinvo` çalıştırın; Windows'ta SmartScreen çıkarsa "Ek bilgi", ardından "Yine de çalıştır" deyin. Dosyaların sağlama toplamları `SHA256SUMS` içinde; `gh attestation verify FILE --repo IACBI/tinvo` da dosyayı bu deponun release workflow'unun derlediğini kanıtlar.
+
+Kendiniz derlemek isterseniz:
 
 ```bash
 git clone https://github.com/IACBI/tinvo.git

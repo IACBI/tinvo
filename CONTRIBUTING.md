@@ -33,6 +33,10 @@ A new editor key is an `Action` in `src/keymap.rs`, with its context and default
 
 If you changed an audio backend, run `tinvo probe` on that platform and say in the pull request what you tested on. Clippy for other platforms can be run with `--target x86_64-unknown-linux-gnu` or `--target aarch64-apple-darwin` once the target is installed with `rustup target add`.
 
+## Releasing
+
+A release is a pull request that sets the version in `Cargo.toml` and dates its section in `CHANGELOG.md`; the release workflow (`.github/workflows/release.yml`) builds and tries the downloads on it. Once it is merged, the tag `vVERSION` on `main` makes the workflow build them again and publish the GitHub release with the changelog's section as its notes.
+
 ## Style
 
 - Comments explain *why*, not *what*. Public items get doc comments.
