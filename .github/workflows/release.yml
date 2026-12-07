@@ -1,0 +1,225 @@
+name: Release
+
+# Builds the programs people download. A version tag publishes them as a
+# GitHub release; a pull request that changes the version or this file only
+# builds and tries them; a manual run adds them to the release of a tag.
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths: [Cargo.toml, .github/workflows/release.yml]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The tag to build, such as v0.30.1
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  version:
+    name: Version
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      ref: ${{ steps.version.outputs.ref }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check the tag against Cargo.toml, the changelog and main
+        id: version
+        env:
+          TAG: ${{ inputs.tag || (github.ref_type == 'tag' && github.ref_name) || '' }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::no version in Cargo.toml"; exit 1; }
+          if [ -n "$TAG" ]; then
+            [ "$TAG" = "v$version" ] || { echo "::error::the tag is not v$version"; exit 1; }
+            git merge-base --is-ancestor HEAD origin/main || { echo "::error::the tag is not on main"; exit 1; }
+            grep -qF "## [$version] - " CHANGELOG.md || { echo "::error::CHANGELOG.md has no $version"; exit 1; }
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          # The commit, so that every job builds the same one.
+          echo "ref=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: ${{ matrix.name }}
+    needs: version
+    runs-on: ${{ matrix.os }}
+    container: ${{ matrix.container }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Built on Debian 12, so the program starts on any distribution
+          # with a glibc as new as the one checked for below.
+          - { name: linux-x86_64, os: ubuntu-24.04, container: "rust:1-bookworm", targets: x86_64-unknown-linux-gnu }
+          - { name: linux-arm64, os: ubuntu-24.04-arm, container: "rust:1-bookworm", targets: aarch64-unknown-linux-gnu }
+          - { name: windows-x86_64, os: windows-latest, targets: x86_64-pc-windows-msvc }
+          - { name: windows-arm64, os: windows-11-arm, targets: aarch64-pc-windows-msvc }
+          - { name: macos-universal, os: macos-latest, targets: aarch64-apple-darwin x86_64-apple-darwin }
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      NAME: tinvo-${{ needs.version.outputs.version }}-${{ matrix.name }}
+      TARGETS: ${{ matrix.targets }}
+      CARGO_PROFILE_RELEASE_STRIP: symbols
+      # The oldest macOS the README promises.
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.version.outputs.ref }}
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add $TARGETS
+      - name: Install ALSA headers
+        if: runner.os == 'Linux'
+        run: apt-get update && apt-get install -y --no-install-recommends libasound2-dev binutils
+      # CI tests x86-64 Linux, x86-64 Windows and arm64 macOS, not these.
+      - name: Test
+        if: endsWith(matrix.name, '-arm64')
+        run: cargo test --release
+      # The C runtime goes into the program, so Windows needs nothing installed.
+      - name: Link the C runtime statically
+        if: runner.os == 'Windows'
+        run: echo "RUSTFLAGS=-C target-feature=+crt-static" >> "$GITHUB_ENV"
+      - name: Build
+        run: |
+          for target in $TARGETS; do
+            cargo build --release --locked --target "$target"
+          done
+      - name: Join the two Macs' programs
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p target/release
+          lipo -create -output target/release/tinvo target/{aarch64,x86_64}-apple-darwin/release/tinvo
+          codesign --force --sign - target/release/tinvo
+          codesign --verify --strict target/release/tinvo
+      - name: Package
+        run: |
+          case "$RUNNER_OS" in
+            Linux) program="target/$TARGETS/release/tinvo" ;;
+            Windows) program="target/$TARGETS/release/tinvo.exe" ;;
+            macOS) program=target/release/tinvo ;;
+          esac
+          mkdir -p "pkg/$NAME/examples" dist
+          cp "$program" README.md CHANGELOG.md LICENSE "pkg/$NAME/"
+          cp examples/showcase.tvo "pkg/$NAME/examples/"
+          if [ "$RUNNER_OS" = Windows ]; then
+            (cd pkg && "$SYSTEMROOT/System32/tar.exe" -a -c -f "../dist/$NAME.zip" "$NAME")
+          elif [ "$RUNNER_OS" = Linux ]; then
+            tar -C pkg --owner=0 --group=0 --numeric-owner -czf "dist/$NAME.tar.gz" "$NAME"
+          else
+            COPYFILE_DISABLE=1 tar -C pkg --uid 0 --gid 0 -czf "dist/$NAME.tar.gz" "$NAME"
+          fi
+          ls -l dist
+      # What a user gets: the archive unpacked somewhere else.
+      - name: Try the package
+        run: |
+          mkdir try && cd try
+          if [ "$RUNNER_OS" = Windows ]; then
+            "$SYSTEMROOT/System32/tar.exe" -x -f "../dist/$NAME.zip"
+          else
+            tar -xzf "../dist/$NAME.tar.gz"
+          fi
+          cd "$NAME"
+          try() {
+            "$@" ./tinvo --version | tr -d '\r' | tee version.txt
+            grep -qxF "tinvo $VERSION" version.txt
+            "$@" ./tinvo render examples/showcase.tvo showcase.wav --loops 1
+            "$@" ./tinvo demo demo.tvo
+            "$@" ./tinvo render demo.tvo demo.wav --loops 1
+            rm -f showcase.wav demo.tvo demo.wav
+          }
+          try
+          if [ "$RUNNER_OS" = macOS ]; then
+            lipo ./tinvo -verify_arch arm64 x86_64
+            try arch -x86_64
+          fi
+      - name: Check what it needs from the system
+        if: runner.os != 'macOS'
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            objdump -p "target/$TARGETS/release/tinvo" | grep NEEDED
+            needs=$(objdump -T "target/$TARGETS/release/tinvo" | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -Vu | tail -n 1)
+            echo "glibc $needs"
+            [ "$(printf '%s\n' "$needs" 2.35 | sort -V | tail -n 1)" = 2.35 ]
+          else
+            ! grep -qai 'vcruntime140' "target/$TARGETS/release/tinvo.exe"
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ env.NAME }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish
+    if: github.event_name != 'pull_request'
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.version.outputs.ref }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Sum the files
+        working-directory: dist
+        run: |
+          [ "$(ls | wc -l)" -eq 5 ]
+          sha256sum tinvo-* > ../SHA256SUMS
+          mv ../SHA256SUMS .
+          cat SHA256SUMS
+      # Signed proof that this workflow built them from this commit:
+      # `gh attestation verify FILE --repo IACBI/tinvo`.
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/tinvo-*
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag="v$VERSION"
+          if gh release view "$tag" > /dev/null 2>&1; then
+            # A file already there is left as it is, and this fails.
+            gh release upload "$tag" dist/*
+          else
+            awk -v head="## [$VERSION] - " 'index($0, "## [") == 1 { on = index($0, head) == 1; next } on' CHANGELOG.md > notes.md
+            [ -s notes.md ]
+            # Published only once every file is up.
+            gh release create "$tag" dist/* --verify-tag --title "TINVO $VERSION" --notes-file notes.md
+          fi
