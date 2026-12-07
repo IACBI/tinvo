@@ -63,6 +63,11 @@ impl ClipData {
         Self { path, entry, pulse, start: 0, len: frames, gain_db: 0.0, fade_in: 0, fade_out: 0 }
     }
 
+    /// Whether it plays the same frames of the same file as `other`.
+    pub fn plays_as(&self, other: &Self) -> bool {
+        (&self.path, self.start, self.len) == (&other.path, other.start, other.len)
+    }
+
     /// What makes it a clip no project may hold, if anything does.
     pub fn problem(&self) -> Option<String> {
         // As a sample's path: whatever a line holds, with what the project
@@ -226,6 +231,21 @@ impl ClipAudio {
     /// streamed its overview, beside which each clip's head counts ([`cost`]).
     pub fn cost(&self) -> usize {
         if self.stream.is_some() { self.overview.len() } else { self.frames * self.count }
+    }
+
+    /// Copies `frames` frames from frame `from` on (all within it) into
+    /// `out`, each channel `stride` values after the one before. Reads a
+    /// streamed file: never on the audio thread.
+    pub fn copy(&self, from: u64, frames: usize, out: &mut [f32], stride: usize) -> Result<(), String> {
+        match &self.stream {
+            Some(s) => s.read(i64::try_from(from).unwrap_or(i64::MAX), frames, out, stride),
+            None => {
+                for (c, out) in self.channels.iter().zip(out.chunks_mut(stride)) {
+                    out[..frames].copy_from_slice(&c.audio()[from as usize..][..frames]);
+                }
+                Ok(())
+            }
+        }
     }
 
     /// The loudest absolute value of frames `from..to`, as the overview has

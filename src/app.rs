@@ -35,6 +35,7 @@ use crate::project::{
 };
 use crate::record::{self as record_mod, Recorder};
 use crate::render::{self, RenderOptions, Source};
+use crate::rework::{self, Work};
 use crate::rt::mailbox::Mailbox;
 use crate::rt::spsc::{self, Consumer, Producer};
 use crate::sample::{self as sample_mod, Bank, Sample};
@@ -746,6 +747,12 @@ pub enum PromptKind {
     /// A WAV file to place on the selected audio track at the clip view's
     /// cursor.
     PlaceClip,
+    /// How long the clip under the clip view's cursor is made.
+    ClipStretch,
+    /// How far its pitch is moved.
+    ClipTranspose,
+    /// The scale it is tuned to.
+    ClipTune,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -887,6 +894,20 @@ struct NoteRecording {
     lost: u32,
     /// [`Shared::layouts_lost`] when the recording started.
     layouts_lost: u32,
+}
+
+/// A clip being reworked into a new file.
+struct Reworking {
+    job: rework::Job,
+    work: Work,
+    /// The clip as it was, and its track, which follows track insertions
+    /// and removals (`None` once that track is gone).
+    clip: ClipData,
+    track: Option<usize>,
+    /// It is the only clip of its track that plays what it plays.
+    only: bool,
+    /// It was asked to stop.
+    stopped: bool,
 }
 
 /// A recording into a sampler track, or onto an audio track.
@@ -1047,6 +1068,9 @@ pub struct App {
     /// The last change to a clip: its track, what it changed and where the
     /// clip now starts. Only a quick repeat on that clip joins its step.
     clip_merge: Option<(usize, u8, (u16, u16))>,
+    reworking: Option<Reworking>,
+    /// What the tune prompt last took, offered again.
+    tune_text: String,
     /// Lane under the cursor in the automation view.
     pub lane: usize,
     /// What the parameter panel shows.
@@ -1338,6 +1362,8 @@ impl App {
             clip_unit: 1,
             clip_pick: None,
             clip_merge: None,
+            reworking: None,
+            tune_text: crate::warp::tune::Tuning::default().text(),
             song_cursor: 0,
             song_row: 0,
             auto_view: false,
@@ -1611,12 +1637,18 @@ impl App {
     /// Where the next take of the selected track goes: beside the project,
     /// or in the working folder.
     fn take_path(&self) -> PathBuf {
-        let dir = match self.path.as_ref().and_then(|p| p.parent()) {
-            Some(d) if !d.as_os_str().is_empty() => d.to_path_buf(),
-            _ => std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
-        };
+        let dir = self.audio_folder();
         let stem = self.path.as_ref().and_then(|p| p.file_stem()).map_or("untitled".into(), |s| s.to_string_lossy());
         record_mod::next_take_path_except(&dir, &stem, &self.project.tracks[self.track].name, self.named_files())
+    }
+
+    /// Where the audio files the editor makes go: beside the project, or
+    /// in the working folder.
+    fn audio_folder(&self) -> PathBuf {
+        match self.path.as_ref().and_then(|p| p.parent()) {
+            Some(d) if !d.as_os_str().is_empty() => d.to_path_buf(),
+            _ => std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+        }
     }
 
     /// Whether a path leads where a file the project, its saved file or its
@@ -2559,6 +2591,18 @@ impl App {
                     // tick, the song still played changed.
                     if let Some(s) = &mut take.song {
                         s.changed |= s.differs(&self.project);
+                    }
+                }
+                if let Some(r) = &mut self.reworking {
+                    r.track = follow_track(r.track, &applied);
+                    match applied {
+                        Edit::InsertSongEntry { index, .. } if r.clip.entry >= index => {
+                            r.clip.entry = r.clip.entry.saturating_add(1);
+                        }
+                        // Gone with its entry: no place of the song.
+                        Edit::RemoveSongEntry(index) if r.clip.entry == index => r.clip.entry = u16::MAX,
+                        Edit::RemoveSongEntry(index) if r.clip.entry > index => r.clip.entry -= 1,
+                        _ => {}
                     }
                 }
                 if let Some(r) = &mut self.note_rec {
@@ -3563,6 +3607,7 @@ impl App {
     pub fn tick(&mut self) {
         self.tick_autosave(Instant::now());
         self.tick_recording();
+        self.tick_rework();
         self.tick_plugins();
         self.tick_streams();
         // A plugin's change that came after a quit with nothing unsaved
@@ -4723,6 +4768,11 @@ impl App {
                     PromptKind::PlaceClip => {
                         if let Err(e) = self.place_clip(self.track, &text) {
                             self.set_status(e);
+                        }
+                    }
+                    PromptKind::ClipStretch | PromptKind::ClipTranspose | PromptKind::ClipTune => {
+                        if let Err(e) = self.rework_clip(kind, &text) {
+                            self.set_status(format!("Cannot do that: {e}"));
                         }
                     }
                     PromptKind::Marker => self.set_marker(&text),
@@ -6603,6 +6653,9 @@ impl App {
             }
             Action::ClipGainDown | Action::ClipGainUp => self.change_clip(Some((Nudge::Gain, a == Action::ClipGainUp))),
             Action::ClipSplit => self.split_clip(),
+            Action::ClipStretch => self.ask_rework(PromptKind::ClipStretch),
+            Action::ClipTranspose => self.ask_rework(PromptKind::ClipTranspose),
+            Action::ClipTune => self.ask_rework(PromptKind::ClipTune),
             Action::TakeNext | Action::TakePrev => self.cycle_take(a == Action::TakeNext),
             _ => return false,
         }
@@ -6657,6 +6710,9 @@ impl App {
             Nudge::Gain => ("clip gain", 5),
         };
         self.set_clips(t, clips, name, Some((kind, before, new.at())));
+        if let Some(r) = self.reworking.as_mut().filter(|r| r.track == Some(t) && r.clip.at() == before) {
+            (r.clip.entry, r.clip.pulse) = new.at();
+        }
         self.clip_pick = Some((t, new.at()));
         // After an end trim, the last column the clip sounds in, which the
         // next clip may take before its end.
@@ -6959,6 +7015,182 @@ impl App {
             Some(e) => format!("No other take holds the whole of this clip that can be used ({e})"),
             None => "No other take holds the whole of this clip".into(),
         });
+    }
+
+    /// The clip under the clip view's cursor, with its track and its audio,
+    /// for a rework; or why there is none.
+    fn clip_to_rework(&self) -> Result<(usize, ClipData, Arc<crate::clip::ClipAudio>), String> {
+        let t = self.clip_track().ok_or("the clips are on audio tracks")?;
+        let k = self.cursor_clip(t, &self.clip_timeline()).ok_or("there is no clip under the cursor")?;
+        let c = self.project.tracks[t].clips[k].clone();
+        let audio = self.clip_bank.get(&c.path).map(Arc::clone);
+        Ok((t, c, audio.ok_or("the clip's file is missing")?))
+    }
+
+    /// Asks how to rework the clip under the clip view's cursor, or stops
+    /// the work going on.
+    fn ask_rework(&mut self, kind: PromptKind) {
+        if let Some(r) = &mut self.reworking {
+            r.stopped = true;
+            r.job.stop();
+            return;
+        }
+        if self.clip_track().is_none() {
+            return self.no_audio_track();
+        }
+        let (_, c, audio) = match self.clip_to_rework() {
+            Ok(clip) => clip,
+            Err(e) => return self.set_status(format!("Cannot do that: {e}")),
+        };
+        let text = match kind {
+            // As long as it is, to be changed.
+            PromptKind::ClipStretch => {
+                let beats = format!("{:.3}", rework::beats(&self.clip_timeline(), &c, &audio));
+                beats.trim_end_matches('0').trim_end_matches('.').to_string()
+            }
+            PromptKind::ClipTune => self.tune_text.clone(),
+            _ => String::new(),
+        };
+        self.mode = Mode::Prompt(kind, text);
+    }
+
+    /// Starts reworking the clip under the clip view's cursor as `text`,
+    /// given to the prompt `kind`, says; [`App::tick_rework`] puts the new
+    /// audio in its place.
+    fn rework_clip(&mut self, kind: PromptKind, text: &str) -> Result<(), String> {
+        let (t, clip, audio) = self.clip_to_rework()?;
+        let len = clipview::played(&clip, &audio);
+        let work = match kind {
+            PromptKind::ClipStretch => {
+                let ratio = rework::Length::parse(text)?.ratio(&self.clip_timeline(), &clip, &audio)?;
+                if (ratio * len as f64).round().max(1.0) as u64 == len {
+                    return Err("the clip is that long already".into());
+                }
+                Work::Stretch(ratio)
+            }
+            PromptKind::ClipTranspose => Work::Transpose(rework::Interval::parse(text)?),
+            _ => {
+                let tuning = crate::warp::tune::Tuning::parse(text)?;
+                self.tune_text = tuning.text();
+                Work::Tune(tuning)
+            }
+        };
+        let stem = Path::new(&clip.path).file_stem().map_or("clip".into(), |s| s.to_string_lossy());
+        let to = record_mod::next_take_path_except(&self.audio_folder(), &stem, work.done(), self.named_files());
+        if let Some(why) = sample_mod::unstorable(&sample_mod::absolute(&to.display().to_string()).to_string_lossy()) {
+            return Err(why.into());
+        }
+        let order = rework::Order { audio, start: clip.start, len: clip.len, work, to };
+        let job = rework::Job::start(order)?;
+        let only = self.project.tracks[t].clips.iter().filter(|c| c.plays_as(&clip)).count() == 1;
+        self.reworking = Some(Reworking { job, work, clip, track: Some(t), only, stopped: false });
+        let key = match kind {
+            PromptKind::ClipStretch => Action::ClipStretch,
+            PromptKind::ClipTranspose => Action::ClipTranspose,
+            _ => Action::ClipTune,
+        };
+        self.set_status(format!("Working on the clip ({} stops)", self.k(key)));
+        Ok(())
+    }
+
+    /// Puts a clip's reworked audio in its place once it is done.
+    fn tick_rework(&mut self) {
+        // Not while it may be thrown away with the project.
+        if self.quit_confirmed || self.mode == Mode::Confirm(Confirm::Quit) {
+            return;
+        }
+        let Some(r) = self.reworking.take_if(|r| r.job.is_finished()) else { return };
+        let (work, clip, track) = (r.work, r.clip, r.track);
+        let status = match r.job.finish() {
+            Ok(_) if r.stopped => format!("Stopped: the clip was not {}", work.done()),
+            Ok(made) => match self.place_rework(work, &clip, r.only, track, made) {
+                Ok(status) => status,
+                Err(e) => format!("The clip was not {}: {e}", work.done()),
+            },
+            Err(rework::Failure::Stopped) => format!("Stopped: the clip was not {}", work.done()),
+            Err(rework::Failure::Why(e)) => format!("The clip was not {}: {e}", work.done()),
+        };
+        self.set_status(status);
+    }
+
+    /// Puts `made` in place of `clip` of audio track `track`, as one undo
+    /// step; what else changed about the clip meanwhile stays.
+    fn place_rework(
+        &mut self,
+        work: Work,
+        clip: &ClipData,
+        only: bool,
+        track: Option<usize>,
+        made: rework::Made,
+    ) -> Result<String, String> {
+        let t = track.filter(|&t| self.project.tracks.get(t).is_some_and(|t| t.kind == InstrumentKind::Audio));
+        let t = t.ok_or("its track is gone")?;
+        let mut clips = self.project.tracks[t].clips.to_vec();
+        // Where it was, or wherever it went if no other plays the same.
+        let mut playing = (0..clips.len()).filter(|&k| clips[k].plays_as(clip));
+        let there = playing.clone().find(|&k| clips[k].at() == clip.at());
+        let k = there.or_else(|| playing.next().filter(|_| only && playing.next().is_none()));
+        let k = k.ok_or("it was changed or removed meanwhile")?;
+        let (_, path) = made.writer.finish_new_except(self.named_files())?;
+        let placed = self.place_reworked(t, k, &mut clips, &path, (made.start, made.len), work);
+        if placed.is_err() {
+            // Nothing plays it, and it can be made again.
+            let _ = std::fs::remove_file(&path);
+        }
+        placed
+    }
+
+    /// [`App::place_rework`], the new audio being `len` frames from `start`
+    /// of the file at `path`, for clip `k` of `clips`, track `t`'s.
+    fn place_reworked(
+        &mut self,
+        t: usize,
+        k: usize,
+        clips: &mut [ClipData],
+        path: &Path,
+        (start, len): (u64, u64),
+        work: Work,
+    ) -> Result<String, String> {
+        let path = sample_mod::absolute(&path.display().to_string());
+        let key = path.to_string_lossy().into_owned();
+        if let Some(why) = sample_mod::unstorable(&key) {
+            return Err(why.into());
+        }
+        let old = clips[k].clone();
+        let scaled = |fade: u64| ((fade as f64 * work.ratio()).round() as u64).min(len);
+        let new = ClipData {
+            path: key.clone(),
+            start,
+            len,
+            fade_in: scaled(old.fade_in),
+            fade_out: scaled(old.fade_out),
+            ..old.clone()
+        };
+        clips[k] = new.clone();
+        if let Some(why) = crate::clip::list_problem(clips) {
+            return Err(why);
+        }
+        let mut bank = self.clip_bank.clone();
+        bank.remove(&key);
+        let left = sample_mod::PROJECT_FRAMES.saturating_sub(self.project_cost(t, clips, &bank));
+        let audio = Arc::new(crate::clip::load_within(&path, left, &self.streamer)?);
+        bank.insert(key.clone(), Arc::clone(&audio));
+        if self.project_cost(t, clips, &bank) > sample_mod::PROJECT_FRAMES {
+            return Err(format!("it takes more than the {left} values of audio the project has left"));
+        }
+        self.clip_bank.insert(key, Arc::clone(&audio));
+        self.set_clips(t, clips.to_vec(), work.step(), None);
+        self.clip_pick = Some((t, new.at()));
+        let mut done = work.done().to_string();
+        done[..1].make_ascii_uppercase();
+        let how = match work {
+            Work::Stretch(_) => {
+                format!(" to {:.2} beats", rework::beats(&self.clip_timeline(), &new, &audio))
+            }
+            Work::Transpose(i) => format!(" by {:+} semitones", i.semitones),
+            Work::Tune(tuning) => format!(" to {}", tuning.text()),
+        };
+        Ok(format!("{done}{how}: {}", clipview::describe(&new, Some(&audio))))
     }
 
     /// What the project's samples and clips take of their budget now.
@@ -7633,6 +7865,10 @@ impl App {
             }
             (None, Some((beat, beats)), _) => format!("COUNT {beat}/{beats}  "),
             (None, None, Some(_)) => "● REC NOTES  ".to_string(),
+            _ if self.reworking.is_some() => {
+                let done = |r: &Reworking| format!("{} {:.0}%  ", r.work.doing(), 100.0 * r.job.done());
+                self.reworking.as_ref().map_or(String::new(), done)
+            }
             _ if self.step_entry => "REC  ".to_string(),
             _ => String::new(),
         };
@@ -8155,7 +8391,7 @@ impl App {
         let dim = self.style(Role::Dim);
         let k = &self.keys;
         let keys = format!(
-            "{} column  {} track  {} place  {} remove  {} move  {} start  {} end  {} fade in  {} fade out  {} gain  {} columns  {} clip  {} split  {} take  {} record  {} play  {} grid",
+            "{} column  {} track  {} place  {} remove  {} move  {} start  {} end  {} fade in  {} fade out  {} gain  {} columns  {} clip  {} split  {} take  {} stretch  {} transpose  {} tune  {} record  {} play  {} grid",
             k.labels(&[Action::Left, Action::Right]),
             k.labels(&[Action::Up, Action::Down]),
             k.label(Action::Enter),
@@ -8170,6 +8406,9 @@ impl App {
             k.labels(&[Action::PrevClip, Action::NextClip]),
             k.label(Action::ClipSplit),
             k.labels(&[Action::TakePrev, Action::TakeNext]),
+            k.label(Action::ClipStretch),
+            k.label(Action::ClipTranspose),
+            k.label(Action::ClipTune),
             k.label(Action::Record),
             k.label(Action::Play),
             k.label(Action::ClipView),
@@ -8587,6 +8826,8 @@ impl App {
                 two(&[Action::ClipGainDown, Action::ClipGainUp], "gain"),
                 one(Action::ClipSplit, "split"),
                 two(&[Action::TakePrev, Action::TakeNext], "take"),
+                one(Action::ClipStretch, "stretch"),
+                one(Action::ClipTune, "tune"),
                 one(Action::Record, "record"),
                 one(Action::Undo, "undo"),
                 one(Action::Play, "play"),
@@ -8706,6 +8947,18 @@ impl App {
                     }
                     PromptKind::LoadSample => "Load WAV sample or SFZ instrument: ".to_string(),
                     PromptKind::PlaceClip => "Place WAV clip: ".to_string(),
+                    PromptKind::ClipStretch => {
+                        let help = "(beats, 96bpm: its own tempo, 110%: of its length)";
+                        self.prompt_with_help(s, y, w, "Stretch clip to", help, ": ")
+                    }
+                    PromptKind::ClipTranspose => {
+                        let help = "(+3, -0.5; 2 voice keeps one voice's character)";
+                        self.prompt_with_help(s, y, w, "Transpose clip by semitones", help, ": ")
+                    }
+                    PromptKind::ClipTune => {
+                        let help = "(A minor, F#m, chromatic; strength %, speed ms)";
+                        self.prompt_with_help(s, y, w, "Tune clip to", help, ": ")
+                    }
                     PromptKind::Slice => {
                         format!("Slice into equal parts (2-{}), or t [sensitivity 0-100]: ", crate::slice::MAX_SLICES)
                     }
@@ -15841,6 +16094,246 @@ mod tests {
             assert_eq!(a.status_text().is_some_and(|s| s.starts_with("Take 1 of 1")), taken, "{:?}", a.status_text());
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Two seconds of a 225 Hz tone (39 cents above A) as the only clip, a
+    /// beat into a song at 120 BPM, the clip view open on it.
+    fn rework_app(name: &str) -> (App, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("tinvo-app-rework-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("vox.wav");
+        let audio: Vec<f32> =
+            (0..96_000).map(|i| (std::f64::consts::TAU * 225.0 * f64::from(i) / 48_000.0).sin() as f32 * 0.5).collect();
+        wav::write_file(&path, &audio, 1, 48_000, SampleFormat::Float32).unwrap();
+        let mut p = Project::new();
+        p.song = vec![0, 0];
+        p.tempo = 120.0;
+        p.apply(Edit::AddTrack(InstrumentKind::Audio)).unwrap();
+        let clip = ClipData {
+            fade_in: 4800,
+            fade_out: 9600,
+            gain_db: -3.0,
+            ..ClipData::new(path.display().to_string(), 0, 24, 96_000)
+        };
+        p.tracks[0].clips = vec![clip].into();
+        let mut a = App::new(p, Some(dir.join("song.tvo")), None, 48_000, "t".into());
+        let (bank, _) = a.project.load_clips(&HashMap::new(), &Streamer::manual());
+        a.clip_bank = bank;
+        a.track = 0;
+        keys(&mut a, &[Key::Char('\'')]);
+        a.clip_cursor = (0, 24);
+        (a, dir)
+    }
+
+    /// Answers the prompt `key` opens with `text`.
+    fn ask(a: &mut App, key: char, text: &str) {
+        keys(a, &[Key::Char(key)]);
+        let Mode::Prompt(kind, _) = a.mode.clone() else { panic!("no prompt: {:?}", a.status_text()) };
+        a.mode = Mode::Prompt(kind, text.into());
+        keys(a, &[Key::Enter]);
+    }
+
+    fn until_reworked(a: &mut App) {
+        let start = Instant::now();
+        while a.reworking.is_some() {
+            assert!(start.elapsed() < Duration::from_secs(120), "it never ends");
+            std::thread::sleep(Duration::from_millis(5));
+            a.tick();
+        }
+    }
+
+    fn files_in(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> =
+            std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn a_clip_is_stretched_to_beats_as_one_undo_step() {
+        let (mut a, dir) = rework_app("stretch");
+        let original = std::fs::read(dir.join("vox.wav")).unwrap();
+        let before = a.project.tracks[0].clips.clone();
+        keys(&mut a, &[Key::Char('*')]);
+        assert_eq!(a.mode, Mode::Prompt(PromptKind::ClipStretch, "4".into()), "as long as it is");
+        assert!(screen_text(&a).contains("Stretch clip to"), "{}", screen_text(&a));
+        keys(&mut a, &[Key::Enter]);
+        assert_eq!(a.status_text(), Some("Cannot do that: the clip is that long already"));
+        ask(&mut a, '*', "6");
+        assert_eq!(a.status_text(), Some("Working on the clip (* stops)"));
+        assert!(frame(&a).row_text(0).contains("STRETCH "), "{}", frame(&a).row_text(0));
+        until_reworked(&mut a);
+        let c = a.project.tracks[0].clips[0].clone();
+        assert!(c.path.ends_with("vox-stretched-01.wav"), "{}", c.path);
+        assert_eq!((c.at(), c.start, c.len), ((0, 24), 0, 144_000));
+        assert_eq!(wav::decode(&std::fs::read(&c.path).unwrap()).unwrap().samples.len(), 144_000);
+        assert_eq!((c.fade_in, c.fade_out, c.gain_db), (7200, 14_400, -3.0));
+        let status = a.status_text().unwrap();
+        assert!(status.starts_with("Stretched to 6.00 beats: vox-stretched-01.wav · 3.00 s"), "{status}");
+        assert_eq!(a.clip_bank[&c.path].frames(), 144_000);
+        assert!(a.dirty);
+        // A second time, beside the first; each taken back on its own.
+        ask(&mut a, '*', "50%");
+        until_reworked(&mut a);
+        assert_eq!(a.project.tracks[0].clips[0].len, 72_000);
+        assert_eq!(files_in(&dir), ["vox-stretched-01-stretched-01.wav", "vox-stretched-01.wav", "vox.wav"]);
+        keys(&mut a, &[Key::Char('u')]);
+        assert_eq!(*a.project.tracks[0].clips, *std::slice::from_ref(&c));
+        keys(&mut a, &[Key::Char('u')]);
+        assert_eq!(a.project.tracks[0].clips, before);
+        keys(&mut a, &[Key::Char('U')]);
+        assert_eq!(*a.project.tracks[0].clips, [c]);
+        assert_eq!(std::fs::read(dir.join("vox.wav")).unwrap(), original);
+        // At 60 BPM of its own, a beat for each of its three seconds.
+        ask(&mut a, '*', "60bpm");
+        until_reworked(&mut a);
+        assert_eq!(a.project.tracks[0].clips[0].len, 72_000, "{:?}", a.status_text());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_clip_is_transposed_and_tuned_at_its_length() {
+        let (mut a, dir) = rework_app("tune");
+        let hz = |a: &App| {
+            let c = &a.project.tracks[0].clips[0];
+            let bytes = std::fs::read(&c.path).unwrap();
+            let x = wav::decode(&bytes).unwrap().samples;
+            let p = crate::warp::pitch::follow(&x, 48_000, &crate::warp::Progress::new().whole()).unwrap();
+            p.hz[p.hz.len() / 2]
+        };
+        assert!((hz(&a) - 225.0).abs() < 0.5);
+        ask(&mut a, '#', "A minor");
+        until_reworked(&mut a);
+        assert!((hz(&a) - 220.0).abs() < 0.7, "{}", hz(&a));
+        let status = a.status_text().unwrap();
+        assert!(status.starts_with("Tuned to A minor 100% 50ms: vox-tuned-01.wav"), "{status}");
+        keys(&mut a, &[Key::Char('#')]);
+        assert_eq!(a.mode, Mode::Prompt(PromptKind::ClipTune, "A minor 100% 50ms".into()), "offered again");
+        keys(&mut a, &[Key::Esc]);
+        for (text, want) in [("+12", 440.0), ("-5 voice", 329.63)] {
+            ask(&mut a, '+', text);
+            until_reworked(&mut a);
+            assert!((hz(&a) - want).abs() < 2.0, "{text}: {}", hz(&a));
+            assert_eq!(a.project.tracks[0].clips[0].len, 96_000);
+        }
+        assert!(a.status_text().unwrap().starts_with("Transposed by -5 semitones:"), "{:?}", a.status_text());
+        // A clip longer than its file keeps its fades at its own length.
+        let mut long = a.project.tracks[0].clips[0].clone();
+        (long.len, long.fade_in) = (192_000, 4800);
+        a.project.tracks[0].clips = vec![long].into();
+        ask(&mut a, '+', "2");
+        until_reworked(&mut a);
+        let c = &a.project.tracks[0].clips[0];
+        assert_eq!((c.len, c.fade_in), (96_000, 4800));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_rework_stops_and_gives_way_to_what_happened_to_its_clip() {
+        let (mut a, dir) = rework_app("meanwhile");
+        // Stopped with the key that started it.
+        ask(&mut a, '*', "400%");
+        keys(&mut a, &[Key::Char('*')]);
+        assert_eq!(a.mode, Mode::Normal);
+        until_reworked(&mut a);
+        assert_eq!(a.status_text(), Some("Stopped: the clip was not stretched"));
+        // Its clip removed, or its track.
+        ask(&mut a, '*', "150%");
+        keys(&mut a, &[Key::Delete]);
+        until_reworked(&mut a);
+        assert_eq!(a.status_text(), Some("The clip was not stretched: it was changed or removed meanwhile"));
+        keys(&mut a, &[Key::Char('u')]);
+        ask(&mut a, '*', "150%");
+        a.edit(Edit::RemoveTrack(0));
+        until_reworked(&mut a);
+        assert_eq!(a.status_text(), Some("The clip was not stretched: its track is gone"));
+        assert_eq!(files_in(&dir), ["vox.wav"], "nothing is left behind");
+        keys(&mut a, &[Key::Char('u')]);
+        a.track = 0;
+        // Moved, turned down and behind a new track: there, as it is now.
+        ask(&mut a, '*', "150%");
+        keys(&mut a, &[Key::Char('.'), Key::Char('-')]);
+        a.edit(Edit::InsertTrack { index: 0, kind: InstrumentKind::Synth });
+        until_reworked(&mut a);
+        let c = &a.project.tracks[1].clips[0];
+        assert_eq!((c.at(), c.len, c.gain_db), ((0, 30), 144_000, -4.0), "{:?}", a.status_text());
+        // Two alike: the one it was asked for, wherever it goes.
+        let (mut b, dir3) = rework_app("alike");
+        let first = b.project.tracks[0].clips[0].clone();
+        b.project.tracks[0].clips = vec![first.clone(), ClipData { entry: 1, ..first }].into();
+        let stretched = |b: &App| {
+            let clips = &b.project.tracks[0].clips;
+            clips.iter().map(|c| (c.at(), c.path.ends_with("vox.wav"))).collect::<Vec<_>>()
+        };
+        b.clip_cursor = (1, 24);
+        ask(&mut b, '*', "150%");
+        assert!(b.edit(Edit::InsertSongEntry { index: 0, pattern: 0 }));
+        until_reworked(&mut b);
+        assert_eq!(stretched(&b), [((1, 24), true), ((2, 24), false)], "{:?}", b.status_text());
+        keys(&mut b, &[Key::Char('u')]);
+        b.clip_cursor = (2, 24);
+        ask(&mut b, '*', "150%");
+        keys(&mut b, &[Key::Char('.')]);
+        until_reworked(&mut b);
+        assert_eq!(stretched(&b), [((1, 24), true), ((2, 30), false)], "{:?}", b.status_text());
+        keys(&mut b, &[Key::Char('u')]);
+        b.clip_cursor = (2, 30);
+        ask(&mut b, '*', "150%");
+        keys(&mut b, &[Key::Delete]);
+        until_reworked(&mut b);
+        assert_eq!(stretched(&b), [((1, 24), true)], "the other is not it");
+        assert_eq!(b.status_text(), Some("The clip was not stretched: it was changed or removed meanwhile"));
+        // Gone with its entry, the one after it comes to its place.
+        keys(&mut b, &[Key::Char('u')]);
+        b.clip_cursor = (1, 24);
+        b.project.tracks[0].clips =
+            b.project.tracks[0].clips.iter().map(|c| ClipData { pulse: 24, ..c.clone() }).collect();
+        ask(&mut b, '*', "150%");
+        assert!(b.edit(Edit::RemoveSongEntry(1)));
+        until_reworked(&mut b);
+        assert_eq!(stretched(&b), [((1, 24), true)], "{:?}", b.status_text());
+        // Done, but stopped before it was placed; or done while asked whether
+        // to quit.
+        let done = |b: &App| {
+            while !b.reworking.as_ref().unwrap().job.is_finished() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        ask(&mut b, '*', "150%");
+        done(&b);
+        keys(&mut b, &[Key::Char('*')]);
+        b.tick();
+        assert_eq!(b.status_text(), Some("Stopped: the clip was not stretched"));
+        let files = files_in(&dir3);
+        ask(&mut b, '*', "150%");
+        done(&b);
+        b.mode = Mode::Confirm(Confirm::Quit);
+        b.tick();
+        b.quit_confirmed = true;
+        b.mode = Mode::Normal;
+        b.tick();
+        drop(b);
+        assert_eq!(files_in(&dir3), files);
+        let _ = std::fs::remove_dir_all(&dir3);
+        // What cannot be done says why, without a prompt or after it.
+        a.track = 1;
+        a.clip_cursor = (1, 90);
+        keys(&mut a, &[Key::Char('#')]);
+        assert_eq!(a.status_text(), Some("Cannot do that: there is no clip under the cursor"));
+        a.clip_cursor = (0, 30);
+        ask(&mut a, '+', "x");
+        assert_eq!(a.status_text(), Some("Cannot do that: x is no number of semitones"));
+        a.clip_bank.clear();
+        keys(&mut a, &[Key::Char('+')]);
+        assert_eq!(a.status_text(), Some("Cannot do that: the clip's file is missing"));
+        // A session that ends first leaves nothing either.
+        let (mut a, dir2) = rework_app("ends");
+        ask(&mut a, '*', "400%");
+        drop(a);
+        assert_eq!(files_in(&dir2), ["vox.wav"]);
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&dir2);
     }
 
     #[test]

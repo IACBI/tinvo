@@ -102,6 +102,9 @@ jobs:
           cargo run --release -- plugins
           cargo run --release -- slice demo.wav
           cargo run --release -- slice demo.wav 8
+          cargo run --release -- stretch demo.wav stretched.wav 120bpm 100bpm
+          cargo run --release -- transpose demo.wav transposed.wav -3
+          cargo run --release -- tune demo.wav tuned.wav A minor 80% 20ms
           printf '<region> sample=demo.wav lokey=36 hikey=59 pitch_keycenter=48\n<region> sample=demo.wav lokey=60 hikey=84 loop_mode=one_shot\n' > demo.sfz
           cargo run --release -- sfz demo.sfz
           printf 'tinvo 19\ntempo 120\ntrack sampler\nzone 0-59 48 0-127 1/1 attack 0 0 0 - 0-1 track demo.wav\nzone 60-127 72 0-127 1/1 attack 0 0 0 - 0-1 oneshot demo.wav\nstep 0 60 100 1 100 1 0 -\nstep 4 48 100 1 100 1 0 -\nend\n' > zones.tvo

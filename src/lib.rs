@@ -19,6 +19,8 @@
 //!   clipview   the clip view's layout: the song in time, and where clips sound
 //!   stream     long clip files read from disk ahead of where they play
 //!   sfz, slice SFZ instruments and sliced samples, as sampler zones
+//!   warp       offline time-stretching, transposing and pitch correction
+//!   rework     a clip reworked by `warp` into a new file
 //!   dsp        allocation-free signal-processing primitives
 //!   rt         lock-free primitives for crossing the real-time boundary
 //!   wav        WAV encoding/decoding
@@ -52,6 +54,7 @@ pub mod plugins;
 pub mod project;
 pub mod record;
 pub mod render;
+pub mod rework;
 pub mod rt;
 pub mod sample;
 pub mod settings;
@@ -62,4 +65,5 @@ pub mod stream;
 pub mod strip;
 pub mod theme;
 pub mod tui;
+pub mod warp;
 pub mod wav;

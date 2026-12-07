@@ -497,7 +497,7 @@ Known limits (left as they are):
 
 ## More kinds of music
 
-TINVO is at home with pattern-based electronic music: techno, house, electro, synthwave, lo-fi and boom bap, ambient loops. Phase 9 added triplet and 32nd-note grids, time signatures and tempo changes, and Phase 10 live-played parts: recording, the pedal and wheels, MIDI files and MIDI output. The phases below take it further, toward larger arrangements, plugins, sampled instruments and recorded vocals and instruments. Phases 11 to 15 have shipped. They are ordered so that each builds on the ones before. Like every phase so far, each ends with a usable, tested program and adds no dependency. Sizes are relative.
+TINVO is at home with pattern-based electronic music: techno, house, electro, synthwave, lo-fi and boom bap, ambient loops. Phase 9 added triplet and 32nd-note grids, time signatures and tempo changes, and Phase 10 live-played parts: recording, the pedal and wheels, MIDI files and MIDI output. The phases below take it further, toward larger arrangements, plugins, sampled instruments and recorded vocals and instruments. Phases 11 to 15 have shipped, and Phase 16 follows. They are ordered so that each builds on the ones before. Like every phase so far, each ends with a usable, tested program and adds no dependency. Sizes are relative.
 
 ### Phase 11: Mixer (medium) ✅ (0.25.0)
 
@@ -725,6 +725,22 @@ Done: files over 2^22 values stream, each clip keeping its first 65,536 frames i
 - Recording onto an audio track while the song plays, with a count-in, the round trip compensated, punch-in over a range, and takes kept on the track to build a comp from.
 
 Both halves are in: a take onto an audio track while the song plays, counted in, aligned by the round trip `tinvo loopback --save` measures, placed as a clip in place of those starting within it; punch-in over the loop region after a pre-roll entry (when there is one); takes kept on their track, up to 256 (format 22), and comps built by splitting clips and taking each part from another take, crossfading where they meet.
+
+### Phase 16: Fitting recordings to the song (medium)
+
+For recordings that are out of time, out of tune or in another key: loops, vocals, guitars.
+- Time-stretching: a clip made longer or shorter at the same pitch, to a number of beats, from its own tempo to the song's, or to a percentage.
+- Transposing: a clip's pitch moved at the same length; for one voice, without changing its character.
+- Pitch correction: one voice or instrument tuned to a scale, with a strength and a speed.
+- Not in this phase: following later tempo changes, moving single notes or beats by hand, and several voices at once.
+- Tests: pitch, length, level, attacks and stereo image measured on known signals; the editor's work as undo steps.
+
+Each writes a new file, as Ardour does, rather than working while the song plays: the best quality costs the audio thread nothing, a project needs no new format, and everything that plays, streams, exports and undoes clips works as it is.
+
+- Stretching (`warp/stretch.rs`): the audio is parted into harmonic and percussive by median filters over its spectrogram. The harmonic part goes through a phase vocoder with its bins locked to the spectral peaks, the percussive part through a short overlap-add, and around each attack both run at the audio's own speed, the time between attacks making up for it. One set of phases turns both channels. The result is brought back to the level of where it came from.
+- Transposing: a stretch, then reading it that much faster; for one voice, pitch-synchronous overlap-add.
+- Tuning (`warp/pitch.rs`, `warp/tune.rs`): the pitch is followed with YIN's difference function and the best path through its candidates over the whole clip, moved toward the scale's notes by a correction smoothed over the speed, and the voice's periods laid out again at that pitch, sample-accurate between frames.
+- The editor (`rework.rs`): the work runs on a thread of its own over what the clip plays and a second on either side, and ends in a WAV file put in place like a take's.
 
 ## Known limitations of the foundation
 
