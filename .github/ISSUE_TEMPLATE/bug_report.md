@@ -15,7 +15,7 @@ labels: bug
 **Environment**
 - OS and version:
 - Terminal:
-- `tinvo --version`:
+- `tinvo --version`, and whether you downloaded or built it:
 - Output of `tinvo probe 2` (for audio problems):
 - Output of `tinvo loopback` with the devices you record with, and `round_trip` as `tinvo settings` prints it (for recording problems):
 
