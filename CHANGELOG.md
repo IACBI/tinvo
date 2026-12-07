@@ -14,7 +14,7 @@ Author: 𝓐.𝓒.𝓑
 - An export or a save writes over no file the undo history or the project's saved file still plays, nor over a sample, clip or take whose file is gone (it may come back), however the path is spelled, also through a link to it. An export or stem whose name another program took meanwhile goes to the next free name none of these has.
 - A WAV file under the autosave's name (`song.tvo.autosave` placed as a clip), or anything there that is not a plain readable file, is never written over, deleted, recovered or set aside, and does not stop a save there as an autosave would.
 - `tinvo demo` writes over no project another session has open under that name.
-- A pattern's export no longer needs the song's clip files. A song's or loop region's export is refused when a clip it reaches has a file, as loaded, shorter than the clip plays to (it changed since the clip was placed), which would have cut it short or left it silent.
+- A pattern's export no longer needs the song's clip files. A song's or loop region's export is refused when a clip's file, as loaded, has become shorter than the clip plays to and what is missing would have played there.
 - `tinvo render` no longer counts the starts of streamed clips against the project's budget, as it reads every block itself.
 - A project path holding a NUL character (on a sample, zone, clip or take line) is refused when the project is read, as no system opens it.
 - A WAV file whose extensible format names another codec's GUID is refused, not read as PCM or float.

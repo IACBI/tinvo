@@ -159,13 +159,13 @@ pub fn plays_clips(project: &Project, source: Source) -> bool {
     matches!(resolve(project, source), Source::Song | Source::Region)
 }
 
-/// The entry a render of `source` plays up to (not including): the
-/// song's end, or the loop region's.
-pub fn entries_played(project: &Project, source: Source) -> usize {
+/// The song entries a render of `source` plays: all of them, the loop
+/// region's, or none for a pattern.
+pub fn entries_played(project: &Project, source: Source) -> std::ops::Range<usize> {
     match resolve(project, source) {
-        Source::Region => project.active_loop().map_or(0, |(_, b)| usize::from(b) + 1),
-        Source::Song => project.song.len(),
-        _ => 0,
+        Source::Region => project.active_loop().map_or(0..0, |(a, b)| usize::from(a)..usize::from(b) + 1),
+        Source::Song => 0..project.song.len(),
+        _ => 0..0,
     }
 }
 

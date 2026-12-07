@@ -2409,19 +2409,28 @@ impl Project {
         (bank, errors)
     }
 
-    /// Why a clip starting before entry `before` plays less of its file
-    /// than it was placed to, if one does: its file as `bank` holds it is
+    /// Why a clip plays less of its file in the song entries `entries` than
+    /// it was placed to, if one does: its file as `bank` holds it is
     /// shorter than the clip reaches (the file was changed since), so the
-    /// clip would be cut short or silent.
-    pub fn short_clip(&self, bank: &ClipBank, before: usize) -> Option<String> {
-        let clips = self.tracks.iter().flat_map(|t| t.clips.iter().map(move |c| (t, c)));
+    /// clip would be cut short or silent there.
+    pub fn short_clip(&self, bank: &ClipBank, entries: std::ops::Range<usize>) -> Option<String> {
+        let tl = crate::clipview::Timeline::new(self, 1);
+        let (from, to) = (tl.seconds(entries.start, 0.0), tl.seconds(entries.end, 0.0));
+        let at = |c: &ClipData| tl.seconds(usize::from(c.entry), f64::from(c.pulse));
         // One past its entry's end plays nowhere.
-        let plays = |c: &&ClipData| {
-            self.song.get(usize::from(c.entry)).is_some_and(|&p| u64::from(c.pulse) < self.pattern_pulses(p))
-        };
-        clips.filter(|(_, c)| usize::from(c.entry) < before && plays(c)).find_map(|(t, c)| {
-            let have = bank.get(&c.path)?.frames() as u64;
-            (c.start + c.len > have).then(|| {
+        let plays = |c: &&ClipData| u64::from(c.pulse) < tl.pulses(usize::from(c.entry));
+        let clips = self.tracks.iter().flat_map(|t| {
+            let next = move |k: usize| t.clips[k + 1..].iter().find(plays);
+            t.clips.iter().enumerate().filter(move |(_, c)| plays(c)).map(move |(k, c)| (t, c, next(k)))
+        });
+        clips.into_iter().find_map(|(t, c, next)| {
+            let audio = bank.get(&c.path)?;
+            let (have, rate) = (audio.frames() as u64, f64::from(audio.sample_rate()));
+            // What is missing would play from here, until the clip ends, the
+            // track's next one cuts it off or the entries end.
+            let lost = at(c) + have.saturating_sub(c.start) as f64 / rate;
+            let end = (at(c) + c.len as f64 / rate).min(next.map_or(to, at)).min(to);
+            (c.start + c.len > have && lost.max(from) < end).then(|| {
                 let shown = crate::fsutil::shown(Path::new(&c.path));
                 format!(
                     "the clip file {shown} holds {have} frames, fewer than {}'s clip in entry {} plays to ({}); it changed since the clip was placed, so place it again",
@@ -4907,6 +4916,41 @@ pattern_division A 1/8
             Err("is a take the project keeps".into())
         );
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_clip_file_cut_short_matters_only_where_what_is_missing_would_play() {
+        let dir = std::env::temp_dir().join(format!("tinvo-proj-short-clip-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("short.wav");
+        // A tenth of a second, in entries of two.
+        crate::wav::write_file(&file, &[0.25; 4800], 1, 48_000, crate::wav::SampleFormat::Pcm16).unwrap();
+        let mut p = Project::new();
+        p.tempo = 120.0;
+        p.song = vec![0, 0, 0];
+        p.apply(Edit::AddTrack(InstrumentKind::Audio)).unwrap();
+        let clip = |entry, pulse, len| ClipData::new(file.display().to_string(), entry, pulse, len);
+        let mut short = |clips: Vec<ClipData>| {
+            p.tracks[0].clips = clips.into();
+            let (bank, errors) = p.load_clips(&Bank::new(), &Streamer::manual());
+            assert!(errors.is_empty(), "{errors:?}");
+            [0..1, 1..2, 2..3, 0..3].map(|r| p.short_clip(&bank, r).is_some())
+        };
+        // As long as its file: nowhere.
+        assert_eq!(short(vec![clip(0, 0, 4800)]), [false; 4]);
+        // Ended before the entries played, or starting after them.
+        assert_eq!(short(vec![clip(0, 0, 9600)]), [true, false, false, true]);
+        assert_eq!(short(vec![clip(2, 0, 9600)]), [false, false, true, true]);
+        // Five seconds, so playing on into them...
+        assert_eq!(short(vec![clip(0, 0, 240_000)]), [true; 4]);
+        // ...unless the track's next clip cuts it off first, before or
+        // after what is missing would start.
+        assert_eq!(short(vec![clip(0, 0, 240_000), clip(1, 0, 4800)]), [true, false, false, true]);
+        assert_eq!(short(vec![clip(0, 0, 240_000), clip(0, 1, 4800)]), [false; 4]);
+        // Past its entry's end a clip neither plays nor cuts another off.
+        assert_eq!(short(vec![clip(0, 700, 9600)]), [false; 4]);
+        assert_eq!(short(vec![clip(0, 0, 240_000), clip(0, 700, 4800)]), [true; 4]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
