@@ -2495,7 +2495,7 @@ impl App {
                         bank.remove(p);
                         failed.push((
                             p.to_string(),
-                            format!("the starts of its clips take more than the {left} values left"),
+                            format!("what its clips keep in memory takes more than the {left} values left"),
                         ));
                         continue;
                     }
@@ -16082,8 +16082,9 @@ mod tests {
             "{:?}",
             a.status_text()
         );
-        // Only the clip's start counts against the budget.
-        assert_eq!(a.clips_used(), crate::stream::head_cost(2));
+        // The clip's start and the file's overview count against the budget.
+        let overview = frames.div_ceil(crate::clip::OVERVIEW_FRAMES);
+        assert_eq!(a.clips_used(), crate::stream::head_cost(2) + overview);
         // A dropout, then a file that fails, are said.
         let port = a.streamer.port();
         port.dropout();

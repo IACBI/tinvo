@@ -222,10 +222,10 @@ impl ClipAudio {
         self.stream.as_ref()
     }
 
-    /// What it keeps in memory, in values the size of a sample frame: none
-    /// when streamed, where each clip's head counts instead ([`cost`]).
+    /// What it keeps in memory, in values the size of a sample frame: when
+    /// streamed its overview, beside which each clip's head counts ([`cost`]).
     pub fn cost(&self) -> usize {
-        if self.stream.is_some() { 0 } else { self.frames * self.count }
+        if self.stream.is_some() { self.overview.len() } else { self.frames * self.count }
     }
 
     /// The loudest absolute value of frames `from..to`, as the overview has
@@ -333,7 +333,7 @@ pub fn load_within(path: &Path, max_values: usize, streamer: &Streamer) -> Resul
     load_with(path, max_values, streamer, true)
 }
 
-/// [`load_within`], counting a streamed file's heads against `max_values`
+/// [`load_within`], counting a streamed file's head against `max_values`
 /// only if `heads`: an offline render reads every block itself.
 pub fn load_with(path: &Path, max_values: usize, streamer: &Streamer, heads: bool) -> Result<ClipAudio, String> {
     let fail = |e: &dyn std::fmt::Display| format!("{}: {e}", crate::fsutil::shown(path));
@@ -341,10 +341,14 @@ pub fn load_with(path: &Path, max_values: usize, streamer: &Streamer, heads: boo
     let info = wav::read_info(&mut std::io::BufReader::new(&mut file)).map_err(|e| fail(&e))?;
     if info.frames.saturating_mul(u64::from(info.channels)) > stream::STREAM_VALUES {
         // Refused from its header before it is read through.
-        let head = stream::head_cost(usize::from(info.channels).clamp(1, 2));
-        if heads && head > max_values {
+        let head = if heads { stream::head_cost(usize::from(info.channels).clamp(1, 2)) } else { 0 };
+        let overview = usize::try_from(info.frames.div_ceil(OVERVIEW_FRAMES as u64)).unwrap_or(usize::MAX);
+        let kept = head.saturating_add(overview);
+        // One no clip can play is refused below, saying why.
+        let playable = info.channels <= 2 && info.sample_rate <= MAX_RATE;
+        if playable && kept > max_values {
             return Err(fail(&format!(
-                "the start a clip of it keeps in memory ({head} values) is more than the {max_values} left of the {} a project's audio may hold",
+                "what a clip of it keeps in memory ({kept} values) is more than the {max_values} left of the {} a project's audio may hold",
                 sample::PROJECT_FRAMES
             )));
         }
@@ -354,8 +358,8 @@ pub fn load_with(path: &Path, max_values: usize, streamer: &Streamer, heads: boo
 }
 
 /// What `clips` take of the project's budget with the audio `bank` holds:
-/// each file in memory once, and each head of a streamed file once (by
-/// file and where in it the clip starts).
+/// each file in memory, and each streamed file's overview, once, and each
+/// head of a streamed file once (by file and where in it the clip starts).
 pub fn cost<'a>(clips: impl IntoIterator<Item = &'a ClipData>, bank: &ClipBank) -> usize {
     cost_with(clips, bank, true)
 }
@@ -367,12 +371,11 @@ pub fn cost_with<'a>(clips: impl IntoIterator<Item = &'a ClipData>, bank: &ClipB
     let mut total = 0;
     for c in clips {
         let Some(a) = bank.get(&c.path) else { continue };
-        if a.stream.is_some() {
-            if with_heads && heads.insert((c.path.as_str(), c.start)) {
-                total += stream::head_cost(a.channels());
-            }
-        } else if files.insert(c.path.as_str()) {
+        if files.insert(c.path.as_str()) {
             total += a.cost();
+        }
+        if a.stream.is_some() && with_heads && heads.insert((c.path.as_str(), c.start)) {
+            total += stream::head_cost(a.channels());
         }
     }
     total

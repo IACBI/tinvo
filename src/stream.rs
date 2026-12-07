@@ -45,6 +45,9 @@ pub const HEAD_BLOCKS: u64 = 8;
 pub const HEAD: usize = HEAD_BLOCKS as usize * BLOCK;
 /// Blocks read ahead of a voice at most.
 pub const AHEAD: usize = 32;
+/// Seconds of its file read ahead of a voice at most: a file at a low rate
+/// plays its blocks, and so gives their buffers back, slowly.
+const AHEAD_SECONDS: usize = 6;
 /// Blocks one engine's buffers hold together.
 pub const BUFFERS: usize = 256;
 /// The blocks a lane may always read ahead, out of [`RESERVE`] if need be.
@@ -602,6 +605,12 @@ struct ReadLane {
 }
 
 impl ReadLane {
+    /// The most blocks it reads ahead, buffers allowing.
+    fn ahead(&self) -> usize {
+        let rate = self.source.as_ref().map_or(0, |s| s.sample_rate() as usize);
+        (AHEAD_SECONDS * rate).div_ceil(BLOCK).clamp(FIRST, AHEAD)
+    }
+
     /// The clip's blocks, up to its end or its file's.
     fn blocks(&self) -> u64 {
         let frames = self.source.as_ref().map_or(0, |s| s.frames().saturating_sub(self.start).min(self.len));
@@ -671,8 +680,9 @@ impl ReaderPort {
         let active = self.lanes.iter().filter(|l| l.source.is_some() && (l.next < l.end || l.out > 0)).count();
         let cap = (BUFFERS / (active + 1)).clamp(FIRST, AHEAD);
         let free = self.free.len();
-        let ready =
-            |l: &&ReadLane| l.source.is_some() && l.next < l.end && l.out < cap && (l.out < FIRST || free > RESERVE);
+        let ready = |l: &&ReadLane| {
+            l.source.is_some() && l.next < l.end && l.out < cap.min(l.ahead()) && (l.out < FIRST || free > RESERVE)
+        };
         // Fewest out first, and among those, round from the lane after the
         // last one read for: no lane waits on others for good.
         let n = self.lanes.len();
@@ -887,11 +897,16 @@ mod tests {
     /// A WAV file of `channels` (frame `i` of channel `c` is `c * 0.5 +
     /// i / 2^20`), streamed by `streamer`.
     fn source(name: &str, frames: usize, channels: u16, streamer: &Streamer) -> Arc<Source> {
+        source_at(name, frames, channels, 48_000, streamer)
+    }
+
+    /// [`source`], the file at `rate`.
+    fn source_at(name: &str, frames: usize, channels: u16, rate: u32, streamer: &Streamer) -> Arc<Source> {
         let dir = std::env::temp_dir().join(format!("tinvo-stream-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(name);
         let data: Vec<f32> = (0..frames).flat_map(|i| (0..channels).map(move |c| value(c, i as i64))).collect();
-        wav::write_file(&path, &data, channels, 48_000, wav::SampleFormat::Float32).unwrap();
+        wav::write_file(&path, &data, channels, rate, wav::SampleFormat::Float32).unwrap();
         let mut file = File::open(&path).unwrap();
         let info = wav::read_info(&mut file).unwrap();
         streamer.source(path.display().to_string(), file, info)
@@ -1061,6 +1076,29 @@ mod tests {
         streamer.step();
         port.begin();
         assert!((0..FIRST as u64).all(|j| matches!(port.get(9, tenth, j), Fetch::Ready(_))));
+    }
+
+    #[test]
+    fn a_slow_file_holds_no_more_than_a_few_seconds_of_blocks() {
+        // Eight at 8 kHz, whose blocks last a second each: they would hold
+        // the pool for half a minute.
+        let streamer = Streamer::manual();
+        let s = source_at("slow.wav", 2 * AHEAD * BLOCK, 1, 8_000, &streamer);
+        let mut port = streamer.port();
+        let epochs: Vec<u64> = (0..8).map(|l| port.start(l, &s, 0, u64::MAX, 0)).collect();
+        streamer.step();
+        port.begin();
+        let ready = |port: &mut StreamPort, l: usize, e: u64| {
+            (0..AHEAD as u64).take_while(|&j| matches!(port.get(l, e, j), Fetch::Ready(_))).count()
+        };
+        let most = (AHEAD_SECONDS * 8_000).div_ceil(BLOCK);
+        assert!((0..8).all(|l| ready(&mut port, l, epochs[l]) == most));
+        // Fast ones that start then read as far ahead as their share.
+        let fast = source_at("fast.wav", 2 * AHEAD * BLOCK, 1, 192_000, &streamer);
+        let e = port.start(8, &fast, 0, u64::MAX, 0);
+        streamer.step();
+        port.begin();
+        assert_eq!(ready(&mut port, 8, e), BUFFERS / 10);
     }
 
     #[test]
