@@ -475,6 +475,26 @@ Known limits (left as they are):
 - The song view and the piano roll show no group's mute, as they show no track's.
 - Not run on real hardware or a real terminal: unplugging a device, suspend and resume, a JACK rate change, a window manager refusing a plugin window's size, and the editor redrawing on a resize before it handles queued keys. Their logic is unit-tested.
 
+## Review: the whole project after 0.30.0 ✅ (0.30.1)
+
+A review of all of 0.30.0 from six sides (the real-time engine, files, recording, the editor, each platform, and the documents), made with an independent model reading the code, which then reviewed each fix. Each finding was checked against the code, and the fixes that can be tested without a device have tests, most of them checked by undoing the fix and seeing a test fail:
+- Files: recordings go under no name the project, its saved file or its undo history gives, and stay in a finished temporary file where they cannot be put in place; exports, saves, autosaves and `tinvo demo` write over nothing in use; a pattern's export needs no clip files, and a song's is refused where a shortened file would fall silent.
+- Capture: audio an input lost is counted on every platform, JACK's long periods are timed once each, and a busy ALSA device is refused at once.
+- Takes and the clip view: what a clip plays after a punch stays, comps take any take that covers what is heard, and Space, clicks and undo act on what is shown.
+- Streaming: files at a low rate no longer hold the reader's buffers, and the overviews of streamed files count against the budget.
+- Documents: README, the usage text, ARCHITECTURE and the bug report template say what the code does.
+
+Known limits (left as they are):
+- A project's lock goes by its name as spelled: opened through a link, it is not seen as open under its target's name.
+- A recording onto a full disk may keep a WAV file whose header could not be finished.
+- Paths that differ only in Unicode normalization (macOS) count as different files.
+- JACK tells every client of any client's xrun, so a take may stay unplaced although its own input lost nothing.
+- On macOS, capture stopping may lose its last buffer; on Linux, an ALSA device backed by a FIFO can hold up its stop.
+- A clip carried on past a punch in the middle of a long fade comes back at full level.
+- A split, or a clip resampled for hours, may be a frame or two off where it would play unsplit.
+- Upsampling a clip reads a few frames of its file past its trim, as the file has them.
+- With more than two dozen streamed clips sounding at once, one that starts last can wait for a buffer; streamed files only the undo history plays stay open.
+
 ## More kinds of music
 
 TINVO is at home with pattern-based electronic music: techno, house, electro, synthwave, lo-fi and boom bap, ambient loops. Phase 9 added triplet and 32nd-note grids, time signatures and tempo changes, and Phase 10 live-played parts: recording, the pedal and wheels, MIDI files and MIDI output. The phases below take it further, toward larger arrangements, plugins, sampled instruments and recorded vocals and instruments. Phases 11 to 15 have shipped. They are ordered so that each builds on the ones before. Like every phase so far, each ends with a usable, tested program and adds no dependency. Sizes are relative.
