@@ -22,6 +22,14 @@ Author: 𝓐.𝓒.𝓑
 - With JACK periods longer than 1024 frames, takes land where they were played: each period (up to 8192 frames) is now timed once, from when it began. Measure the round trip again there (`tinvo loopback --save`): the one saved is too long.
 - A punched-in take no longer plays past the loop region (but for the 3 ms crossfade into a clip after it) where the input's clock runs faster than the output's.
 - An ALSA device another program holds is refused at once; the editor used to wait for it.
+- A punch no longer takes away what a clip starting inside it plays after it: that plays on there, crossfading in, as a clip from before the punch does. A punch stopped early while such a clip would play on past the loop region is kept but not placed.
+- `;` and `:` take a take that ends with the song, or just past where the next clip cuts the clip off; they asked for as much as the clip's own length, heard or not.
+- A clip starting on a take's last frame gives way to it.
+- Space stops a take that waits for its input or has only just started, which it left running.
+- A click in the clip view selects the clip its cell draws, not one picked before that also plays there.
+- Undoing or redoing a change to a clip moves the clip view's cursor to it.
+- A take that could not be placed says so, and why, before its file's path, which could push that off the line.
+- `v` opens no piano roll on an audio track, and the key list's fixed keys name `0`, which adds one.
 
 ## [0.30.0] - 2026-12-05
 

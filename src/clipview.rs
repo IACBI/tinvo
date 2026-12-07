@@ -170,11 +170,6 @@ impl Timeline {
         }
     }
 
-    /// Pulses from the song's start to pulse `pulse` of entry `e`.
-    pub fn song_pulse(&self, e: usize, pulse: f64) -> f64 {
-        self.prefix.get(e).map_or(f64::INFINITY, |&p| p as f64 + pulse)
-    }
-
     /// Seconds from the song's start to `g` pulses into it (as
     /// [`Timeline::pulses_at`] counts them).
     fn seconds_at(&self, g: f64) -> f64 {
