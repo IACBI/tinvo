@@ -497,7 +497,7 @@ Known limits (left as they are):
 
 ## More kinds of music
 
-TINVO is at home with pattern-based electronic music: techno, house, electro, synthwave, lo-fi and boom bap, ambient loops. Phase 9 added triplet and 32nd-note grids, time signatures and tempo changes, and Phase 10 live-played parts: recording, the pedal and wheels, MIDI files and MIDI output. The phases below take it further, toward larger arrangements, plugins, sampled instruments and recorded vocals and instruments. Phases 11 to 15 have shipped, and Phase 16 follows. They are ordered so that each builds on the ones before. Like every phase so far, each ends with a usable, tested program and adds no dependency. Sizes are relative.
+TINVO is at home with pattern-based electronic music: techno, house, electro, synthwave, lo-fi and boom bap, ambient loops. Phase 9 added triplet and 32nd-note grids, time signatures and tempo changes, and Phase 10 live-played parts: recording, the pedal and wheels, MIDI files and MIDI output. The phases below take it further, toward larger arrangements, plugins, sampled instruments and recorded vocals and instruments. All of them, Phases 11 to 16, have shipped. They are ordered so that each builds on the ones before. Like every phase so far, each ends with a usable, tested program and adds no dependency. Sizes are relative.
 
 ### Phase 11: Mixer (medium) ✅ (0.25.0)
 
@@ -726,7 +726,7 @@ Done: files over 2^22 values stream, each clip keeping its first 65,536 frames i
 
 Both halves are in: a take onto an audio track while the song plays, counted in, aligned by the round trip `tinvo loopback --save` measures, placed as a clip in place of those starting within it; punch-in over the loop region after a pre-roll entry (when there is one); takes kept on their track, up to 256 (format 22), and comps built by splitting clips and taking each part from another take, crossfading where they meet.
 
-### Phase 16: Fitting recordings to the song (medium)
+### Phase 16: Fitting recordings to the song (medium) ✅ (0.31.0)
 
 For recordings that are out of time, out of tune or in another key: loops, vocals, guitars.
 - Time-stretching: a clip made longer or shorter at the same pitch, to a number of beats, from its own tempo to the song's, or to a percentage.
@@ -741,6 +741,13 @@ Each writes a new file, as Ardour does, rather than working while the song plays
 - Transposing: a stretch, then reading it that much faster; for one voice, pitch-synchronous overlap-add.
 - Tuning (`warp/pitch.rs`, `warp/tune.rs`): the pitch is followed with YIN's difference function and the best path through its candidates over the whole clip, moved toward the scale's notes by a correction smoothed over the speed, and the voice's periods laid out again at that pitch, sample-accurate between frames.
 - The editor (`rework.rs`): the work runs on a thread of its own over what the clip plays and a second on either side, and ends in a WAV file put in place like a take's.
+
+Known limits:
+- The quality is measured on known signals (pitch, level, attacks, stereo image), not judged by ear.
+- A clip to rework, or what comes of it, is at most 2^25 frames (11 min 39 s at 48 kHz); one transposed up by N semitones 2^(N/12) times less, unless as a voice.
+- A voice moved far down (an octave or more) sounds grainy, and no pitch is looked for in a file below 8 kHz.
+- Stopping a session stops the work; nothing of it is kept.
+- A project saved to another folder while the work goes on finds the new file in the old one.
 
 ## Known limitations of the foundation
 

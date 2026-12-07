@@ -6,6 +6,10 @@ Author: 𝓐.𝓒.𝓑
 
 ## [Unreleased]
 
+## [0.31.0] - 2026-12-08
+
+Phase 16: recordings fitted to the song's tempo, key and tuning, and programs to download. The project format is unchanged (22).
+
 ### Added
 - Programs to download with each release, so TINVO no longer has to be built: Windows and Linux on x86-64 and ARM, and one for every Mac, with their checksums and signed proof of which commit they were built from.
 - Time-stretching: `*` in the clip view makes the clip under the cursor longer or shorter at the same pitch, to so many beats of the song (`8`), from its own tempo to the song's (`96bpm`) or to a percentage of its length (`110%`), between 25 % and 400 %. Attacks stay sharp and in time, tones keep their pitch, and a stereo image stays where it is.
@@ -705,7 +709,8 @@ A review of the 0.13.0 backends against their documentation and sources (alsa-li
 - `.tvo` project files and WAV export.
 - Command-line tools: `render`, `demo`, `probe` and `bench`.
 
-[Unreleased]: https://github.com/IACBI/tinvo/compare/v0.30.1...HEAD
+[Unreleased]: https://github.com/IACBI/tinvo/compare/v0.31.0...HEAD
+[0.31.0]: https://github.com/IACBI/tinvo/compare/v0.30.1...v0.31.0
 [0.30.1]: https://github.com/IACBI/tinvo/compare/v0.30.0...v0.30.1
 [0.30.0]: https://github.com/IACBI/tinvo/compare/v0.29.1...v0.30.0
 [0.29.1]: https://github.com/IACBI/tinvo/compare/v0.29.0...v0.29.1
