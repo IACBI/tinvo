@@ -1829,8 +1829,8 @@ impl Project {
                         if t.kind != InstrumentKind::Sampler && !table {
                             return Err(err(format!("a {} track has no sample", t.kind.id())));
                         }
-                        if rest.is_empty() {
-                            return Err(err("expected 'sample <path>'".into()));
+                        if rest.is_empty() || rest.contains('\0') {
+                            return Err(err("expected 'sample <path>', without NUL characters".into()));
                         }
                         if rest.len() > crate::sample::MAX_PATH_BYTES {
                             let max = crate::sample::MAX_PATH_BYTES;
@@ -2372,6 +2372,17 @@ impl Project {
     /// ([`crate::clip::cost`]: the files in memory, and the starts of the
     /// clips on streamed ones). Long files are streamed by `streamer`.
     pub fn load_clips_within(&self, budget: usize, streamer: &Streamer) -> (ClipBank, Vec<String>) {
+        self.load_clips_with(budget, streamer, true)
+    }
+
+    /// [`Project::load_clips`] for an offline render, which reads every
+    /// block of a streamed file itself: their heads take nothing.
+    pub fn load_clips_offline(&self, samples: &Bank) -> (ClipBank, Vec<String>) {
+        let used: usize = samples.values().map(|s| s.frames()).sum();
+        self.load_clips_with(crate::sample::PROJECT_FRAMES.saturating_sub(used), &Streamer::manual(), false)
+    }
+
+    fn load_clips_with(&self, budget: usize, streamer: &Streamer, heads: bool) -> (ClipBank, Vec<String>) {
         let (mut bank, mut errors, mut tried) = (ClipBank::new(), Vec::new(), std::collections::HashSet::new());
         let clips = || self.tracks.iter().flat_map(|t| t.clips.iter());
         let mut used = 0;
@@ -2380,10 +2391,10 @@ impl Project {
                 continue;
             }
             let left = budget.saturating_sub(used);
-            match crate::clip::load_within(Path::new(path), left, streamer) {
+            match crate::clip::load_with(Path::new(path), left, streamer, heads) {
                 Ok(a) => {
                     bank.insert(path.to_string(), Arc::new(a));
-                    let now = crate::clip::cost(clips(), &bank);
+                    let now = crate::clip::cost_with(clips(), &bank, heads);
                     if now > budget {
                         bank.remove(path);
                         let shown = crate::fsutil::shown(Path::new(path));
@@ -2396,6 +2407,39 @@ impl Project {
             }
         }
         (bank, errors)
+    }
+
+    /// Why a clip plays less of its file in the song entries `entries` than
+    /// it was placed to, if one does: its file as `bank` holds it is
+    /// shorter than the clip reaches (the file was changed since), so the
+    /// clip would be cut short or silent there.
+    pub fn short_clip(&self, bank: &ClipBank, entries: std::ops::Range<usize>) -> Option<String> {
+        let tl = crate::clipview::Timeline::new(self, 1);
+        let (from, to) = (tl.seconds(entries.start, 0.0), tl.seconds(entries.end, 0.0));
+        let at = |c: &ClipData| tl.seconds(usize::from(c.entry), f64::from(c.pulse));
+        // One past its entry's end plays nowhere.
+        let plays = |c: &&ClipData| u64::from(c.pulse) < tl.pulses(usize::from(c.entry));
+        let clips = self.tracks.iter().flat_map(|t| {
+            let next = move |k: usize| t.clips[k + 1..].iter().find(plays);
+            t.clips.iter().enumerate().filter(move |(_, c)| plays(c)).map(move |(k, c)| (t, c, next(k)))
+        });
+        clips.into_iter().find_map(|(t, c, next)| {
+            let audio = bank.get(&c.path)?;
+            let (have, rate) = (audio.frames() as u64, f64::from(audio.sample_rate()));
+            // What is missing would play from here, until the clip ends, the
+            // track's next one cuts it off or the entries end.
+            let lost = at(c) + have.saturating_sub(c.start) as f64 / rate;
+            let end = (at(c) + c.len as f64 / rate).min(next.map_or(to, at)).min(to);
+            (c.start + c.len > have && lost.max(from) < end).then(|| {
+                let shown = crate::fsutil::shown(Path::new(&c.path));
+                format!(
+                    "the clip file {shown} holds {have} frames, fewer than {}'s clip in entry {} plays to ({}); it changed since the clip was placed, so place it again",
+                    t.name,
+                    c.entry + 1,
+                    c.start + c.len
+                )
+            })
+        })
     }
 
     /// The engine's list of each track's clips, with what `bank` holds of
@@ -2803,6 +2847,9 @@ fn parse_zone(rest: &str, ver: u32) -> Result<ZoneData, String> {
         mode: if ver >= 19 { parse_mode(mode)? } else { Mode::Track },
     };
     place.check()?;
+    if left.contains('\0') {
+        return Err("a zone's path holds no NUL character".into());
+    }
     Ok(ZoneData { place, path: left.to_string() })
 }
 
@@ -4872,6 +4919,65 @@ pattern_division A 1/8
     }
 
     #[test]
+    fn a_clip_file_cut_short_matters_only_where_what_is_missing_would_play() {
+        let dir = std::env::temp_dir().join(format!("tinvo-proj-short-clip-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("short.wav");
+        // A tenth of a second, in entries of two.
+        crate::wav::write_file(&file, &[0.25; 4800], 1, 48_000, crate::wav::SampleFormat::Pcm16).unwrap();
+        let mut p = Project::new();
+        p.tempo = 120.0;
+        p.song = vec![0, 0, 0];
+        p.apply(Edit::AddTrack(InstrumentKind::Audio)).unwrap();
+        let clip = |entry, pulse, len| ClipData::new(file.display().to_string(), entry, pulse, len);
+        let mut short = |clips: Vec<ClipData>| {
+            p.tracks[0].clips = clips.into();
+            let (bank, errors) = p.load_clips(&Bank::new(), &Streamer::manual());
+            assert!(errors.is_empty(), "{errors:?}");
+            [0..1, 1..2, 2..3, 0..3].map(|r| p.short_clip(&bank, r).is_some())
+        };
+        // As long as its file: nowhere.
+        assert_eq!(short(vec![clip(0, 0, 4800)]), [false; 4]);
+        // Ended before the entries played, or starting after them.
+        assert_eq!(short(vec![clip(0, 0, 9600)]), [true, false, false, true]);
+        assert_eq!(short(vec![clip(2, 0, 9600)]), [false, false, true, true]);
+        // Five seconds, so playing on into them...
+        assert_eq!(short(vec![clip(0, 0, 240_000)]), [true; 4]);
+        // ...unless the track's next clip cuts it off first, before or
+        // after what is missing would start.
+        assert_eq!(short(vec![clip(0, 0, 240_000), clip(1, 0, 4800)]), [true, false, false, true]);
+        assert_eq!(short(vec![clip(0, 0, 240_000), clip(0, 1, 4800)]), [false; 4]);
+        // Past its entry's end a clip neither plays nor cuts another off.
+        assert_eq!(short(vec![clip(0, 700, 9600)]), [false; 4]);
+        assert_eq!(short(vec![clip(0, 0, 240_000), clip(0, 700, 4800)]), [true; 4]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_offline_render_counts_no_heads_of_streamed_files() {
+        let dir = std::env::temp_dir().join(format!("tinvo-proj-offline-heads-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let long = dir.join("long.wav");
+        let frames = (crate::stream::STREAM_VALUES / 2 + 1) as usize;
+        crate::wav::write_file(&long, &vec![0.25; 2 * frames], 2, 48_000, crate::wav::SampleFormat::Pcm16).unwrap();
+        let mut p = Project::new();
+        p.song = vec![0];
+        p.apply(Edit::AddTrack(InstrumentKind::Audio)).unwrap();
+        let path = long.display().to_string();
+        p.tracks[0].clips = (0..3u16)
+            .map(|k| ClipData { start: u64::from(k) * 1000, ..ClipData::new(path.clone(), 0, k * 24, 100) })
+            .collect::<Vec<_>>()
+            .into();
+        // Three heads where two fit: refused live, not offline.
+        let budget = 2 * crate::stream::head_cost(2) + 1;
+        let (bank, errors) = p.load_clips_within(budget, &Streamer::manual());
+        assert!(bank.is_empty() && errors[0].contains("the starts of its clips"), "{errors:?}");
+        let (bank, errors) = p.load_clips_with(budget, &Streamer::manual(), false);
+        assert!(errors.is_empty() && bank.contains_key(&path), "{errors:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_project_holds_only_clips_an_audio_track_can_play() {
         let audio = |body: &str| format!("tinvo 21\nsong A B\n\ntrack audio\n{body}end\n");
         Project::from_text(&audio("clip 0 0 0 10 0 0 0 a.wav\nclip 1 767 5 1 6 1 1 b c.wav\n")).unwrap();
@@ -4887,6 +4993,9 @@ pattern_division A 1/8
             (audio("clip 0 0 0 10 0 11 0 a.wav\n"), "a fade longer than the clip"),
             (audio("clip 0 0 0 10 NaN 0 0 a.wav\n"), "a gain that is no number"),
             (audio("clip 0 0 0 10 0 0 0\n"), "no path"),
+            (audio("clip 0 0 0 10 0 0 0 a\0.wav\n"), "a NUL in a clip's path"),
+            ("tinvo 22\nsong A\n\ntrack audio\ntake 0 0 0 10 a\0.wav\nend\n".into(), "a NUL in a take's path"),
+            ("tinvo 21\nsong A\n\ntrack sampler\nsample a\0.wav\nend\n".into(), "a NUL in a sample's path"),
             (audio("step 0 60 100 1\n"), "a step on an audio track"),
             (audio("midi_out true\n"), "MIDI out on an audio track"),
             (audio("parts A B\n"), "parts on an audio track"),

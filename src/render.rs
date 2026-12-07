@@ -28,11 +28,22 @@ use std::sync::Arc;
 /// `project` plays, which writing it would destroy. The error follows the path, as
 /// in "song.tvo is the project itself".
 pub fn check_destination(project: &Project, project_path: Option<&Path>, out: &Path) -> Result<(), String> {
+    check_destination_keeping(project, project_path, out, std::iter::empty())
+}
+
+/// [`check_destination`], keeping the files `kept` names too
+/// ([`check_overwrite_keeping`]).
+pub fn check_destination_keeping<'a>(
+    project: &Project,
+    project_path: Option<&Path>,
+    out: &Path,
+    kept: impl IntoIterator<Item = &'a str>,
+) -> Result<(), String> {
     let ext = out.extension().and_then(|e| e.to_str()).unwrap_or("");
     if !["wav", "mid", "midi"].iter().any(|e| ext.eq_ignore_ascii_case(e)) {
         return Err("is not a .wav or .mid file".into());
     }
-    check_overwrite(project, project_path, out)
+    check_overwrite_keeping(project, project_path, out, kept)
 }
 
 /// Checks that writing `out` destroys nothing `project` needs: that it is
@@ -40,29 +51,48 @@ pub fn check_destination(project: &Project, project_path: Option<&Path>, out: &P
 /// `project_path`. A project's save passes no `project_path`, as it may
 /// write over itself. The error follows the path.
 pub fn check_overwrite(project: &Project, project_path: Option<&Path>, out: &Path) -> Result<(), String> {
-    let out = match std::fs::canonicalize(out) {
-        Ok(p) => p,
+    check_overwrite_keeping(project, project_path, out, std::iter::empty())
+}
+
+/// [`check_overwrite`], also refusing the files `kept` names: those the
+/// editor's undo history or the project's saved file still play. A file
+/// gone counts as much as one there: it may come back, and a new one
+/// under its name would play in its place.
+pub fn check_overwrite_keeping<'a>(
+    project: &Project,
+    project_path: Option<&Path>,
+    out: &Path,
+    kept: impl IntoIterator<Item = &'a str>,
+) -> Result<(), String> {
+    match std::fs::canonicalize(out) {
+        Ok(p) if p.is_dir() => return Err("is a folder; choose a file name".into()),
+        Ok(_) => {}
         // Nothing at the name: a new file.
-        Err(_) if std::fs::symlink_metadata(out).is_err() => return Ok(()),
+        Err(_) if std::fs::symlink_metadata(out).is_err() => {}
         // Something that does not resolve, such as a link to a file gone,
         // may still stand for a sample the editor holds.
         Err(e) => return Err(format!("cannot be followed ({e}); choose another name")),
-    };
-    if out.is_dir() {
-        return Err("is a folder; choose a file name".into());
     }
-    let same = |p: &Path| std::fs::canonicalize(p).is_ok_and(|p| p == out);
-    if project_path.is_some_and(same) {
+    let out = crate::fsutil::resolved(out);
+    // Each file once: clips often share one.
+    let mut seen = std::collections::HashSet::new();
+    let mut same = |p: &str| {
+        seen.insert(p.to_string()) && crate::fsutil::same_resolved(&crate::fsutil::resolved(Path::new(p)), &out)
+    };
+    if project_path.is_some_and(|p| crate::fsutil::same_resolved(&crate::fsutil::resolved(p), &out)) {
         return Err("is the project itself".into());
     }
-    if project.tracks.iter().flat_map(TrackData::sample_paths).any(|s| same(Path::new(s))) {
+    if project.tracks.iter().flat_map(TrackData::sample_paths).any(&mut same) {
         return Err("is a sample the project plays".into());
     }
-    if project.tracks.iter().flat_map(TrackData::clip_paths).any(|s| same(Path::new(s))) {
+    if project.tracks.iter().flat_map(TrackData::clip_paths).any(&mut same) {
         return Err("is a clip the project plays".into());
     }
-    if project.tracks.iter().flat_map(TrackData::take_paths).any(|s| same(Path::new(s))) {
+    if project.tracks.iter().flat_map(TrackData::take_paths).any(&mut same) {
         return Err("is a take the project keeps".into());
+    }
+    if kept.into_iter().any(&mut same) {
+        return Err("is a file the undo history or the saved project still plays".into());
     }
     Ok(())
 }
@@ -120,6 +150,22 @@ pub fn resolve(project: &Project, source: Source) -> Source {
         Source::Region if project.active_loop().is_some() => Source::Region,
         Source::Pattern(p) if usize::from(p) < MAX_PATTERNS => source,
         _ => Source::Pattern(0),
+    }
+}
+
+/// Whether a render of `source` plays the song's audio clips: patterns
+/// hold none.
+pub fn plays_clips(project: &Project, source: Source) -> bool {
+    matches!(resolve(project, source), Source::Song | Source::Region)
+}
+
+/// The song entries a render of `source` plays: all of them, the loop
+/// region's, or none for a pattern.
+pub fn entries_played(project: &Project, source: Source) -> std::ops::Range<usize> {
+    match resolve(project, source) {
+        Source::Region => project.active_loop().map_or(0..0, |(a, b)| usize::from(a)..usize::from(b) + 1),
+        Source::Song => 0..project.song.len(),
+        _ => 0..0,
     }
 }
 

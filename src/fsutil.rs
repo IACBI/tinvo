@@ -17,6 +17,84 @@ pub fn shown(path: &Path) -> String {
     crate::tui::printable_line(&path.display().to_string())
 }
 
+/// Where `path` leads, as a key to compare paths spelled differently: its
+/// canonical form, or for a file not there (yet) its nearest existing
+/// folder's with the rest of it appended, `..` taken back by name (no
+/// link can be among folders not there).
+pub fn resolved(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    // A link to a file gone leads where that file was.
+    for _ in 0..40 {
+        if std::fs::canonicalize(&abs).is_ok() {
+            break;
+        }
+        match std::fs::symlink_metadata(&abs) {
+            Ok(m) if m.file_type().is_symlink() => match (std::fs::read_link(&abs), abs.parent()) {
+                (Ok(to), Some(dir)) => abs = std::path::absolute(dir.join(to)).unwrap_or(abs),
+                _ => break,
+            },
+            _ => break,
+        }
+    }
+    let mut rest = Vec::new();
+    let mut base: &Path = &abs;
+    let mut out = loop {
+        if let Ok(c) = std::fs::canonicalize(base) {
+            break c;
+        }
+        match (base.parent(), base.file_name()) {
+            (Some(parent), _) if parent != base => {
+                rest.push(base.components().next_back());
+                base = parent;
+            }
+            _ => break base.to_path_buf(),
+        }
+    };
+    for c in rest.into_iter().rev().flatten() {
+        match c {
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::CurDir => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Whether `a` and `b` lead to one file, or would once it is there
+/// ([`resolved`]). Without case on Windows and macOS, whose usual file
+/// systems ignore it.
+pub fn same_file(a: &Path, b: &Path) -> bool {
+    same_resolved(&resolved(a), &resolved(b))
+}
+
+/// [`same_file`] for paths already [`resolved`].
+pub fn same_resolved(a: &Path, b: &Path) -> bool {
+    if cfg!(any(windows, target_os = "macos")) { same_any_case(a, b) } else { a == b }
+}
+
+/// Whether `a` and `b`, [`resolved`], are one path but for case, as
+/// Windows and macOS compare names: each character by its one upper case
+/// form, where it has one (σ, ς and Σ alike; ß as itself). For names to
+/// keep free, as a folder on any system may ignore case.
+pub fn same_any_case(a: &Path, b: &Path) -> bool {
+    let fold = |p: &Path| -> String {
+        p.to_string_lossy()
+            .chars()
+            .map(|c| {
+                let mut u = c.to_uppercase();
+                match (u.next(), u.next()) {
+                    (Some(one), None) => one,
+                    _ => c,
+                }
+            })
+            .collect()
+    };
+    fold(a) == fold(b)
+}
+
 /// Creates a new, empty temporary file in the directory of `path`. Its name
 /// does not grow with `path`'s, so a file whose name is as long as a name
 /// may be can still be written.
@@ -267,6 +345,35 @@ mod tests {
             assert_eq!(std::fs::read_to_string(&to).unwrap(), "new");
             assert!(!from.exists());
             std::fs::remove_file(&to).unwrap();
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn paths_spelled_differently_lead_to_one_file_whether_or_not_it_is_there() {
+        let dir = std::env::temp_dir().join(format!("tinvo-resolved-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        let plain = dir.join("take.wav");
+        // Not there: by the folders that are and the names that are not.
+        assert!(same_file(&plain, &dir.join("sub").join("..").join("take.wav")));
+        assert!(same_file(&plain, &dir.join("gone").join("..").join(".").join("take.wav")));
+        assert!(!same_file(&plain, &dir.join("sub").join("take.wav")));
+        // There, and once it is gone again.
+        std::fs::write(&plain, b"x").unwrap();
+        assert!(same_file(&dir.join("sub").join("..").join("take.wav"), &plain));
+        std::fs::remove_file(&plain).unwrap();
+        assert_eq!(same_file(&plain, &dir.join("TAKE.wav")), cfg!(any(windows, target_os = "macos")));
+        // Folded as those file systems fold: one upper case form each.
+        let folds = cfg!(any(windows, target_os = "macos"));
+        assert_eq!(same_file(&dir.join("aσ.wav"), &dir.join("AΣ.wav")), folds);
+        assert_eq!(same_file(&dir.join("aς.wav"), &dir.join("AΣ.wav")), folds);
+        assert!(!same_file(&dir.join("\u{212A}.wav"), &dir.join("K.wav")));
+        // A link to a file gone leads where it was.
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(dir.join("sub").join("gone.wav"), dir.join("link.wav")).unwrap();
+            assert!(same_file(&dir.join("link.wav"), &dir.join("sub").join("gone.wav")));
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }

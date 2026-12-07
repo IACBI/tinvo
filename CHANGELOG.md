@@ -6,6 +6,19 @@ Author: 𝓐.𝓒.𝓑
 
 ## [Unreleased]
 
+### Fixed
+- Recordings are never lost to a file name:
+  - A take's name is kept short (under 160 bytes) whatever the project and track are called, where a 255-byte name could leave it nowhere to go.
+  - It is not a name the project, its saved file or its undo history gives a sample, clip or take whose file is gone, also when that name is spelled another way (`sub/../take.wav`). This also holds for the free name a take goes to when another program took its own meanwhile.
+  - A recording that cannot be put in place, or whose input or disk fails, stays in its temporary file, finished as a WAV file where the disk lets it be, and the message names it. `tinvo record` keeps what it captured before the input failed.
+- An export or a save writes over no file the undo history or the project's saved file still plays, nor over a sample, clip or take whose file is gone (it may come back), however the path is spelled, also through a link to it. An export or stem whose name another program took meanwhile goes to the next free name none of these has.
+- A WAV file under the autosave's name (`song.tvo.autosave` placed as a clip), or anything there that is not a plain readable file, is never written over, deleted, recovered or set aside, and does not stop a save there as an autosave would.
+- `tinvo demo` writes over no project another session has open under that name.
+- A pattern's export no longer needs the song's clip files. A song's or loop region's export is refused when a clip's file, as loaded, has become shorter than the clip plays to and what is missing would have played there.
+- `tinvo render` no longer counts the starts of streamed clips against the project's budget, as it reads every block itself.
+- A project path holding a NUL character (on a sample, zone, clip or take line) is refused when the project is read, as no system opens it.
+- A WAV file whose extensible format names another codec's GUID is refused, not read as PCM or float.
+
 ## [0.30.0] - 2026-12-05
 
 ### Added

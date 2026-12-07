@@ -255,6 +255,9 @@ pub struct FileWriter {
     /// The temporary file, until it is renamed over `path`.
     tmp: Option<PathBuf>,
     path: PathBuf,
+    /// A recording: what it holds is never deleted, also when it cannot be
+    /// put in place or is dropped unfinished ([`FileWriter::keeping`]).
+    keep: bool,
 }
 
 impl FileWriter {
@@ -262,7 +265,7 @@ impl FileWriter {
         let (file, tmp) =
             crate::fsutil::create_temp_beside(path).map_err(|e| format!("{}: {e}", crate::fsutil::shown(path)))?;
         // From here on, dropping `w` removes the temporary file.
-        let mut w = Self { inner: None, tmp: Some(tmp), path: path.to_path_buf() };
+        let mut w = Self { inner: None, tmp: Some(tmp), path: path.to_path_buf(), keep: false };
         let writer =
             Writer::new(BufWriter::with_capacity(1 << 16, file), channels, sample_rate, format, FILE_DITHER_SEED);
         w.inner = Some(writer.map_err(|e| w.error(&e))?);
@@ -271,6 +274,27 @@ impl FileWriter {
 
     fn error(&self, e: &dyn fmt::Display) -> String {
         format!("{}: {e}", crate::fsutil::shown(&self.path))
+    }
+
+    /// Makes it a recording's: a performance cannot be played again, so its
+    /// temporary file stays where it cannot be put in place, or if this is
+    /// dropped unfinished, and the errors name it.
+    pub fn keeping(mut self) -> Self {
+        self.keep = true;
+        self
+    }
+
+    /// Removes the temporary file, kept or not: there is nothing in it.
+    pub fn discard(mut self) {
+        self.keep = false;
+    }
+
+    /// `e`, saying where what was written is kept, for a recording's.
+    pub fn kept_error(&self, e: &dyn fmt::Display) -> String {
+        match self.tmp.as_deref().filter(|_| self.keep) {
+            Some(tmp) => format!("{e}; what was recorded is kept in {}", crate::fsutil::shown(tmp)),
+            None => e.to_string(),
+        }
     }
 
     pub fn write(&mut self, samples: &[f32]) -> Result<(), String> {
@@ -291,9 +315,18 @@ impl FileWriter {
     /// to the first free `<stem>-2.wav`, `<stem>-3.wav`, ... beside it.
     /// Returns where it went.
     pub fn finish_new(self) -> Result<(EncodeStats, PathBuf), String> {
+        self.finish_new_except(|_| false)
+    }
+
+    /// [`FileWriter::finish_new`], passing over the names `taken` says are
+    /// taken though nothing is there (a project still names them).
+    pub fn finish_new_except(self, taken: impl Fn(&Path) -> bool) -> Result<(EncodeStats, PathBuf), String> {
         self.finish_with(|tmp, path| {
             for n in 1..1000 {
                 let to = if n == 1 { path.to_path_buf() } else { numbered(path, n) };
+                if taken(&to) {
+                    continue;
+                }
                 match crate::fsutil::rename_new(tmp, &to) {
                     Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
                     r => return r.map(|()| to),
@@ -308,16 +341,16 @@ impl FileWriter {
         publish: impl FnOnce(&Path, &Path) -> std::io::Result<PathBuf>,
     ) -> Result<(EncodeStats, PathBuf), String> {
         let w = self.inner.take().expect("finished twice");
-        let (buf, stats) = w.finish().map_err(|e| self.error(&e))?;
-        let file = buf.into_inner().map_err(|e| self.error(&e.into_error()))?;
+        let (buf, stats) = w.finish().map_err(|e| self.kept_error(&self.error(&e)))?;
+        let file = buf.into_inner().map_err(|e| self.kept_error(&self.error(&e.into_error())))?;
         drop(file);
-        let tmp = self.tmp.take().expect("the temporary file is kept until now");
-        match publish(&tmp, &self.path) {
-            Ok(to) => Ok((stats, to)),
-            Err(e) => {
-                let _ = std::fs::remove_file(&tmp);
-                Err(self.error(&e))
+        match publish(self.tmp.as_deref().expect("the temporary file is kept until now"), &self.path) {
+            Ok(to) => {
+                self.tmp = None;
+                Ok((stats, to))
             }
+            // Dropped, `self` removes the temporary file, unless it is kept.
+            Err(e) => Err(self.kept_error(&self.error(&e))),
         }
     }
 }
@@ -334,6 +367,13 @@ fn numbered(path: &Path, n: u32) -> PathBuf {
 
 impl Drop for FileWriter {
     fn drop(&mut self) {
+        if self.keep {
+            // A recording kept: its header says how long it is, so it opens.
+            if let Some(w) = self.inner.take() {
+                let _ = w.finish().map(|(mut buf, _)| buf.flush());
+            }
+            return;
+        }
         if let Some(tmp) = self.tmp.take() {
             // Closed first: Windows cannot remove an open file.
             drop(self.inner.take());
@@ -431,8 +471,10 @@ pub fn read_info<R: Read + Seek>(r: &mut R) -> Result<Info, WavError> {
                     if c.len() < 40 {
                         return Err(WavError::Malformed("extensible fmt chunk too short"));
                     }
-                    // The sub-format GUID starts with the plain format tag.
-                    tag = u16_at(&c, 24);
+                    // The sub-format GUID is the plain format tag in
+                    // Microsoft's base GUID; another GUID is another codec.
+                    const BASE: [u8; 14] = [0, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0xAA, 0, 0x38, 0x9B, 0x71];
+                    tag = if c[26..40] == BASE { u16_at(&c, 24) } else { TAG_EXTENSIBLE };
                 }
                 fmt = Some((tag, u16_at(&c, 2), u32_at(&c, 4), u16_at(&c, 12), u16_at(&c, 14)));
             }
@@ -669,6 +711,11 @@ pub(crate) mod tests {
         b.extend_from_slice(&(-32_768i16).to_le_bytes());
         let d = decode(&b).unwrap();
         assert_eq!(d.samples, vec![0.5, -1.0]);
+        // The same tag in another codec's GUID is not PCM.
+        let mut other = b.clone();
+        let at = other.windows(4).position(|w| w == b"data").unwrap() - 1;
+        other[at] ^= 0xFF;
+        assert!(matches!(decode(&other), Err(WavError::Unsupported(_))));
 
         let mut b8 = b"RIFF\0\0\0\0WAVEfmt ".to_vec();
         b8.extend_from_slice(&16u32.to_le_bytes());
