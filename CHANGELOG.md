@@ -29,6 +29,9 @@ Author: 𝓐.𝓒.𝓑
 - A click in the clip view selects the clip its cell draws, not one picked before that also plays there.
 - Undoing or redoing a change to a clip moves the clip view's cursor to it.
 - A take that could not be placed says so, and why, before its file's path, which could push that off the line.
+- A streamed clip that starts while several at low sample rates play is less likely to wait for the disk reader's buffers: about 6 s of a file are read ahead at most, where a file at 8 kHz held up to half a minute of them.
+- The waveform overviews of streamed clip files count against the project's audio budget (one value for each 1024 frames).
+- Song starts count for the work they can take in what the audio thread spends on commands in one callback.
 - `v` opens no piano roll on an audio track, and the key list's fixed keys name `0`, which adds one.
 
 ## [0.30.0] - 2026-12-05

@@ -1031,6 +1031,8 @@ fn command_cost(cmd: &Command) -> u32 {
         Command::SetPluginParam { .. } => 4,
         // A look through the song's entries, at most.
         Command::SetClips { .. } => 16,
+        // The song laid out in time again, at most.
+        Command::PlaySong { .. } | Command::RecordAudio { .. } => 512,
         // A walk through every audio track's clips.
         Command::Edit(Edit::InsertSongEntry { .. } | Edit::RemoveSongEntry(_)) => 512,
         _ => 1,
@@ -8506,6 +8508,13 @@ mod tests {
         e.begin(64);
         e.process(&mut out);
         assert_eq!(e.track_count(), 0, "the next callback");
+        // The song's start may lay the whole song out again: eight a callback.
+        for _ in 0..20 {
+            tx.push(Command::PlaySong { entry: 0 }).unwrap();
+        }
+        e.process(&mut out);
+        let mut rx = e.commands.take().unwrap();
+        assert_eq!(std::iter::from_fn(|| rx.pop()).count(), 12);
     }
 
     fn effect_param(kind: EffectKind, id: &str) -> u8 {

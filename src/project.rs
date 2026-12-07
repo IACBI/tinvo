@@ -2398,7 +2398,9 @@ impl Project {
                     if now > budget {
                         bank.remove(path);
                         let shown = crate::fsutil::shown(Path::new(path));
-                        errors.push(format!("{shown}: the starts of its clips take more than the {left} values left"));
+                        errors.push(format!(
+                            "{shown}: what its clips keep in memory takes more than the {left} values left"
+                        ));
                     } else {
                         used = now;
                     }
@@ -4971,7 +4973,7 @@ pattern_division A 1/8
         // Three heads where two fit: refused live, not offline.
         let budget = 2 * crate::stream::head_cost(2) + 1;
         let (bank, errors) = p.load_clips_within(budget, &Streamer::manual());
-        assert!(bank.is_empty() && errors[0].contains("the starts of its clips"), "{errors:?}");
+        assert!(bank.is_empty() && errors[0].contains("what its clips keep in memory"), "{errors:?}");
         let (bank, errors) = p.load_clips_with(budget, &Streamer::manual(), false);
         assert!(errors.is_empty() && bank.contains_key(&path), "{errors:?}");
         let _ = std::fs::remove_dir_all(&dir);
