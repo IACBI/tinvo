@@ -213,6 +213,9 @@ actions! {
     ClipSplit "clip_split" Clips [c('|')] "split the clip at the cursor's column, the two parts crossfading over 3 ms";
     TakeNext "take_next" Clips [c(';')] "play the same span from the track's next take instead";
     TakePrev "take_prev" Clips [c(':')] "play the same span from the track's previous take instead";
+    ClipStretch "clip_stretch" Clips [c('*')] "make the clip longer or shorter at the same pitch: to so many beats, from its own tempo to the song's, or to a percentage; again stops the work";
+    ClipTranspose "clip_transpose" Clips [c('+')] "move the clip's pitch by semitones, its length kept; again stops the work";
+    ClipTune "clip_tune" Clips [c('#')] "tune the clip, one voice, to the notes of a scale; again stops the work";
     PrevClip "prev_clip" Clips [PageUp] "to the start of the clip before";
     NextClip "next_clip" Clips [PageDown] "to the start of the next clip";
     CoarseUp "coarse_up" Params [PageUp] "value up, coarse";
@@ -259,6 +262,9 @@ const LATE: &[Action] = &[
     Action::ClipSplit,
     Action::TakeNext,
     Action::TakePrev,
+    Action::ClipStretch,
+    Action::ClipTranspose,
+    Action::ClipTune,
 ];
 
 /// Whether `a` and `b` are active at the same time somewhere, so cannot

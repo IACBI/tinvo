@@ -172,7 +172,7 @@ impl Timeline {
 
     /// Seconds from the song's start to `g` pulses into it (as
     /// [`Timeline::pulses_at`] counts them).
-    fn seconds_at(&self, g: f64) -> f64 {
+    pub fn seconds_at(&self, g: f64) -> f64 {
         let total = self.prefix.last().copied().unwrap_or(0) as f64;
         if g >= total {
             return self.end + (g - total) * self.end_pulse_seconds();

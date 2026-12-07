@@ -8,6 +8,11 @@ Author: 𝓐.𝓒.𝓑
 
 ### Added
 - Programs to download with each release, so TINVO no longer has to be built: Windows and Linux on x86-64 and ARM, and one for every Mac, with their checksums and signed proof of which commit they were built from.
+- Time-stretching: `*` in the clip view makes the clip under the cursor longer or shorter at the same pitch, to so many beats of the song (`8`), from its own tempo to the song's (`96bpm`) or to a percentage of its length (`110%`), between 25 % and 400 %. Attacks stay sharp and in time, tones keep their pitch, and a stereo image stays where it is.
+- Transposing: `+` moves a clip's pitch by up to 24 semitones either way at the same length. `2 voice` does it for one voice or instrument without changing its character.
+- Pitch correction: `#` tunes a clip of one voice or instrument to a key and a scale (major, minor, harmonic, dorian, mixolydian, pentatonic, minor-pentatonic or chromatic), with a strength and a speed: slow keeps vibrato, `0ms` is the hard effect. What has no pitch is left alone.
+- Each of these runs in the background, its progress in the header (the same key stops it), and writes a new WAV file beside the project, which takes the clip's place as one undo step. The recording is never changed, and up to a second on either side of the clip is there too, so its ends can be moved out. A clip moved, faded or turned up or down meanwhile stays so.
+- `tinvo stretch`, `tinvo transpose` and `tinvo tune` do the same to a WAV file.
 
 ## [0.30.1] - 2026-12-07
 

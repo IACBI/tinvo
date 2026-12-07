@@ -13,9 +13,11 @@ use tinvo::midi;
 use tinvo::project::{Project, pattern_name};
 use tinvo::record::Recorder;
 use tinvo::render::{self, RenderOptions, Source};
+use tinvo::rework::{self, Interval, Length, Work};
 use tinvo::settings::{self, Settings};
 use tinvo::smf;
 use tinvo::tui::printable_line as shown;
+use tinvo::warp::tune::Tuning;
 use tinvo::wav::{self, SampleFormat};
 
 /// Ends a usage error: the whole usage would push the error off a small
@@ -48,6 +50,16 @@ USAGE:
                                         (2 to 64), or at its transients with sensitivity
                                         S from 0 to 100 (50 by default; % on a sampler
                                         track slices)
+    tinvo stretch IN.wav OUT.wav 150% | FROMbpm TObpm
+                                        make a recording longer or shorter at the same
+                                        pitch (25% to 400% of its length), or take it from
+                                        one tempo to another (* on a clip in the editor)
+    tinvo transpose IN.wav OUT.wav SEMITONES [voice]
+                                        move its pitch at the same length (-24 to 24);
+                                        voice keeps the character of one voice (+ on a clip)
+    tinvo tune IN.wav OUT.wav KEY [SCALE] [STRENGTH%] [SPEEDms]
+                                        tune one voice to a scale: A minor, F#m, or
+                                        chromatic with no key (# on a clip)
     tinvo demo OUT.tvo                  write the demo project to a file
     tinvo devices                       list the audio output devices
     tinvo midi                          list the MIDI inputs and outputs
@@ -151,6 +163,11 @@ fn main() -> ExitCode {
         Some("import") => cmd_import(&args[1..]),
         Some("sfz") => cmd_sfz(&args[1..]),
         Some("slice") => cmd_slice(&args[1..]),
+        Some("stretch") => cmd_rework(&args[1..], "stretch", stretch_ratio),
+        Some("transpose") => {
+            cmd_rework(&args[1..], "transpose", |how| Interval::parse(&how.join(" ")).map(Work::Transpose))
+        }
+        Some("tune") => cmd_rework(&args[1..], "tune", |how| Tuning::parse(&how.join(" ")).map(Work::Tune)),
         Some(_) => cmd_edit(&args),
     };
     match result {
@@ -487,6 +504,48 @@ fn cmd_slice(args: &[String]) -> Result<(), String> {
         let key = tinvo::instrument::note_name(FIRST_KEY + k as u8);
         println!("  {key:<5} {start:>11}  {:>7.3} s  {:.3} s", (end - start) as f64 / sr, start as f64 / sr);
     }
+    Ok(())
+}
+
+/// What `tinvo stretch` does as its arguments after the files say.
+fn stretch_ratio(how: &[String]) -> Result<Work, String> {
+    let read: Result<Vec<Length>, String> = how.iter().map(|h| Length::parse(h)).collect();
+    let ratio = match read.as_deref() {
+        Ok([Length::Times(times)]) => *times,
+        Ok([Length::Tempo(from), Length::Tempo(to)]) => from / to,
+        _ => return Err(format!("stretch takes a percentage (150%) or two tempos (96bpm 120bpm){SEE_HELP}")),
+    };
+    rework::checked_ratio(ratio).map(Work::Stretch)
+}
+
+/// Reworks a WAV file into another, as `work` reads from the arguments
+/// after them.
+fn cmd_rework(args: &[String], name: &str, work: impl Fn(&[String]) -> Result<Work, String>) -> Result<(), String> {
+    let [input, output, how @ ..] = args else {
+        return Err(format!("{name} needs an IN.wav and an OUT.wav{SEE_HELP}"));
+    };
+    let work = work(how)?;
+    let (from, to) = (std::path::Path::new(input), std::path::Path::new(output));
+    if tinvo::fsutil::same_file(from, to) {
+        return Err(format!("{}: the recording is left as it is; give another OUT.wav", shown(output)));
+    }
+    if !to.extension().is_some_and(|e| e.eq_ignore_ascii_case("wav")) {
+        return Err(format!("{}: give a name ending in .wav", shown(output)));
+    }
+    if std::fs::symlink_metadata(to).is_ok() {
+        return Err(format!("{}: there is a file of that name; give another OUT.wav", shown(output)));
+    }
+    let audio = Arc::new(tinvo::clip::load_with(from, usize::MAX, &tinvo::stream::Streamer::manual(), false)?);
+    let (len, rate) = (audio.frames() as u64, audio.sample_rate());
+    let order = rework::Order { audio, start: 0, len, work, to: to.to_path_buf() };
+    let made = rework::run(&order, &tinvo::warp::Progress::new()).map_err(|e| match e {
+        rework::Failure::Why(why) => format!("not {}: {why}", work.done()),
+        rework::Failure::Stopped => "stopped".into(),
+    })?;
+    let seconds = made.len as f64 / f64::from(rate);
+    // A file put there meanwhile is kept.
+    let (_, path) = made.writer.finish_new()?;
+    println!("Wrote {}: {}, {seconds:.2} s", tinvo::fsutil::shown(&path), work.done());
     Ok(())
 }
 
