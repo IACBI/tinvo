@@ -6,6 +6,12 @@ Author: 𝓐.𝓒.𝓑
 
 ## [Unreleased]
 
+### Added
+- A guide for users, in [docs/guide](docs/guide/README.md): a first song from an empty project, the instruments, recording, mixing and export, and what to do when something does not work. Its key presses and screens are checked by a test that plays them into the editor, so it stays true to the TINVO it ships with.
+
+### Changed
+- The README links to the guide, gives the Windows download's size as about 4 MB, and links to the documents the downloads do not include on GitHub, so its links work in an unpacked download too. Its Turkish section addresses the reader one way throughout.
+
 ## [0.31.0] - 2026-12-08
 
 Phase 16: recordings fitted to the song's tempo, key and tuning, and programs to download. The project format is unchanged (22).

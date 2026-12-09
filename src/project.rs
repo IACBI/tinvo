@@ -538,6 +538,16 @@ impl Project {
         }
     }
 
+    /// What a new project starts with: a kick, a snare, a closed hat and a
+    /// synth, with nothing on their steps.
+    pub fn starter() -> Self {
+        let mut p = Self::new();
+        p.tracks = [InstrumentKind::Kick, InstrumentKind::Snare, InstrumentKind::HatClosed, InstrumentKind::Synth]
+            .map(TrackData::new)
+            .into();
+        p
+    }
+
     /// A ready-to-play beat used when TINVO starts without a file.
     pub fn demo() -> Self {
         let mut p = Self::new();

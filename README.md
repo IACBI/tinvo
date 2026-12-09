@@ -18,13 +18,13 @@ A keyboard-driven digital audio workstation for the terminal: zero dependencies,
 
 ### Overview
 
-TINVO is a step-sequencer DAW that runs in a terminal window. Everything is written in Rust on top of the standard library alone: the synthesizer and drums, the real-time engine and the WAV writer, with the audio backends (WASAPI, ALSA, JACK, CoreAudio) called through hand-written FFI. There are no crates to download, so it builds offline. The release binary is a few megabytes (about 3 MB on Windows).
+TINVO is a step-sequencer DAW that runs in a terminal window. Everything is written in Rust on top of the standard library alone: the synthesizer and drums, the real-time engine and the WAV writer, with the audio backends (WASAPI, ALSA, JACK, CoreAudio) called through hand-written FFI. There are no crates to download, so it builds offline. The release binary is a few megabytes (about 4 MB on Windows).
 
 The audio callback never allocates or frees memory or waits: the one lock it touches, the MIDI input's mailbox, is only tried, never waited for. What a CLAP plugin does in the calls it gets from the audio thread is up to the plugin. WAV export renders the project with the same engine that plays it. Plugins render as fresh instances in offline mode, and what is played live is not part of the export.
 
 https://github.com/user-attachments/assets/46029a57-69c3-407c-a1af-21c34194486d
 
-TINVO playing [`examples/showcase.tvo`](examples/showcase.tvo). The sound is that project's own `tinvo render` export, laid under the screen recording in sync; export and playback run the same engine. To hear it alone: [showcase.mp3](docs/media/showcase.mp3). To open it yourself: `tinvo examples/showcase.tvo`.
+TINVO playing [`examples/showcase.tvo`](examples/showcase.tvo). The sound is that project's own `tinvo render` export, laid under the screen recording in sync; export and playback run the same engine. To hear it alone: [showcase.mp3](https://github.com/IACBI/tinvo/blob/main/docs/media/showcase.mp3). To open it yourself: `tinvo examples/showcase.tvo`.
 
 ### Features
 
@@ -56,7 +56,7 @@ TINVO playing [`examples/showcase.tvo`](examples/showcase.tvo). The sound is tha
 - Standard MIDI Files: export the song, a pattern or the loop region as notes for another program, and open a MIDI file as a new project.
 - MIDI output: any track that plays notes can play an external synth or another program instead of sounding, in time with the audio, and MIDI clock keeps other gear on TINVO's tempo.
 
-The roadmap is in [docs/ROADMAP.md](docs/ROADMAP.md) and the design is described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+The roadmap is in [docs/ROADMAP.md](https://github.com/IACBI/tinvo/blob/main/docs/ROADMAP.md) and the design is described in [docs/ARCHITECTURE.md](https://github.com/IACBI/tinvo/blob/main/docs/ARCHITECTURE.md).
 
 ### Requirements
 
@@ -75,7 +75,7 @@ Download the file for your system from the [latest release](https://github.com/I
 | macOS (Apple silicon and Intel) | `tinvo-VERSION-macos-universal.tar.gz` |
 | Linux | `tinvo-VERSION-linux-x86_64.tar.gz`, or `-linux-arm64.tar.gz` on an ARM machine |
 
-The programs are not signed with a paid certificate, so the first start may be held up. On macOS, run `xattr -d com.apple.quarantine tinvo` in the folder; on Windows, if SmartScreen steps in, choose "More info", then "Run anyway". `SHA256SUMS` lists each file's checksum, and `gh attestation verify FILE --repo IACBI/tinvo` proves that this repository's release workflow built it.
+The programs are not signed with a paid certificate, so the first start may be held up. On macOS, run `xattr -d com.apple.quarantine tinvo` in the folder; on Windows, if SmartScreen steps in, choose "More info", then "Run anyway". `SHA256SUMS` lists each file's checksum, and `gh attestation verify FILE --repo IACBI/tinvo` proves that this repository's release workflow built each archive.
 
 Or build it yourself:
 
@@ -88,6 +88,8 @@ cargo install --path .
 To build without installing, run `cargo build --release`; the binary is `target/release/tinvo` (`tinvo.exe` on Windows).
 
 ### Usage
+
+New to TINVO? [The guide](https://github.com/IACBI/tinvo/blob/main/docs/guide/README.md) walks through a first song, the instruments, recording and mixing, with the keys to press at each step and the screens you will see.
 
 ```bash
 tinvo                     # open the editor with the demo beat
@@ -212,9 +214,9 @@ The settings page (`F2` or `P`) does the same without leaving the editor. It has
 
 ### Contributing
 
-Bug reports and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for the rules, including the zero-dependency rule. A change has to pass `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` and `cargo test --release`. A change to a reader (projects, WAV and MIDI files, SFZ instruments), the slicer or the edit model should also survive a few minutes of `tinvo fuzz <target>`. Everyone taking part follows the [code of conduct](CODE_OF_CONDUCT.md).
+Bug reports and pull requests are welcome. See [CONTRIBUTING.md](https://github.com/IACBI/tinvo/blob/main/CONTRIBUTING.md) for the rules, including the zero-dependency rule. A change has to pass `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` and `cargo test --release`. A change to a reader (projects, WAV and MIDI files, SFZ instruments), the slicer or the edit model should also survive a few minutes of `tinvo fuzz <target>`. Everyone taking part follows the [code of conduct](https://github.com/IACBI/tinvo/blob/main/CODE_OF_CONDUCT.md).
 
-Found a security problem? Please report it privately, as [SECURITY.md](SECURITY.md) describes, not in an issue.
+Found a security problem? Please report it privately, as [SECURITY.md](https://github.com/IACBI/tinvo/blob/main/SECURITY.md) describes, not in an issue.
 
 ### License
 
@@ -228,13 +230,13 @@ MIT. See [LICENSE](LICENSE). Author: 𝓐.𝓒.𝓑
 
 ### Genel Bakış
 
-TINVO, terminal penceresinde çalışan, adım sıralayıcı (step sequencer) tabanlı bir DAW. Synth ve davullar, gerçek zamanlı motor ve WAV yazıcı Rust'ın standart kütüphanesinden başka hiçbir şey kullanmadan yazıldı. Ses altyapıları (WASAPI, ALSA, JACK, CoreAudio) elle yazılmış FFI ile çağrılıyor. İndirilecek tek bir crate yok, bu yüzden internet olmadan da derleniyor. Release binary'si birkaç megabayt (Windows'ta yaklaşık 3 MB).
+TINVO, terminal penceresinde çalışan, adım sıralayıcı (step sequencer) tabanlı bir DAW. Synth ve davullar, gerçek zamanlı motor ve WAV yazıcı Rust'ın standart kütüphanesinden başka hiçbir şey kullanmadan yazıldı. Ses altyapıları (WASAPI, ALSA, JACK, CoreAudio) elle yazılmış FFI ile çağrılıyor. İndirilecek tek bir crate yok, bu yüzden internet olmadan da derleniyor. Release binary'si birkaç megabayt (Windows'ta yaklaşık 4 MB).
 
 Ses callback'i hiçbir zaman bellek ayırmaz, belleği serbest bırakmaz ve beklemez: dokunduğu tek kilit, MIDI girişinin posta kutusununki, yalnızca denenir, hiç beklenmez. Bir CLAP eklentisinin ses thread'inden aldığı çağrılarda ne yaptığı ise eklentiye kalmış. WAV dışa aktarma projeyi, onu çalan motorun aynısıyla render eder. Eklentiler offline modda çalışan yeni örneklerle işlenir, canlı çalınanlar dosyaya girmez.
 
 https://github.com/user-attachments/assets/46029a57-69c3-407c-a1af-21c34194486d
 
-TINVO, [`examples/showcase.tvo`](examples/showcase.tvo) projesini çalıyor. Ses, aynı projenin `tinvo render` ile alınmış export'u ve ekran kaydının altına senkron yerleştirildi; export ile çalma aynı motoru kullanıyor. Yalnızca sesi dinlemek için: [showcase.mp3](docs/media/showcase.mp3). Kendin açmak için: `tinvo examples/showcase.tvo`.
+TINVO, [`examples/showcase.tvo`](examples/showcase.tvo) projesini çalıyor. Ses, aynı projenin `tinvo render` ile alınmış export'u ve ekran kaydının altına senkron yerleştirildi; export ile çalma aynı motoru kullanıyor. Yalnızca sesi dinlemek için: [showcase.mp3](https://github.com/IACBI/tinvo/blob/main/docs/media/showcase.mp3). Kendin açmak için: `tinvo examples/showcase.tvo`.
 
 ### Özellikler
 
@@ -253,10 +255,10 @@ TINVO, [`examples/showcase.tvo`](examples/showcase.tvo) projesini çalıyor. Ses
 - 8 sesli, 4 operatörlü FM synth: sekiz algoritma, en üstteki operatörde feedback, her operatörün kendi frekans oranı, detune'u, seviyesi, velocity tepkisi ve zarfı. Bir operatörün spektrumunun tahmini üst sınırı (Carson kuralı) sample rate'in %45'ini aşarsa modülasyonu kısılır, bunun üstünde duyulan bir operatör de Nyquist'e doğru söner; yüksek notalar aliasing yapmak yerine matlaşır, yine de zayıf aliasing kalabilir.
 - Sentezlenmiş kick, snare, kapalı ve açık hi-hat, clap. Kapalı hat açık hat'i susturur (choke).
 - WAV dosyalarını windowed-sinc interpolasyonla çalan 16 sesli sampler: kök nota ve akort, başlangıç/bitiş noktası, loop, gate ya da one-shot, ADSR ve filtre. Bir sampler kanalı kendi sample'ının yanında dosyaları klavyeye bölge olarak da yayabilir; bölgeler proje dosyasında `zone` satırlarıdır ya da `o` ile bir SFZ enstrümanından alınır: tuş aralıkları, velocity katmanları, sırayla ya da rastgele round robin, release sample'ları ve her bölgenin kendi loop modu. WAV dosyasının kendi loop noktaları ve kök notası (`smpl` chunk'ı) da okunur. `%` kanalın sample'ını transient'lerinden ya da eşit parçalara böler; dilimler kanalın sample'ının ve bölgelerinin yerini alır ve her biri C2'den başlayarak bir tuşa düşer, böylece bir break klavyeden ya da grid'den çalınır. Hepsi tek bir dosyayı çalan bölgeler (dilimlemenin bıraktığı gibi) yeniden dosyanın tamamından kesilir.
-- Tıklamasız ses, pan, mute ve solo; tepe seviye göstergeleri.
+- Mikserde tıklamasız ses seviyesi, pan, mute ve solo; tepe seviye göstergeleri.
 - 1000 adımlık geri al / yinele.
-- Şarkıya yerleştirilen WAV kliplerini çalan ses kanalları: her klip bir şarkı girişinde, o girişin bir pulse'ında başlar. Kırpma, gain ve fade'ler dosyaya dokunmaz. Klip dosyanın kendi sample rate'inde, yeniden örneklenerek çalar; tempo onu esnetmez. Şarkı bir klibin ortasından başlarsa ya da loop bir klibin içine dönerse klip olması gereken yerden devam eder. Bir kanalda aynı anda tek klip çalar, en son başlayan; her kesme 3 ms'lik bir fade ile yapılır. Export ve stem'ler bunları da içerir. Klip görünümü (`'`) klipleri şarkı boyunca, her ses kanalı için bir satırda, ne kadar yüksek çaldıklarıyla gösterir; orada imlecin olduğu yere bir WAV dosyası yerleştirilir, klip taşınır, iki ucundan kırpılır (başını kırpmak çalan sesi yerinde bırakır), fade-in ve fade-out alır, sesi açılıp kısılır. Her değişiklik bir undo adımıdır (aynı klipte art arda hızlı değişiklikler tek adım sayılır). Dosyası bulunamayan klip, aynı sütunda daha sonra başlayan bir klip yoksa başladığı yerde `?` olarak görünür. Uzun dosyalar (48 kHz stereo'da yaklaşık 44 saniyeden uzun olanlar) belleğe bütün olarak yüklenmez, çalarken diskten okunur; böylece bellekte her klibin yalnızca ilk 65.536 karesi (48 kHz'te yaklaşık 1,4 saniye) tutulur. Disk çalmakta olan bir klibe yetişemezse klip bir anlığına susar ve durum satırı bunu bildirir; şarkı bir klibin ortasından başlatılırsa klip bir an geç girebilir. Bir kanala en fazla 256 klip sığar; dosyaları mono ya da stereo, en çok 192 kHz olabilir. Şarkı görünümü dışında bir ses kanalındayken `I` şarkı çalarken bir take kaydeder (ses çıkışı ve şarkı gerekir; bir kayıt 2^25 karede, 48 kHz'te 11 dk 39 sn'de biter): loop bölgesi yoksa şarkı klip görünümündeki girişten (başka yerde ilk girişten) başlar, `count_in` ayarlıysa önce sayılır ve sonuna kadar bir kez çalar. Şarkı durunca (`I` ya da `Space`), sonuna gelince ya da loop geri dönünce take o girişe klip olarak yerleşir, içinde başlayan kliplerin yerini alır ve tek bir undo adımı olur; güvenilir biçimde yerleştirilemeyen take WAV dosyası olarak saklanır, yerleştirilmez; sayım sırasında durdurulan take saklanmaz. `round_trip` aynı cihazlar ve buffer ayarlarıyla ölçülmüşse (`tinvo loopback --save`) take, cihazların zamanlamasının izin verdiği ölçüde çalındığı yere oturur; ölçülmemişse cihazların gecikmesi kadar geç düşer. Loop bölgesi ayarlıysa `I` punch-in yapar: şarkı (varsa) bölgeden önceki girişten başlar ve yalnızca bölgenin üstüne kaydedilir; bölgeden önce ya da bölgenin içinde başlayıp bölgenin sonunda hâlâ çalan klip, bölgeden sonra çalmaya devam eder (bölge bitmeden durdurulan take böyle bir klibi kesecekse yerleştirilmeden saklanır). Her kanal yerleştirilen son 256 take'i saklar: bir klip bölünüp (`|`) her parçası, şarkının aynı kısmını içeren başka bir take'ten alınabilir (`;` `:`); parçalar birleştikleri yerde crossfade yapar. Böylece comp, her adımı bir undo olarak kurulur.
-- Şarkıya uyan klipler: `*` imleçteki klibi perdesini değiştirmeden uzatır ya da kısaltır (vuruş sayısına, `8`; kendi temposundan şarkınınkine, `96bpm`; ya da bir yüzdeye, `110%`), `+` uzunluğunu değiştirmeden perdesini yarım seslerle kaydırır (`+3`; `2 voice` tek bir sesin karakterini korur), `#` ise tek bir vokali ya da enstrümanı bir gama akort eder (`A minor`, `F#m`, `chromatic`). Akordun gücü (`80%`) ve hızı ayarlanır: yavaşı (`50ms`, varsayılan) notaları düzeltip vibratoyu bırakır, `0ms` sert efekttir. İşlem arka planda sürer, ilerlemesi üst satırda görünür (aynı tuş durdurur). Sonuç, iki yanından en çok birer saniyeyle birlikte projenin yanında yeni bir WAV dosyasına yazılır ve tek bir undo adımı olarak klibin yerini alır; kaydın kendisi hiç değişmez. Davullar ataklarını korur, stereo görüntü yerinde kalır. Uzunluk % 25 ile % 400 arasında değişir. Esnetilen klip sonraki bir tempo değişikliğini takip etmez; yeniden esnetecekseniz önce undo ile orijinaline dönün.
+- Şarkıya yerleştirilen WAV kliplerini çalan ses kanalları: her klip bir şarkı girişinde, o girişin bir pulse'ında başlar. Kırpma, gain ve fade'ler dosyaya dokunmaz. Klip dosyanın kendi sample rate'inde, yeniden örneklenerek çalar; tempo onu kendiliğinden esnetmez, ama şarkıya uyması için esnetilebilir (aşağıda). Şarkı bir klibin ortasından başlarsa ya da loop bir klibin içine dönerse klip olması gereken yerden devam eder. Bir kanalda aynı anda tek klip çalar, en son başlayan; her kesme 3 ms'lik bir fade ile yapılır. Export ve stem'ler bunları da içerir. Klip görünümü (`'`) klipleri şarkı boyunca, her ses kanalı için bir satırda, ne kadar yüksek çaldıklarıyla gösterir; orada imlecin olduğu yere bir WAV dosyası yerleştirilir, klip taşınır, iki ucundan kırpılır (başını kırpmak çalan sesi yerinde bırakır), fade-in ve fade-out alır, sesi açılıp kısılır. Her değişiklik bir undo adımıdır (aynı klipte art arda hızlı değişiklikler tek adım sayılır). Dosyası bulunamayan klip, aynı sütunda daha sonra başlayan bir klip yoksa başladığı yerde `?` olarak görünür. Uzun dosyalar (48 kHz stereo'da yaklaşık 44 saniyeden uzun olanlar) belleğe bütün olarak yüklenmez, çalarken diskten okunur; böylece bellekte her klibin yalnızca ilk 65.536 karesi (48 kHz'te yaklaşık 1,4 saniye) tutulur. Disk çalmakta olan bir klibe yetişemezse klip bir anlığına susar ve durum satırı bunu bildirir; şarkı bir klibin ortasından başlatılırsa klip bir an geç girebilir. Bir kanala en fazla 256 klip sığar; dosyaları mono ya da stereo, en çok 192 kHz olabilir. Şarkı görünümü dışında bir ses kanalındayken `I` şarkı çalarken bir take kaydeder (ses çıkışı ve şarkı gerekir; bir kayıt 2^25 karede, 48 kHz'te 11 dk 39 sn'de biter): loop bölgesi yoksa şarkı klip görünümündeki girişten (başka yerde ilk girişten) başlar, `count_in` ayarlıysa önce sayılır ve sonuna kadar bir kez çalar. Şarkı durunca (`I` ya da `Space`), sonuna gelince ya da loop geri dönünce take o girişe klip olarak yerleşir, içinde başlayan kliplerin yerini alır ve tek bir undo adımı olur; güvenilir biçimde yerleştirilemeyen take WAV dosyası olarak saklanır, yerleştirilmez; sayım sırasında durdurulan take saklanmaz. `round_trip` aynı cihazlar ve buffer ayarlarıyla ölçülmüşse (`tinvo loopback --save`) take, cihazların zamanlamasının izin verdiği ölçüde çalındığı yere oturur; ölçülmemişse cihazların gecikmesi kadar geç düşer. Loop bölgesi ayarlıysa `I` punch-in yapar: şarkı (varsa) bölgeden önceki girişten başlar ve yalnızca bölgenin üstüne kaydedilir; bölgeden önce ya da bölgenin içinde başlayıp bölgenin sonunda hâlâ çalan klip, bölgeden sonra çalmaya devam eder (bölge bitmeden durdurulan take böyle bir klibi kesecekse yerleştirilmeden saklanır). Her kanal yerleştirilen son 256 take'i saklar: bir klip bölünüp (`|`) her parçası, şarkının aynı kısmını içeren başka bir take'ten alınabilir (`;` `:`); parçalar birleştikleri yerde crossfade yapar. Böylece comp, her adımı bir undo olarak kurulur.
+- Şarkıya uyan klipler: `*` imleçteki klibi perdesini değiştirmeden uzatır ya da kısaltır (vuruş sayısına, `8`; kendi temposundan şarkınınkine, `96bpm`; ya da bir yüzdeye, `110%`), `+` uzunluğunu değiştirmeden perdesini yarım seslerle kaydırır (`+3`; `2 voice` tek bir sesin karakterini korur), `#` ise tek bir vokali ya da enstrümanı bir gama akort eder (`A minor`, `F#m`, `chromatic`). Akordun gücü (`80%`) ve hızı ayarlanır: yavaşı (`50ms`, varsayılan) notaları düzeltip vibratoyu bırakır, `0ms` sert efekttir. İşlem arka planda sürer, ilerlemesi üst satırda görünür (aynı tuş durdurur). Sonuç, iki yanından en çok birer saniyeyle birlikte projenin yanında yeni bir WAV dosyasına yazılır ve tek bir undo adımı olarak klibin yerini alır; kaydın kendisi hiç değişmez. Davullar ataklarını korur, stereo görüntü yerinde kalır. Uzunluk % 25 ile % 400 arasında değişir. Esnetilen klip sonraki bir tempo değişikliğini takip etmez; yeniden esneteceksen önce undo ile orijinaline dön.
 - Kaydet/aç döngüsünde hiçbir değeri değiştirmeyen metin tabanlı `.tvo` proje dosyaları. Kayıtlar atomik, eski format sürümleri de açılıyor (kaydedince en yeni formatla yazılır, eski bir TINVO bunu açamayabilir). Projede sample, klip ve take'lerin sesi değil yolları durur: projeyi taşırken ya da paylaşırken o dosyaları da yanına al; projenin klasöründe ya da altındaysalar her yerde bulunurlar.
 - Kaydedilmemiş yeni değişikliklerin otomatik yedeği: en fazla 5 saniyede bir, oturum bir hatayla biterse de hemen. TINVO çökerse ya da öldürülürse, bir sonraki açılışta bu değişiklikleri geri yüklemeyi önerir.
 - Bir proje aynı anda tek bir TINVO oturumunda açık olur. İkinci oturum reddedilir; projeyi tutan sürecin numarası okunabiliyorsa o da söylenir. Çökme projeyi kilitli bırakmaz. Kilit dosyası oluşturulamazsa (örneğin salt okunur bir klasörde) proje bir uyarıyla yine de açılır, ama otomatik yedeği alınmaz.
@@ -266,18 +268,18 @@ TINVO, [`examples/showcase.tvo`](examples/showcase.tvo) projesini çalıyor. Ses
 - Standard MIDI File: şarkı, bir pattern ya da döngü bölgesi başka bir programa nota olarak aktarılabilir; bir MIDI dosyası da yeni bir proje olarak açılabilir.
 - MIDI çıkışı: nota çalan her kanal kendi sesi yerine harici bir synth'i ya da başka bir programı, sesle aynı zamanda çalabilir; MIDI clock da diğer cihazları TINVO'nun temposunda tutar.
 
-Yol haritası [docs/ROADMAP.md](docs/ROADMAP.md), mimari [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) dosyasında (İngilizce).
+Yol haritası [docs/ROADMAP.md](https://github.com/IACBI/tinvo/blob/main/docs/ROADMAP.md), mimari [docs/ARCHITECTURE.md](https://github.com/IACBI/tinvo/blob/main/docs/ARCHITECTURE.md) dosyasında (İngilizce).
 
 ### Gereksinimler
 
 - Windows 10 ve üstü ya da macOS 11 ve üstü için ek bir şey gerekmez.
-- Linux: masaüstü dağıtımlarında kurulu gelen ALSA kütüphanesi (Debian/Ubuntu'da `libasound2`, Fedora'da `alsa-lib`); hazır sürüm için ayrıca glibc 2.35 veya üstü (Ubuntu 22.04, Debian 12, Fedora 36). JACK isteğe bağlı: bir sunucu (jackd ya da PipeWire'ın JACK'i) çalışıyorsa ve onu seçerseniz TINVO JACK üzerinden çalar.
+- Linux: masaüstü dağıtımlarında kurulu gelen ALSA kütüphanesi (Debian/Ubuntu'da `libasound2`, Fedora'da `alsa-lib`); hazır sürüm için ayrıca glibc 2.35 veya üstü (Ubuntu 22.04, Debian 12, Fedora 36). JACK isteğe bağlı: bir sunucu (jackd ya da PipeWire'ın JACK'i) çalışıyorsa ve onu seçersen TINVO JACK üzerinden çalar.
 - Kaynaktan derlemek için Rust 1.85 veya üstü, Linux'ta ayrıca ALSA geliştirme paketi (`libasound2-dev`, `alsa-lib-devel`).
 - En az 64×16 karakterlik, UTF-8 ve ANSI renk destekli bir terminal (Windows Terminal ya da güncel herhangi bir Linux/macOS terminali).
 
 ### Kurulum
 
-[Son sürümden](https://github.com/IACBI/tinvo/releases/latest) sisteminize uyan dosyayı indirip açın, kurulum gerekmez. Açtığınız klasörde bir terminalden `tinvo`'yu çalıştırın (PowerShell'de `.\tinvo`, Linux ve macOS'ta `./tinvo`).
+[Son sürümden](https://github.com/IACBI/tinvo/releases/latest) sistemine uyan dosyayı indirip aç, kurulum gerekmez. Açtığın klasörde bir terminalden `tinvo`'yu çalıştır (PowerShell'de `.\tinvo`, Linux ve macOS'ta `./tinvo`).
 
 | Sistem | Dosya |
 |---|---|
@@ -285,9 +287,9 @@ Yol haritası [docs/ROADMAP.md](docs/ROADMAP.md), mimari [docs/ARCHITECTURE.md](
 | macOS (Apple silicon ve Intel) | `tinvo-VERSION-macos-universal.tar.gz` |
 | Linux | `tinvo-VERSION-linux-x86_64.tar.gz`, ARM bir makinede `-linux-arm64.tar.gz` |
 
-Programlar ücretli bir sertifikayla imzalanmadığı için sistem ilk açılışta engelleyebilir. macOS'ta klasörün içinde `xattr -d com.apple.quarantine tinvo` çalıştırın; Windows'ta SmartScreen çıkarsa "Ek bilgi", ardından "Yine de çalıştır" deyin. Dosyaların sağlama toplamları `SHA256SUMS` içinde; `gh attestation verify FILE --repo IACBI/tinvo` da dosyayı bu deponun release workflow'unun derlediğini kanıtlar.
+Programlar ücretli bir sertifikayla imzalanmadığı için sistem ilk açılışta engelleyebilir. macOS'ta klasörün içinde `xattr -d com.apple.quarantine tinvo` çalıştır; Windows'ta SmartScreen çıkarsa "Ek bilgi", ardından "Yine de çalıştır" de. Dosyaların sağlama toplamları `SHA256SUMS` içinde; `gh attestation verify FILE --repo IACBI/tinvo` da her arşivi bu deponun release workflow'unun derlediğini kanıtlar.
 
-Kendiniz derlemek isterseniz:
+Kendin derlemek istersen:
 
 ```bash
 git clone https://github.com/IACBI/tinvo.git
@@ -298,6 +300,8 @@ cargo install --path .
 Kurmadan derlemek için `cargo build --release` yeterli; binary `target/release/tinvo` konumunda oluşur (Windows'ta `tinvo.exe`).
 
 ### Kullanım
+
+TINVO'ya yeni misin? [Rehber](https://github.com/IACBI/tinvo/blob/main/docs/guide/README.md) (İngilizce) ilk şarkıyı, enstrümanları, kaydı ve miksi adım adım anlatıyor; her adımda basılacak tuşlar ve göreceğin ekranlar da içinde.
 
 ```bash
 tinvo                     # editörü demo ritimle aç
@@ -416,15 +420,15 @@ mouse = off
 record_mode = replace
 ```
 
-`[keys]` altında yazılan bir eylem yalnızca verilen tuşlara bağlanır; değeri boş bırakılırsa hiç tuşu kalmaz. `base` hazır temalardan birini seçer (`default` ya da `light`). Her rolün stili `[renk] [on renk] [bold]` biçimindedir; renk bir isim, `0`–`255` arası palet numarası ya da `#rrggbb` olabilir. `tinvo settings` dosyayı denetler ve bütün eylemleri ve rolleri şu anki değerleriyle yazdırır; çıktısı başlamak için hazır, eksiksiz bir ayar dosyasıdır. Dosyada bir hata varsa TINVO açılmadan durur ve sorunu söyler: hatalı satırı, ya da aynı görünümde çalışan iki eyleme aynı tuş verildiyse o tuşu ve iki eylemi. Sorulara verilen cevaplar (`y`, `n`, `Esc`) ve metin kutularındaki düzenleme tuşları sabittir. `mouse = off` fareyi terminale bırakır. `record_mode` (`overdub` ya da `replace`), `record_timing` (`keep` ya da `quantize`) ve `count_in` (`off`, `1` ya da `2` ölçü), `C` ile nota kaydının nasıl yapılacağını belirler: overdub adımlara ekler, replace her adımda yalnızca son geçişte çalınanı tutar. `midi_clock` (`off` ya da `on`) MIDI çıkışına clock ve transport gönderir, `midi_delay` (`0`, `5`, `10`, `20`, `30` ya da `50` ms) da çıkışa giden her şeyi o kadar geciktirir. `round_trip` (`0`–`1000` milisaniye, ölçülene kadar `0`) TINVO'nun sesi çıkışa vermesinden girişin onu geri vermesine kadar geçen süredir; `tinvo loopback --save` ölçüp yazar, ses kanalına alınan take o kadar öne alınır. Yalnızca ölçüldüğü cihazlar ve buffer ayarları için geçerlidir; bunlar değişince yeniden ölçün. Ayarlar sayfasında görünmez; dosyaya elle ya da `tinvo loopback --save` ile yazılır (bunun için giriş ve çıkış aynı sample rate'te olmalıdır). `count_in`, ses kanalına alınan take'i de sayarak başlatır.
+`[keys]` altında yazılan bir eylem yalnızca verilen tuşlara bağlanır; değeri boş bırakılırsa hiç tuşu kalmaz. `base` hazır temalardan birini seçer (`default` ya da `light`). Her rolün stili `[renk] [on renk] [bold]` biçimindedir; renk bir isim, `0`–`255` arası palet numarası ya da `#rrggbb` olabilir. `tinvo settings` dosyayı denetler ve bütün eylemleri ve rolleri şu anki değerleriyle yazdırır; çıktısı başlamak için hazır, eksiksiz bir ayar dosyasıdır. Dosyada bir hata varsa TINVO açılmadan durur ve sorunu söyler: hatalı satırı, ya da aynı görünümde çalışan iki eyleme aynı tuş verildiyse o tuşu ve iki eylemi. Sorulara verilen cevaplar (`y`, `n`, `Esc`) ve metin kutularındaki düzenleme tuşları sabittir. `mouse = off` fareyi terminale bırakır. `record_mode` (`overdub` ya da `replace`), `record_timing` (`keep` ya da `quantize`) ve `count_in` (`off`, `1` ya da `2` ölçü), `C` ile nota kaydının nasıl yapılacağını belirler: overdub adımlara ekler, replace her adımda yalnızca son geçişte çalınanı tutar. `midi_clock` (`off` ya da `on`) MIDI çıkışına clock ve transport gönderir, `midi_delay` (`0`, `5`, `10`, `20`, `30` ya da `50` ms) da çıkışa giden her şeyi o kadar geciktirir. `round_trip` (`0`–`1000` milisaniye, ölçülene kadar `0`) TINVO'nun sesi çıkışa vermesinden girişin onu geri vermesine kadar geçen süredir; `tinvo loopback --save` ölçüp yazar, ses kanalına alınan take o kadar öne alınır. Yalnızca ölçüldüğü cihazlar ve buffer ayarları için geçerlidir; bunlar değişince yeniden ölç. Ayarlar sayfasında görünmez; dosyaya elle ya da `tinvo loopback --save` ile yazılır (bunun için giriş ve çıkış aynı sample rate'te olmalıdır). `count_in`, ses kanalına alınan take'i de sayarak başlatır.
 
 Ayar sayfası (`F2` ya da `P`) aynı işi editörden çıkmadan yapar. Üç sekmesi var: Keys, Colours ve Options (`←` `→` ya da `Tab`). `Enter` bir eyleme tuş ekler (ardından tuşa bas) ya da bir rengi veya seçeneği değiştirir, `Del` eylemin son tuşunu siler, `r` varsayılanı geri getirir, `Esc` sayfayı kapatır. Değişiklik anında çalışır. Sayfa kapanınca değişiklikler ayar dosyasına yazılır; dosyadaki yorumlar, değişmeyen satırlar ve bu arada başka bir TINVO oturumunun kaydettikleri olduğu gibi kalır. Artık okunamayan bir dosyaya dokunulmaz. Sayfa, ayar sayfasının ve çıkışın son tuşunu silmeye izin vermez.
 
 ### Katkı
 
-Hata bildirimleri ve pull request'ler memnuniyetle karşılanır. Sıfır bağımlılık kuralı dahil tüm kurallar [CONTRIBUTING.md](CONTRIBUTING.md) dosyasında (İngilizce). Her değişiklik `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` ve `cargo test --release` adımlarından geçmeli. Bir okuyucuya (projeler, WAV ve MIDI dosyaları, SFZ enstrümanları), dilimleyiciye ya da düzenleme modeline dokunan bir değişiklik birkaç dakikalık `tinvo fuzz <target>` çalışmasından da sağ çıkmalı. Projeye katılan herkes [davranış kurallarına](CODE_OF_CONDUCT.md) (İngilizce) uyar.
+Hata bildirimleri ve pull request'ler memnuniyetle karşılanır. Sıfır bağımlılık kuralı dahil tüm kurallar [CONTRIBUTING.md](https://github.com/IACBI/tinvo/blob/main/CONTRIBUTING.md) dosyasında (İngilizce). Her değişiklik `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` ve `cargo test --release` adımlarından geçmeli. Bir okuyucuya (projeler, WAV ve MIDI dosyaları, SFZ enstrümanları), dilimleyiciye ya da düzenleme modeline dokunan bir değişiklik birkaç dakikalık `tinvo fuzz <target>` çalışmasından da sağ çıkmalı. Projeye katılan herkes [davranış kurallarına](https://github.com/IACBI/tinvo/blob/main/CODE_OF_CONDUCT.md) (İngilizce) uyar.
 
-Bir güvenlik açığı mı buldunuz? Lütfen issue açmayın; [SECURITY.md](SECURITY.md) dosyasında anlatıldığı gibi gizli olarak bildirin.
+Bir güvenlik açığı mı buldun? Lütfen issue açma; [SECURITY.md](https://github.com/IACBI/tinvo/blob/main/SECURITY.md) dosyasında anlatıldığı gibi gizli olarak bildir.
 
 ### Lisans
 
