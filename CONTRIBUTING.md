@@ -29,6 +29,8 @@ If you changed anything the engine runs, run `tinvo bench --check` in release mo
 
 If you changed the project format, the WAV reader or the slicer, the edit model, the MIDI file reader or the SFZ reader, run `tinvo fuzz project`, `tinvo fuzz wav`, `tinvo fuzz edits`, `tinvo fuzz midi` or `tinvo fuzz sfz` for a few minutes (each runs 60 s by default; `--seconds N` for longer). A failing input is saved, and `tinvo fuzz TARGET --check FILE` replays it.
 
+`cargo test` also plays the user's guide (`tests/guide.rs`): every key a page of `docs/guide` tells the reader to press goes to a real editor, and every screen it shows must be the one the editor draws. A change to what the editor shows or how its keys work can fail it. If the guide is still right, `TINVO_UPDATE_GUIDE=1 cargo test --test guide` draws its screens anew; read the diff, and change the text around them where it no longer says what the screens show.
+
 A new editor key is an `Action` in `src/keymap.rs`, with its context and default keys, and a new colour is a `Role` in `src/theme.rs`, with a style for both built-in themes. The handlers and drawing use these, never a key code or a colour directly, so the settings file and the key list pick them up. The keymap's tests fail if a default key clashes with another in the same view. Something new the mouse should reach is a `Target` in `src/app.rs`: the code that draws it records where (`App::hit`), and `click` or `wheel` says what it does, through the same functions as its keys.
 
 If you changed an audio backend, run `tinvo probe` on that platform and say in the pull request what you tested on. Clippy for other platforms can be run with `--target x86_64-unknown-linux-gnu` or `--target aarch64-apple-darwin` once the target is installed with `rustup target add`.
@@ -41,4 +43,4 @@ A release is a pull request that sets the version in `Cargo.toml` and dates its 
 
 - Comments explain *why*, not *what*. Public items get doc comments.
 - Keep functions small enough to test on their own. The `App` state machine is unit-tested without a terminal; keep it that way.
-- Update `CHANGELOG.md` under `[Unreleased]`, and the docs in `docs/` if the design changes.
+- Update `CHANGELOG.md` under `[Unreleased]`, the docs in `docs/` if the design changes, and the guide in `docs/guide` if what a user does changes.
