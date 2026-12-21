@@ -14,6 +14,8 @@ Author: 𝓐.𝓒.𝓑
 
 ### Fixed
 - A settings file or project saved as "UTF-8 with BOM" (as Notepad and Windows PowerShell 5.1 can) loads, where TINVO refused to start or said the project had no `tinvo` header.
+- A MIDI file cut short in the middle of an event is imported as far as it goes, and said to be incomplete, as one cut between events already was; it was refused.
+- A WAV file with a broken chunk after its audio (one that claims to run past the end of the file) loads; it was refused.
 
 ## [0.31.0] - 2026-12-08
 

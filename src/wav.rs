@@ -456,6 +456,11 @@ pub fn read_info<R: Read + Seek>(r: &mut R) -> Result<Info, WavError> {
         let body = pos + 8;
         let end = body + len;
         if end > file_len {
+            // Once the audio is found, a chunk too long for the file after
+            // it is junk a writer left, not a reason to refuse the audio.
+            if fmt.is_some() && data.is_some() {
+                break;
+            }
             return Err(WavError::Malformed("chunk extends past end of file"));
         }
         match &ch[0..4] {
@@ -802,6 +807,24 @@ pub(crate) mod tests {
         let mut big = b.clone();
         big[16..20].copy_from_slice(&u32::MAX.to_le_bytes());
         assert_eq!(read_info(&mut Cursor::new(&big)), Err(WavError::Malformed("chunk extends past end of file")));
+    }
+
+    #[test]
+    fn a_chunk_running_past_the_end_after_the_audio_is_found_is_not_a_mistake() {
+        let (b, _) = encode(&[0.25, -0.5, 0.125, 0.75, -0.25, 0.5], 2, 22_050, SampleFormat::Pcm16, 0).unwrap();
+        let samples = |bytes: &[u8]| decode(bytes).map(|w| w.samples);
+        // Junk after the audio that claims more than the file holds.
+        let mut junk = b.clone();
+        junk.extend_from_slice(b"LIST");
+        junk.extend_from_slice(&u32::MAX.to_le_bytes());
+        junk.extend_from_slice(b"abc");
+        assert_eq!(samples(&junk).unwrap().len(), 6);
+        // Before the audio is found, it still is.
+        let mut early = b[..36].to_vec();
+        early.extend_from_slice(b"LIST");
+        early.extend_from_slice(&u32::MAX.to_le_bytes());
+        early.extend_from_slice(&b[36..]);
+        assert_eq!(read_info(&mut Cursor::new(&early)), Err(WavError::Malformed("chunk extends past end of file")));
     }
 
     /// A WAV file of `frames` with a `smpl` chunk after its audio.
