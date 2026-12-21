@@ -9877,12 +9877,8 @@ pub unsafe fn run(
             }
         },
         Some(p) => {
-            let mut proj = Project::new();
-            for k in [InstrumentKind::Kick, InstrumentKind::Snare, InstrumentKind::HatClosed, InstrumentKind::Synth] {
-                proj.apply(Edit::AddTrack(k)).map_err(|e| e.to_string())?;
-            }
             let msg = format!("New project; it will be saved to {}", p.display());
-            (proj, Some(p), msg)
+            (Project::starter(), Some(p), msg)
         }
         None => (Project::demo(), None, format!("Demo beat loaded. {play} plays, {help} shows all keys.")),
     };
