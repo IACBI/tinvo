@@ -12,6 +12,9 @@ Author: 𝓐.𝓒.𝓑
 ### Changed
 - The README links to the guide, gives the Windows download's size as about 4 MB, and links to the documents the downloads do not include on GitHub, so its links work in an unpacked download too. Its Turkish section addresses the reader one way throughout.
 
+### Fixed
+- After the audio output dropped out for a moment (between about 70 and 290 ms), a MIDI-out track and the MIDI clock could fall silent for minutes, every note judged too late to send. The MIDI output now follows the output's new timing within a few callbacks.
+
 ## [0.31.0] - 2026-12-08
 
 Phase 16: recordings fitted to the song's tempo, key and tuning, and programs to download. The project format is unchanged (22).
