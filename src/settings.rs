@@ -225,6 +225,8 @@ enum Section {
 
 /// Reads a settings file's text; a mistake is reported with its line.
 pub fn parse(text: &str) -> Result<Settings, String> {
+    // Notepad and Windows PowerShell 5.1 may start UTF-8 with a byte order mark.
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut section = Section::None;
     let mut keys = Keymap::default();
     let mut bound: Vec<Action> = Vec::new();
@@ -428,6 +430,10 @@ fn keys_value(keys: &Keymap, a: Action) -> String {
 /// would not read back as `new`.
 pub fn update_text(old: &str, new: &Settings) -> Result<String, String> {
     let was = parse(old).map_err(|e| format!("the settings file has a mistake ({e}); it was not changed"))?;
+    let (bom, old) = match old.strip_prefix('\u{feff}') {
+        Some(rest) => ("\u{feff}", rest),
+        None => ("", old),
+    };
     let base_theme = Theme::built_in(new.base).unwrap_or_default();
     // Each line keeps its own line end; a line added takes Windows ones
     // in a file that has them.
@@ -552,7 +558,7 @@ pub fn update_text(old: &str, new: &Settings) -> Result<String, String> {
     }
     // A last line that had no line end gets one only with lines after it.
     let last = ends_of.len().saturating_sub(1);
-    let mut text = String::new();
+    let mut text = String::from(bom);
     for (i, (line, end)) in lines.iter().zip(&ends_of).enumerate() {
         text.push_str(line);
         text.push_str(if end.is_empty() && i < last { eol } else { end });
@@ -572,6 +578,17 @@ pub fn update_text(old: &str, new: &Settings) -> Result<String, String> {
 mod tests {
     use super::*;
     use crate::tui::{Color, Key, Style};
+
+    #[test]
+    fn a_byte_order_mark_before_the_settings_is_not_part_of_them() {
+        // As Notepad's "UTF-8 with BOM" and PowerShell 5.1 write them.
+        let old = "\u{feff}[options]\r\nmouse = on\r\n";
+        let mut new = parse(old).unwrap();
+        assert!(new.mouse);
+        new.mouse = false;
+        assert_eq!(update_text(old, &new).unwrap(), "\u{feff}[options]\r\nmouse = off\r\n");
+        assert_eq!(parse("\u{feff}").unwrap(), Settings::default());
+    }
 
     #[test]
     fn lines_of_settings_that_stay_are_kept_as_written() {

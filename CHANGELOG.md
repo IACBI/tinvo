@@ -12,6 +12,9 @@ Author: 𝓐.𝓒.𝓑
 ### Changed
 - The README links to the guide, gives the Windows download's size as about 4 MB, and links to the documents the downloads do not include on GitHub, so its links work in an unpacked download too. Its Turkish section addresses the reader one way throughout.
 
+### Fixed
+- A settings file or project saved as "UTF-8 with BOM" (as Notepad and Windows PowerShell 5.1 can) loads, where TINVO refused to start or said the project had no `tinvo` header.
+
 ## [0.31.0] - 2026-12-08
 
 Phase 16: recordings fitted to the song's tempo, key and tuning, and programs to download. The project format is unchanged (22).

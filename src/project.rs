@@ -1760,6 +1760,8 @@ impl Project {
     /// Parses the text format. Values are validated, not silently clamped:
     /// a file that is out of range is reported as an error.
     pub fn from_text(text: &str) -> Result<Self, ParseError> {
+        // Notepad and Windows PowerShell 5.1 may start UTF-8 with a byte order mark.
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
         let mut p = Project::new();
         let mut version: Option<u32> = None;
         let mut current: Option<TrackData> = None;
@@ -3140,6 +3142,14 @@ mod tests {
 
     fn param_id(kind: EffectKind, id: &str) -> u8 {
         kind.params().iter().position(|s| s.id == id).unwrap() as u8
+    }
+
+    #[test]
+    fn a_byte_order_mark_before_a_project_is_not_part_of_it() {
+        let p = Project::demo();
+        assert_eq!(Project::from_text(&format!("\u{feff}{}", p.to_text())).unwrap(), p);
+        // Only at the start: elsewhere it is a mistake, as before.
+        assert!(Project::from_text(&format!("\u{feff}\u{feff}{}", p.to_text())).is_err());
     }
 
     #[test]
