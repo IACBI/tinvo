@@ -21,6 +21,8 @@ use std::path::Path;
 pub const MAX_SFZ_BYTES: usize = 8 << 20;
 /// How deep includes nest.
 const MAX_DEPTH: usize = 8;
+/// The most includes an instrument opens, an empty one too.
+const MAX_INCLUDES: usize = 4096;
 /// The longest a line grows as its defines are put in.
 const MAX_LINE: usize = 64 << 10;
 /// The most opcode names an import lists as unused, and keeps track of.
@@ -259,6 +261,7 @@ struct Reader {
     /// Text read, includes too, and what defines added.
     bytes: usize,
     expanded: usize,
+    includes: usize,
     level: Level,
     /// The opcodes of `<global>`, `<master>`, `<group>` and `<region>`; a
     /// region looks each up from its own scope outwards.
@@ -309,6 +312,10 @@ impl Reader {
                 let name = rest.trim().trim_matches('"');
                 if depth + 1 > MAX_DEPTH {
                     return Err(format!("includes nest deeper than {MAX_DEPTH}"));
+                }
+                self.includes += 1;
+                if self.includes > MAX_INCLUDES {
+                    return Err(format!("more than {MAX_INCLUDES} includes"));
                 }
                 let inner = include(name).map_err(|e| format!("cannot include {name}: {e}"))?;
                 self.bytes += inner.len();
@@ -1097,6 +1104,21 @@ mod tests {
         let i = read(&format!("#define ${name} long\n<region> sample=${name}.wav"));
         assert_eq!(i.regions[0].path, "long.wav");
         assert!(!read(&format!("#define ${name}X v\n<region> sample=a.wav")).notes.is_empty());
+    }
+
+    #[test]
+    fn includes_are_opened_a_bounded_number_of_times() {
+        // An empty include costs no text, so text alone does not bound them.
+        let mut opened = 0;
+        let text = format!("<region> sample=a.wav\n{}", "#include \"e\"\n".repeat(MAX_INCLUDES));
+        let mut empty = |_: &str| {
+            opened += 1;
+            Ok(String::new())
+        };
+        assert_eq!(parse(&text, &mut empty).unwrap().regions.len(), 1);
+        let e = parse(&format!("{text}#include \"e\""), &mut empty).unwrap_err();
+        assert_eq!(e, format!("more than {MAX_INCLUDES} includes"));
+        assert_eq!(opened, 2 * MAX_INCLUDES);
     }
 
     #[test]
