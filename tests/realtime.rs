@@ -23,7 +23,8 @@ use tinvo::clip::{ClipAudio, ClipData, ClipList};
 use tinvo::dsp::noise::Rng;
 use tinvo::dsp::wavetable::{self, Wavetable};
 use tinvo::engine::{
-    ChainId, Command, Edit, Engine, LaneTarget, MAX_TRACKS, Part, PluginAt, PluginPlace, Retired, Shared, Step, Take,
+    ChainId, Command, Edit, Engine, LaneTarget, MAX_TRACKS, Metronome, Part, PluginAt, PluginPlace, Retired, Shared,
+    Step, Take,
 };
 use tinvo::group::{GROUP_PARAMS, MAX_GROUPS, group_param};
 use tinvo::insert::{EffectKind, Insert, MAX_INSERTS, MAX_SLOTS};
@@ -513,7 +514,8 @@ fn live_notes() -> usize {
 }
 
 /// Notes recorded while playing and after count-ins, in the pattern and the
-/// song, with the take queue overflowing at times.
+/// song, with the take queue overflowing at times and the metronome turned
+/// on and off.
 fn recording_notes() -> usize {
     let mut rig = Rig::new(&heavy_project());
     let (tx, mut takes) = spsc::channel::<Take>(64);
@@ -528,6 +530,10 @@ fn recording_notes() -> usize {
             301 => rig.send(Command::CountIn { bars: 2, bar_beats: 4, beat_pulses: 24, entry: Some(1) }),
             599 => rig.send(Command::Stop),
             _ => {}
+        }
+        if i % 130 == 0 {
+            let when = [Metronome::On, Metronome::Recording, Metronome::Off][(i / 130 % 3) as usize];
+            rig.send(Command::SetMetronome(when));
         }
         if i % 50 == 0 {
             rig.send(Command::SetLiveTrack((i / 50 % 8) as u8));

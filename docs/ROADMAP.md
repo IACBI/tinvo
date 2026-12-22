@@ -514,7 +514,7 @@ Known limits (left as they are):
 
 ## More kinds of music
 
-TINVO is at home with pattern-based electronic music: techno, house, electro, synthwave, lo-fi and boom bap, ambient loops. Phase 9 added triplet and 32nd-note grids, time signatures and tempo changes, and Phase 10 live-played parts: recording, the pedal and wheels, MIDI files and MIDI output. The phases below take it further, toward larger arrangements, plugins, sampled instruments and recorded vocals and instruments. All of them, Phases 11 to 16, have shipped. They are ordered so that each builds on the ones before. Like every phase so far, each ends with a usable, tested program and adds no dependency. Sizes are relative.
+TINVO is at home with pattern-based electronic music: techno, house, electro, synthwave, lo-fi and boom bap, ambient loops. Phase 9 added triplet and 32nd-note grids, time signatures and tempo changes, and Phase 10 live-played parts: recording, the pedal and wheels, MIDI files and MIDI output. The phases below take it further, toward larger arrangements, plugins, sampled instruments and recorded vocals and instruments. Phases 11 to 16 have shipped. They are ordered so that each builds on the ones before. Like every phase so far, each ends with a usable, tested program and adds no dependency. Sizes are relative.
 
 ### Phase 11: Mixer (medium) ✅ (0.25.0)
 
@@ -768,6 +768,24 @@ Known limits:
 - A hit over a tone that goes on can still start early, by about 37 ms at 400 %.
 - Stopping a session stops the work; nothing of it is kept.
 - A project saved to another folder while the work goes on finds the new file in the old one.
+
+### Phase 17: Playing it live (medium)
+
+For playing and recording by hand: time to play to, knobs to turn, and sounds to come back to.
+- A metronome while playing and recording, not only a count-in.
+- The knobs and faders of a MIDI controller on any parameter a lane can automate, learned by turning them.
+- A track's sound (its instrument, strip and inserts) saved to a file and loaded into any project.
+
+It comes in three parts, each merged on its own.
+
+#### 17a: Metronome ✅
+
+- `Command::SetMetronome`: off, while recording (notes, or a take onto an audio track), or whenever something plays. Beats come from the entry playing and its pattern's time signature, each entry and pass starting a bar, as the bar lines on the grid do; they follow tempo points and ramps.
+- The click is added after the master and its meters, as late as what plays is heard. The count-in's went into the master's effects and limiter, and now takes the same way.
+- `!` turns it on and off for the session, with `CLICK` in the header; the `metronome` setting is what a session starts with.
+- Tests: the beats and bars of a song in 6/8 and 4/4 at any buffer size, along a ramp, turned on between beats, while recording only, lined up with the tracks past gates on a track and the master, and sample for sample the same mix and peaks under it.
+
+Known limits: the click adds to a mix already at full level, so the two can clip at the output while it is on; and recording into a sampler track plays nothing, so it has no beats to click.
 
 ## Known limitations of the foundation
 

@@ -24,6 +24,7 @@
 //! what it has, and the editor's settings page changes them in place
 //! ([`update_text`]), keeping the file's comments and order.
 
+use crate::engine::Metronome;
 use crate::keymap::{self, Action, Context, Keymap};
 use crate::theme::{self, Role, Theme};
 use std::path::{Path, PathBuf};
@@ -43,6 +44,8 @@ pub struct Settings {
     /// mouse for selecting text.
     pub mouse: bool,
     pub recording: Recording,
+    /// When a session starts with the metronome clicking.
+    pub metronome: Metronome,
     pub midi_out: MidiOut,
 }
 
@@ -54,6 +57,7 @@ impl Default for Settings {
             theme: Theme::default(),
             mouse: true,
             recording: Recording::default(),
+            metronome: Metronome::default(),
             midi_out: MidiOut::default(),
         }
     }
@@ -120,9 +124,12 @@ impl MidiOut {
     }
 }
 
+/// What the values of the `metronome` option stand for.
+const METRONOME: [Metronome; 3] = [Metronome::Off, Metronome::Recording, Metronome::On];
+
 /// The settings under `[options]`: a name, its values (the first is the
 /// default) and what it does.
-pub const OPTIONS: [(&str, &[&str], &str); 6] = [
+pub const OPTIONS: [(&str, &[&str], &str); 7] = [
     (
         "mouse",
         &["on", "off"],
@@ -144,6 +151,11 @@ pub const OPTIONS: [(&str, &[&str], &str); 6] = [
         "bars counted in with a click when recording notes starts from a stop, and before a take onto an audio track",
     ),
     (
+        "metronome",
+        &["off", "record", "on"],
+        "a click on each beat, higher on a bar's first: record: while notes or a take onto an audio track are recorded; on: whenever something plays (never in an export)",
+    ),
+    (
         "midi_clock",
         &["off", "on"],
         "on: the MIDI output also gets clock, start, stop and continue (with the song position) while playing",
@@ -163,7 +175,8 @@ impl Settings {
             1 => usize::from(self.recording.replace),
             2 => usize::from(self.recording.quantize),
             3 => usize::from(self.recording.count_in),
-            4 => usize::from(self.midi_out.clock),
+            4 => METRONOME.iter().position(|&m| m == self.metronome).unwrap_or(0),
+            5 => usize::from(self.midi_out.clock),
             _ => usize::from(self.midi_out.delay),
         }
     }
@@ -174,7 +187,8 @@ impl Settings {
             1 => self.recording.replace = value == 1,
             2 => self.recording.quantize = value == 1,
             3 => self.recording.count_in = value.min(OPTIONS[3].1.len() - 1) as u8,
-            4 => self.midi_out.clock = value == 1,
+            4 => self.metronome = METRONOME[value.min(METRONOME.len() - 1)],
+            5 => self.midi_out.clock = value == 1,
             _ => self.midi_out.delay = value.min(MIDI_DELAYS.len() - 1) as u8,
         }
     }
@@ -725,7 +739,7 @@ mod tests {
             ("[options]\nmouse = yes", "line 2: mouse is on or off, not 'yes'"),
             (
                 "[options]\nmice = on",
-                "line 2: unknown option 'mice' (there are mouse, record_mode, record_timing, count_in, midi_clock, midi_delay and round_trip)",
+                "line 2: unknown option 'mice' (there are mouse, record_mode, record_timing, count_in, metronome, midi_clock, midi_delay and round_trip)",
             ),
             ("[options]\ncount_in = 3", "line 2: count_in is off, 1 or 2, not '3'"),
             ("[options]\nround_trip = fast", "line 2: round_trip is a number of milliseconds, not 'fast'"),

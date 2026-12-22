@@ -898,6 +898,21 @@ pub enum Command {
     /// continue (after the song position, for a song started past its first
     /// entry) and stop, from the next Play on.
     SetMidiClock(bool),
+    /// When the metronome clicks, from now on.
+    SetMetronome(Metronome),
+}
+
+/// When the metronome clicks the beats of what plays: those its pattern's
+/// time signature places, higher on a bar's first. It is heard after the
+/// master, so it is in no meter, moves no limiter and is in no export.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Metronome {
+    #[default]
+    Off,
+    /// While notes or a take onto an audio track are recorded.
+    Recording,
+    /// Whenever something plays.
+    On,
 }
 
 /// Capacity of the queue that hands recorded notes to the UI thread.
@@ -979,8 +994,8 @@ impl CountIn {
     }
 }
 
-/// The count-in's click: a short decaying sine, higher on a bar's first
-/// beat.
+/// The click of the count-in and the metronome: a short decaying sine,
+/// higher on a bar's first beat.
 #[derive(Clone, Copy, Debug, Default)]
 struct Click {
     phase: f32,
@@ -1892,6 +1907,7 @@ pub struct Engine {
     tempo: f32,
     pattern_lens: [u8; MAX_PATTERNS],
     divisions: [Division; MAX_PATTERNS],
+    meters: [Meter; MAX_PATTERNS],
     song: [u8; MAX_SONG],
     song_len: usize,
     loop_region: Option<(u16, u16)>,
@@ -1960,8 +1976,12 @@ pub struct Engine {
     /// Whether anything since the last [`Engine::plan_latency`] may have
     /// changed what it plans.
     replan: bool,
-    /// The count-in's click, delayed as the tracks are.
+    /// Delays the click to be heard with what plays.
     click_align: Align,
+    /// The click of the current block, added after the master.
+    click_buf: [f32; 2 * BLOCK],
+    /// Frames for which `click_align` may still hold some of a click.
+    click_left: usize,
     /// A track's signal in stereo, for its insert chain.
     stereo_buf: [f32; 2 * BLOCK],
     /// Loudness of the output since playback started.
@@ -1991,6 +2011,10 @@ pub struct Engine {
     cursor: u64,
     count_in: Option<CountIn>,
     click: Click,
+    metronome: Metronome,
+    /// The first pulse whose beat the metronome has yet to click, while it
+    /// clicks.
+    click_pulse: Option<u64>,
     midi: MidiSink,
     /// Frames of a device callback [`Engine::begin`] anchored that the
     /// calls to [`Engine::process`] have not rendered yet.
@@ -2065,6 +2089,7 @@ impl Engine {
             tempo: 120.0,
             pattern_lens: [DEFAULT_PATTERN_LEN; MAX_PATTERNS],
             divisions: [Division::Sixteenth; MAX_PATTERNS],
+            meters: [Meter::default(); MAX_PATTERNS],
             song: [0; MAX_SONG],
             song_len: 0,
             loop_region: None,
@@ -2104,7 +2129,10 @@ impl Engine {
             compensation: 0,
             latency_over: false,
             replan: true,
-            click_align: Align::new(align::longest(sample_rate), sample_rate),
+            // The tracks' and groups' chains, then the master's.
+            click_align: Align::new(2 * align::longest(sample_rate), sample_rate),
+            click_buf: [0.0; 2 * BLOCK],
+            click_left: 0,
             stereo_buf: [0.0; 2 * BLOCK],
             loudness: LiveLoudness::new(sample_rate),
             limiter_reduction: 0.0,
@@ -2124,6 +2152,8 @@ impl Engine {
             cursor: 0,
             count_in: None,
             click: Click::default(),
+            metronome: Metronome::Off,
+            click_pulse: None,
             midi: MidiSink { out: None, latency: 0, lost: false, tag: 0 },
             anchored: 0,
             drained: false,
@@ -2241,10 +2271,9 @@ impl Engine {
         for group in self.groups[MAX_GROUPS..].iter_mut().filter(|g| g.is_live()) {
             group.align.set(total - group.input_latency - group.chain.latency());
         }
-        // Every aligner is as long as the click's and delays a path by no
-        // more than the slowest is late: that one late past it plays early.
-        let over = total > self.click_align.longest();
-        self.click_align.set(total);
+        // Every aligner is this long and delays a path by no more than the
+        // slowest is late: that one late past it plays early.
+        let over = total > align::longest(self.sample_rate);
         self.compensation = total;
         if over != self.latency_over {
             self.latency_over = over;
@@ -2262,7 +2291,6 @@ impl Engine {
         for g in &mut self.groups[..] {
             g.align.snap();
         }
-        self.click_align.snap();
         self.midi.latency = self.latency() as u64;
     }
 
@@ -2741,7 +2769,8 @@ impl Engine {
                 }
                 self.count_in = None;
                 self.click.gain = 0.0;
-                self.click_align.forget();
+                self.click_left = 0;
+                self.click_pulse = None;
                 self.transport.stop();
                 self.current = None;
                 self.conductor = None;
@@ -2812,6 +2841,7 @@ impl Engine {
                     }
                 }
             }
+            Command::SetMetronome(when) => self.metronome = when,
             Command::SetMidiClock(on) => {
                 self.midi_clock = on;
                 if !on && self.clock_pulse.take().is_some() && !std::mem::take(&mut self.clock_resume) {
@@ -3305,6 +3335,86 @@ impl Engine {
             self.count_in = None;
             self.start(c.entry, pos);
         }
+    }
+
+    /// Whether the metronome clicks what plays now.
+    fn clicks(&self) -> bool {
+        let recorded = self.recording || self.audio_take.is_some_and(|t| t.started.is_some());
+        self.transport.is_playing()
+            && match self.metronome {
+                Metronome::Off => false,
+                Metronome::Recording => recorded,
+                Metronome::On => true,
+            }
+    }
+
+    /// The first beat of the current entry or pass at or after `pulse`, and
+    /// whether it starts a bar. The next entry's are its own to place.
+    fn beat_from(&self, pulse: u64) -> Option<(u64, bool)> {
+        let e = self.entry_now();
+        let meter = self.meters[usize::from(e.pattern)];
+        let beat = u64::from(meter.beat_pulses());
+        let k = pulse.saturating_sub(e.start).div_ceil(beat);
+        let at = e.start + k * beat;
+        (at < self.entry_end()).then(|| (at, k % u64::from(meter.beats()) == 0))
+    }
+
+    /// Clicks the metronome's beats due at `pos`; returns the frame of the
+    /// next one. One a tempo change moved before `pos` clicks there.
+    fn metronome_at(&mut self, pos: u64) -> Option<u64> {
+        if !self.clicks() {
+            self.click_pulse = None;
+            return None;
+        }
+        let mut pulse = self.click_pulse.unwrap_or_else(|| {
+            // Turned on, or started: from here on, no beat that has gone.
+            let mut p = ((self.transport.position_at(pos) * 6.0) as u64).saturating_sub(1);
+            while self.transport.pulse_frame(p) < pos {
+                p += 1;
+            }
+            p
+        });
+        let next = loop {
+            match self.beat_from(pulse).map(|(p, bar)| (p, bar, self.transport.pulse_frame(p))) {
+                Some((p, bar, frame)) if frame <= pos => {
+                    self.click.trigger(bar, self.sample_rate);
+                    pulse = p + 1;
+                }
+                next => break next.map(|(_, _, frame)| frame),
+            }
+        };
+        self.click_pulse = Some(pulse);
+        next
+    }
+
+    /// Renders the click for frames `a..b` of the block, as late as what
+    /// plays is heard, for [`Self::render_block`] to add after the master.
+    fn render_click(&mut self, a: usize, b: usize) {
+        self.click_align.set(self.latency());
+        if self.click_left == 0 {
+            // It holds nothing to crossfade: its delay changes at once.
+            self.click_align.snap();
+            self.click_align.forget();
+            if self.click.gain == 0.0 {
+                return;
+            }
+        }
+        let (l, r) = (&mut self.route_l[..b - a], &mut self.route_r[..b - a]);
+        l.fill(0.0);
+        r.fill(0.0);
+        self.click.render(l, r);
+        let st = &mut self.click_buf[2 * a..2 * b];
+        for (f, (&x, &y)) in st.chunks_exact_mut(2).zip(l.iter().zip(r.iter())) {
+            (f[0], f[1]) = (x, y);
+        }
+        if self.click_align.is_active() {
+            self.click_align.process(st);
+        }
+        self.click_left = if self.click.gain > 0.0 {
+            self.click_align.longest() + BLOCK
+        } else {
+            self.click_left.saturating_sub(b - a)
+        };
     }
 
     fn live_on(&mut self, channel: u8, note: u8, velocity: u8) {
@@ -4191,7 +4301,11 @@ impl Engine {
                     self.retempo();
                 }
             }
-            Edit::SetPatternMeter { .. } => {}
+            Edit::SetPatternMeter { pattern, meter } => {
+                if let Some(m) = self.meters.get_mut(usize::from(pattern)) {
+                    *m = meter;
+                }
+            }
             Edit::InsertSongEntry { index, pattern } => {
                 let i = usize::from(index);
                 if self.song_len < MAX_SONG && i <= self.song_len && usize::from(pattern) < MAX_PATTERNS {
@@ -5053,6 +5167,7 @@ impl Engine {
         debug_assert!(n <= BLOCK && out.len() % 2 == 0);
         self.mix_l[..n].fill(0.0);
         self.mix_r[..n].fill(0.0);
+        self.click_buf[..2 * n].fill(0.0);
         self.mix.begin();
         let start = self.now;
         let end = start + n as u64;
@@ -5065,7 +5180,8 @@ impl Engine {
             self.midi.latency = self.latency() as u64;
             self.count_in_at(pos);
             self.fire_due(pos);
-            let mut next = end;
+            let beat = self.metronome_at(pos);
+            let mut next = beat.map_or(end, |f| f.min(end));
             if let Some(c) = &self.count_in {
                 next = next.min(if c.next < c.beats { c.click_frame(c.next) } else { c.start() });
             }
@@ -5115,23 +5231,7 @@ impl Engine {
             }
             let (a, b) = ((pos - start) as usize, (next - start) as usize);
             self.render_segment(a, b);
-            if self.click_align.is_active() {
-                let (l, r) = (&mut self.route_l[..b - a], &mut self.route_r[..b - a]);
-                l.fill(0.0);
-                r.fill(0.0);
-                self.click.render(l, r);
-                let st = &mut self.stereo_buf[..2 * (b - a)];
-                for (f, (&x, &y)) in st.chunks_exact_mut(2).zip(l.iter().zip(r.iter())) {
-                    (f[0], f[1]) = (x, y);
-                }
-                self.click_align.process(st);
-                for (i, f) in st.chunks_exact(2).enumerate() {
-                    self.mix_l[a + i] += f[0];
-                    self.mix_r[a + i] += f[1];
-                }
-            } else {
-                self.click.render(&mut self.mix_l[a..b], &mut self.mix_r[a..b]);
-            }
+            self.render_click(a, b);
             // The buses and master run segment by segment too, so an
             // automated bus or master setting changes on its own frame.
             self.mix.add_returns(&mut self.mix_l[a..b], &mut self.mix_r[a..b], a);
@@ -5139,6 +5239,8 @@ impl Engine {
                 let g = self.master.tick();
                 out[2 * i] = self.mix_l[i] * g;
                 out[2 * i + 1] = self.mix_r[i] * g;
+                self.click_buf[2 * i] *= g;
+                self.click_buf[2 * i + 1] *= g;
             }
             if !self.master_chain.is_empty() {
                 let retired = &mut self.retired;
@@ -5170,6 +5272,9 @@ impl Engine {
         if pl.is_finite() && pr.is_finite() {
             self.shared.master_peaks[0].fetch_max_non_negative(pl);
             self.shared.master_peaks[1].fetch_max_non_negative(pr);
+        }
+        for (x, c) in out.iter_mut().zip(&self.click_buf) {
+            *x += c;
         }
     }
 
@@ -9133,6 +9238,121 @@ mod tests {
         run(&mut e, 1);
         e.handle(Command::Stop);
         assert!(run(&mut e, 4800).iter().all(|&x| x == 0.0));
+    }
+
+    /// A song of a bar of 6/8 and two beats of 4/4, at 120 BPM unless changed,
+    /// with nothing to hear.
+    fn silent_song() -> Vec<Edit> {
+        vec![
+            Edit::AddTrack(InstrumentKind::Synth),
+            Edit::SetPatternLength { pattern: 0, len: 12 },
+            Edit::SetPatternMeter { pattern: 0, meter: Meter::new(6, 8).unwrap() },
+            Edit::SetPatternLength { pattern: 1, len: 8 },
+            Edit::InsertSongEntry { index: 0, pattern: 0 },
+            Edit::InsertSongEntry { index: 1, pattern: 1 },
+        ]
+    }
+
+    /// Whether the click starting at `frame` is a bar's, by its pitch.
+    fn accented(out: &[f32], frame: usize) -> bool {
+        let x: Vec<f32> = out[2 * frame..].chunks(2).take(400).map(|f| f[0]).collect();
+        let crossings = x.windows(2).filter(|w| w[0].signum() != w[1].signum()).count();
+        crossings > 2 * 400 * 1540 / SR as usize
+    }
+
+    #[test]
+    fn the_metronome_clicks_each_patterns_beats_at_any_buffer_size() {
+        let play = |size: usize, frames: usize| {
+            let mut e = engine(&silent_song());
+            e.handle(Command::SetMetronome(Metronome::On));
+            e.handle(Command::PlaySong { entry: 0 });
+            let mut out = Vec::new();
+            while out.len() < 2 * frames {
+                out.extend(run(&mut e, size.min(frames - out.len() / 2)));
+            }
+            out
+        };
+        // Six eighths of 12 000 frames, two quarters of 24 000, and round.
+        let out = play(512, 130_000);
+        let beats = [0, 12_000, 24_000, 36_000, 48_000, 60_000, 72_000, 96_000, 120_000];
+        assert_eq!(onsets(&out, 2000), beats);
+        let bars: Vec<usize> = beats.into_iter().filter(|&f| accented(&out, f)).collect();
+        assert_eq!(bars, [0, 72_000, 120_000], "each pattern starts a bar");
+        for size in [1usize, 17, 4096] {
+            assert!(play(size, 130_000) == out, "buffer size {size}");
+        }
+    }
+
+    #[test]
+    fn the_metronome_follows_a_tempo_ramp() {
+        let mut edits = silent_song();
+        edits.push(Edit::SetTempoPoint { index: 0, bpm: Some(120.0) });
+        edits.push(Edit::SetTempoPoint { index: 1, bpm: Some(240.0) });
+        edits.push(Edit::SetTempoRamp(true));
+        let mut e = engine(&edits);
+        e.handle(Command::SetMetronome(Metronome::On));
+        e.handle(Command::PlaySong { entry: 0 });
+        let got = onsets(&run(&mut e, 70_000), 1000);
+        // The time to 16th `d` of the 12 the ramp takes, then 240 BPM held.
+        let k = f64::from(SR) * 15.0;
+        let ramp = |d: f64| (k / 10.0 * (1.0 + 10.0 * d / 120.0).ln()).round() as usize;
+        let mut want: Vec<usize> = (0..=6).map(|b| ramp(2.0 * f64::from(b))).collect();
+        want.push(ramp(12.0) + 12_000);
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn the_metronome_starts_and_stops_while_it_plays() {
+        let mut e = engine(&silent_song());
+        e.handle(Command::Play);
+        assert!(run(&mut e, 13_000).iter().all(|&x| x == 0.0), "off by default");
+        // On between two beats: the next one clicks, not the one gone.
+        e.handle(Command::SetMetronome(Metronome::On));
+        assert_eq!(onsets(&run(&mut e, 24_000), 2000), [11_000, 23_000]);
+        e.handle(Command::SetMetronome(Metronome::Off));
+        run(&mut e, 10_000);
+        assert!(run(&mut e, 40_000).iter().all(|&x| x == 0.0));
+        // While recording only: notes, then a take of a song.
+        e.handle(Command::SetMetronome(Metronome::Recording));
+        assert!(run(&mut e, 40_000).iter().all(|&x| x == 0.0));
+        e.handle(Command::RecordNotes(true));
+        assert!(!onsets(&run(&mut e, 13_000), 2000).is_empty());
+        e.handle(Command::RecordNotes(false));
+        e.handle(Command::Stop);
+        e.handle(Command::RecordAudio { id: 1, entry: 0, end: None, count_in: Some((1, 2, 12)) });
+        let out = run(&mut e, 40_000);
+        assert_eq!(onsets(&out, 2000), [0, 12_000, 24_000, 36_000], "the count-in runs on into the song's beats");
+        assert!(accented(&out, 24_000) && !accented(&out, 36_000));
+        e.handle(Command::Stop);
+        assert!(run(&mut e, 40_000).iter().all(|&x| x == 0.0));
+    }
+
+    #[test]
+    fn the_metronome_is_heard_with_the_tracks_and_leaves_the_master_alone() {
+        // Late by a gate on a track, one on the master and its limiter.
+        let limiter = mix::MIX_PARAMS.iter().position(|s| s.id == "limiter").unwrap() as u8;
+        let play = |when: Metronome, hits: &[u8]| {
+            let mut edits = hat_hits(Division::Sixteenth, 16, hits);
+            edits.push(Edit::AddTrack(InstrumentKind::Synth));
+            edits.extend(open_gate(ChainId::Track(1), 0));
+            edits.extend(open_gate(ChainId::Master, 0));
+            edits.push(Edit::SetMixParam { index: limiter, value: 1.0 });
+            let mut e = engine(&edits);
+            e.settle_latency();
+            e.handle(Command::SetMetronome(when));
+            e.handle(Command::Play);
+            let out = run(&mut e, 90_000);
+            let peaks = [0, 1].map(|i| e.shared.master_peaks[i].load());
+            (out, peaks, e.latency())
+        };
+        let (plain, peaks, latency) = play(Metronome::Off, &[0, 4, 8, 12]);
+        assert!(latency > 2 * crate::dsp::gate::lookahead_frames(SR), "{latency}");
+        let (clicks, ..) = play(Metronome::On, &[]);
+        assert_eq!(onsets(&clicks, 2000), [0, 24_000, 48_000, 72_000].map(|f| f + latency));
+        assert_eq!(onsets(&plain, 2000), onsets(&clicks, 2000));
+        let (both, with, _) = play(Metronome::On, &[0, 4, 8, 12]);
+        assert!(both.iter().zip(&plain).zip(&clicks).all(|((b, p), c)| *b == p + c), "added after the master");
+        assert_eq!(with, peaks, "in no meter");
     }
 
     #[test]
