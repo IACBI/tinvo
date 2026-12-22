@@ -11,7 +11,7 @@ use super::resample::resample_part;
 use super::{Part, Stopped};
 
 /// The lowest and the highest pitch it finds, in hertz.
-pub const RANGE: (f64, f64) = (40.0, 2000.0);
+pub const RANGE: (f64, f64) = (60.0, 2000.0);
 /// Times the pitch is found a second.
 pub const PER_SECOND: u32 = 200;
 /// The lowest rate of audio whose pitch is followed.
@@ -26,9 +26,6 @@ const VOICED: f32 = 0.5;
 const SILENCE: f32 = 0.01;
 /// What an octave up is worth, as a period's multiples fit as well as it.
 const OCTAVE: f32 = 0.03;
-/// How much better a period below the range has to fit than the best in it
-/// for there to be no pitch.
-const BELOW: f32 = 0.1;
 /// What a jump of an octave, and a change between tone and none, cost.
 const JUMP: f32 = 0.7;
 const CHANGE: f32 = 0.28;
@@ -92,22 +89,18 @@ pub fn follow(x: &[f32], rate: u32, part: &Part) -> Result<Pitch, Stopped> {
     let longest = (r / RANGE.0).ceil() as usize + 1;
     let shortest = ((r / RANGE.1).floor() as usize).max(2);
     let window = 2 * longest;
-    let size = (window + longest + 1).next_power_of_two();
-    // Lags past the longest period too, as far as the transform reaches
-    // without wrapping round: where a tone below the range dips.
-    let beyond = size - window - 1;
-    let mut plan = Plan::new(size);
+    let mut plan = Plan::new((window + longest + 1).next_power_of_two());
     let zero = || Spectrum::zeros(plan.bins());
     let (mut a, mut b, mut both, none) = (zero(), zero(), zero(), zero());
     let at = |i: i64| usize::try_from(i).ok().and_then(|i| low.get(i)).copied().unwrap_or(0.0);
-    let mut dips = vec![0.0f32; beyond + 1];
+    let mut dips = vec![0.0f32; longest + 1];
     let mut found: Vec<(f32, Vec<(f32, f32)>)> = Vec::with_capacity(count);
     for k in 0..count {
         if k % 64 == 0 {
             part.part(0.1, 0.9).at(k, count)?;
         }
         let first = (k as f64 * hop / slow) as i64 - (window + longest) as i64 / 2;
-        let get = |i: usize| if i < window + beyond { at(first + i as i64) } else { 0.0 };
+        let get = |i: usize| if i < window + longest { at(first + i as i64) } else { 0.0 };
         plan.forward(|i| (if i < window { get(i) } else { 0.0 }, get(i)), &mut a, &mut b);
         for i in 0..both.re.len() {
             both.re[i] = a.re[i] * b.re[i] + a.im[i] * b.im[i];
@@ -118,15 +111,14 @@ pub fn follow(x: &[f32], rate: u32, part: &Part) -> Result<Pitch, Stopped> {
         let still: f64 = (0..window).map(|i| f64::from(get(i)).powi(2)).sum();
         let (mut moved, mut sum) = (still, 0.0);
         dips[0] = 1.0;
-        for lag in 1..=beyond {
+        for lag in 1..=longest {
             moved += f64::from(get(window + lag - 1)).powi(2) - f64::from(get(lag - 1)).powi(2);
             let d = (still + moved - 2.0 * f64::from(product[lag])).max(0.0);
             sum += d;
             dips[lag] = if sum > 0.0 { (d * lag as f64 / sum) as f32 } else { 1.0 };
         }
-        let dip = |l: usize| dips[l] < 0.7 && dips[l] <= dips[l - 1] && dips[l] < dips[l + 1];
         let mut tones: Vec<(f32, f32)> = (shortest..longest)
-            .filter(|&l| dip(l))
+            .filter(|&l| dips[l] < 0.7 && dips[l] <= dips[l - 1] && dips[l] < dips[l + 1])
             .map(|l| {
                 let (p, q, s) = (dips[l - 1], dips[l], dips[l + 1]);
                 let curve = p - 2.0 * q + s;
@@ -135,12 +127,6 @@ pub fn follow(x: &[f32], rate: u32, part: &Part) -> Result<Pitch, Stopped> {
                 (hz, 1.0 - (q - 0.25 * (p - s) * off).max(0.0) + OCTAVE * (hz / RANGE.0 as f32).log2())
             })
             .collect();
-        // A tone below the range fits its own period far better than any in
-        // the range: what is in the range is not its pitch.
-        let best = (shortest..longest).filter(|&l| dip(l)).fold(f32::MAX, |m, l| m.min(dips[l]));
-        if dips[longest + 1..].iter().fold(f32::MAX, |m, &d| m.min(d)) + BELOW < best {
-            tones.clear();
-        }
         tones.sort_by(|a, b| b.1.total_cmp(&a.1));
         tones.truncate(CANDIDATES);
         found.push(((still / window as f64).sqrt() as f32, tones));
@@ -261,13 +247,16 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_tone_below_the_range_is_not_given_a_wrong_pitch() {
-        for want in [31.0, 55.0, 58.0f64] {
-            let p = pitch_of(&voice(48_000, 1.0, |_| want), 48_000);
-            for &hz in &p.hz[20..180] {
-                let cents = 1200.0 * (f64::from(hz) / want).log2();
-                assert!(hz == 0.0 || cents.abs() < 50.0, "{hz} for {want}");
-            }
+    fn a_low_voice_that_moves_is_followed() {
+        // What is compared has to be short: over a longer stretch, a voice
+        // this low with vibrato or a slide no longer fits itself.
+        let vibrato = |t: f64| 100.0 * (1.0 / 12.0 * (std::f64::consts::TAU * 5.5 * t).sin()).exp2();
+        let slide = |t: f64| 100.0 * ((t - 0.5) / 0.5).clamp(0.0, 1.0).exp2();
+        for (name, f) in [("vibrato", &vibrato as &dyn Fn(f64) -> f64), ("slide", &slide)] {
+            let p = pitch_of(&voice(48_000, 2.0, f), 48_000);
+            let off = |(i, &hz): (usize, &f32)| (12.0 * (f64::from(hz) / f(i as f64 / 200.0)).log2()).abs() >= 1.0;
+            let wrong = p.hz.iter().enumerate().take(p.hz.len() - 12).skip(12).filter(|&x| off(x)).count();
+            assert!(wrong <= p.hz.len() / 50, "{name}: {wrong} of {} places", p.hz.len());
         }
     }
 
