@@ -1271,12 +1271,12 @@ fn a_plugin_s_timers_and_descriptors_are_served_on_the_main_thread() {
     let (handle, probe) = (gain.handle(), GuiProbe::of(&gain));
     assert_eq!((host.next_timer(), host.fds()), (None, vec![]));
     let (_, _, make) = inert();
+    let start = Instant::now();
     handle.gui_open(platform_api(), "Test Gain", make).unwrap();
     // Its 20 ms timer: due once a period on, a late one run once and due a
     // period after.
-    let start = Instant::now();
     let due = host.next_timer().expect("its timer");
-    assert!(due > start && due <= start + Duration::from_millis(21));
+    assert!(due >= start + Duration::from_millis(20) && due <= Instant::now() + Duration::from_millis(20));
     host.dispatch(due - Duration::from_millis(1), &[]);
     assert_eq!(probe.stats().timer_calls, 0, "not yet due");
     host.dispatch(due, &[]);
