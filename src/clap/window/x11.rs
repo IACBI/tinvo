@@ -243,8 +243,8 @@ fn lib() -> Result<&'static Lib, String> {
 
 /// TINVO's display connection, for the error handler to know its own.
 static OURS: AtomicPtr<Display> = AtomicPtr::new(null_mut());
-/// The handler set before TINVO's (Xlib's default, which ends the
-/// process, unless a plugin set its own).
+/// The handler a plugin set before TINVO's, if one did: not Xlib's
+/// default, which ends the process.
 static BEFORE: OnceLock<Option<ErrorHandler>> = OnceLock::new();
 /// The handler for a lost connection set before TINVO's.
 static BEFORE_IO: OnceLock<Option<IoErrorHandler>> = OnceLock::new();
@@ -261,10 +261,11 @@ unsafe extern "C" fn on_io_error(display: *mut Display) -> c_int {
     }
 }
 
-/// Xlib's default answer to an error ends the process; one on TINVO's
-/// connection (a window gone before a request about it reached the
-/// server) is no reason to. Errors on any other connection go where they
-/// went before.
+/// Xlib's default answer to an error ends the process, without giving the
+/// terminal back or autosaving; an error on TINVO's connection (a window
+/// gone before a request about it reached the server) is no reason to, nor
+/// one on a plugin's own connection. Those go to the handler a plugin set
+/// before TINVO's, if one did.
 unsafe extern "C" fn on_error(display: *mut Display, error: *mut c_void) -> c_int {
     if display == OURS.load(Ordering::Acquire) {
         return 0;
@@ -274,6 +275,12 @@ unsafe extern "C" fn on_error(display: *mut Display, error: *mut c_void) -> c_in
         Some(before) => unsafe { before(display, error) },
         None => 0,
     }
+}
+
+/// Which of the handler in place before TINVO's, `before`, errors on other
+/// connections go to: none if it is Xlib's `default`, or might be.
+fn passed_on(before: Option<ErrorHandler>, default: Option<ErrorHandler>) -> Option<ErrorHandler> {
+    before.filter(|&b| default.is_some_and(|d| d as usize != b as usize))
 }
 
 /// TINVO's connection to the display, and the atoms it uses.
@@ -325,7 +332,13 @@ fn connection() -> Result<Connection, String> {
             return Err("there is no X display to open plugin windows on".into());
         }
         OURS.store(display, Ordering::Release);
-        BEFORE.get_or_init(|| (lib.set_error_handler)(Some(on_error)));
+        BEFORE.get_or_init(|| {
+            // Setting none puts Xlib's default in place, which setting
+            // TINVO's then gives back: how it is told from a plugin's.
+            let before = (lib.set_error_handler)(None);
+            let default = (lib.set_error_handler)(Some(on_error));
+            passed_on(before, default)
+        });
         BEFORE_IO.get_or_init(|| (lib.set_io_error_handler)(Some(on_io_error)));
         let atom = |name: &CStr| (lib.intern_atom)(display, name.as_ptr(), 0);
         Connection {
@@ -703,6 +716,21 @@ mod tests {
         assert_eq!(std::mem::offset_of!(ClientMessageEvent, message_type), 40);
         assert_eq!(std::mem::offset_of!(ClientMessageEvent, data), 56);
         assert_eq!(size_of::<SizeHints>(), 80);
+    }
+
+    #[test]
+    fn errors_on_other_connections_go_only_to_a_handler_of_a_plugin_s() {
+        unsafe extern "C" fn xlib(_: *mut Display, _: *mut c_void) -> c_int {
+            0
+        }
+        unsafe extern "C" fn plugin(_: *mut Display, _: *mut c_void) -> c_int {
+            1
+        }
+        let (xlib, plugin): (ErrorHandler, ErrorHandler) = (xlib, plugin);
+        assert!(passed_on(Some(xlib), Some(xlib)).is_none(), "Xlib's default would end the process");
+        assert!(passed_on(Some(plugin), None).is_none(), "it cannot be told from the default");
+        assert!(passed_on(None, Some(xlib)).is_none());
+        assert_eq!(passed_on(Some(plugin), Some(xlib)).map(|h| h as usize), Some(plugin as usize));
     }
 
     #[test]

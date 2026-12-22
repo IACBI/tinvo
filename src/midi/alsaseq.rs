@@ -106,6 +106,7 @@ unsafe extern "C" {
     fn snd_seq_port_info_get_port(info: *const c_void) -> c_int;
     fn snd_seq_port_info_get_name(info: *const c_void) -> *const c_char;
     fn snd_seq_port_info_get_capability(info: *const c_void) -> c_uint;
+    fn snd_seq_port_info_get_type(info: *const c_void) -> c_uint;
     fn snd_seq_query_next_port(handle: *mut c_void, info: *mut c_void) -> c_int;
 }
 
@@ -147,6 +148,8 @@ struct Source {
     port: Port,
     client: c_int,
     number: c_int,
+    /// Its `SND_SEQ_PORT_TYPE_*` flags.
+    kind: c_uint,
 }
 
 fn text(p: *const c_char) -> String {
@@ -198,7 +201,8 @@ fn ports(seq: &Seq, caps_wanted: c_uint) -> Result<Vec<Source>, String> {
                     id = format!("{id} #{}", same + 1);
                 }
                 let name = format!("{port_name} ({client_name}, {c}:{n})");
-                out.push(Source { port: Port { id, name }, client: c, number: n });
+                let kind = snd_seq_port_info_get_type(port);
+                out.push(Source { port: Port { id, name }, client: c, number: n, kind });
             }
         }
         snd_seq_port_info_free(port);
@@ -212,6 +216,16 @@ fn ports(seq: &Seq, caps_wanted: c_uint) -> Result<Vec<Source>, String> {
 pub fn inputs() -> Result<Vec<Port>, String> {
     let seq = Seq::open(SND_SEQ_OPEN_INPUT)?;
     Ok(ports(&seq, CAP_READ | CAP_SUBS_READ)?.into_iter().map(|s| s.port).collect())
+}
+
+/// The readable port to listen to when none is named
+/// ([`super::first_input`]); none if there are none.
+pub fn first_input() -> Result<Option<Port>, String> {
+    let seq = Seq::open(SND_SEQ_OPEN_INPUT)?;
+    let mut ports = ports(&seq, CAP_READ | CAP_SUBS_READ)?;
+    let kinds: Vec<(i32, u32)> = ports.iter().map(|s| (s.client, s.kind)).collect();
+    let first = super::first_seq_input(&kinds);
+    Ok((first < ports.len()).then(|| ports.swap_remove(first).port))
 }
 
 /// The sequencer's writable ports.
