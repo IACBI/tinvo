@@ -343,6 +343,9 @@ impl FileWriter {
         let w = self.inner.take().expect("finished twice");
         let (buf, stats) = w.finish().map_err(|e| self.kept_error(&self.error(&e)))?;
         let file = buf.into_inner().map_err(|e| self.kept_error(&self.error(&e.into_error())))?;
+        // On disk before its name is: a project may name the file at once,
+        // and a power loss must not leave that name empty.
+        file.sync_all().map_err(|e| self.kept_error(&self.error(&e)))?;
         drop(file);
         match publish(self.tmp.as_deref().expect("the temporary file is kept until now"), &self.path) {
             Ok(to) => {

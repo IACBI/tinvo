@@ -17,6 +17,7 @@ Author: 𝓐.𝓒.𝓑
 - A MIDI file cut short in the middle of an event is imported as far as it goes, and said to be incomplete, as one cut between events already was; it was refused.
 - A WAV file with a broken chunk after its audio (one that claims to run past the end of the file) loads; it was refused.
 - An SFZ instrument that includes files more than 4096 times is refused at once; one made of empty includes could keep the editor busy opening files for a long time.
+- A take, export or processed clip is on the disk before it takes its name, so a power cut just after it is made cannot leave the project naming an empty file.
 
 ## [0.31.0] - 2026-12-08
 
