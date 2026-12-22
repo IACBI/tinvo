@@ -1,301 +1,492 @@
-tinvo 11
-tempo 118
-swing 54
+tinvo 23
+tempo 104
+swing 50
 pattern_length A 32
 pattern_length B 32
 pattern_length C 32
-master_gain_db 7
-song A B C B C
+pattern_length D 32
+master_gain_db 0
+song A B A B C D C D A B C D C D
 marker 0 intro
-marker 1 main
-mix delay_time 6
-mix delay_feedback 0.32
-mix delay_tone 4200
-mix reverb_decay 2.4
-mix reverb_damping 6000
+marker 2 verse
+marker 4 chorus
+marker 8 break
+marker 10 finale
+mix delay_feedback 0.42
+mix delay_tone 3779.7617
+mix reverb_decay 2.8344977
+mix reverb_damping 5244.0728
+mix reverb_predelay 0.03
+mix chorus_rate 0.60105175
 mix chorus_depth 0.004
 mix limiter 1
-mix limiter_ceiling -1
+master_insert 0 compressor
+master_insert_param 0 comp_threshold -12
+master_insert_param 0 comp_ratio 1.7715613
+master_insert_param 0 comp_attack 0.019487174
+master_insert_param 0 comp_release 0.1452
+master_insert_param 0 comp_makeup 3
 
 track kick
 name Kick
-gain_db -7
-pan 0
-mute false
-solo false
-param tune 0
-param decay 0.5
-param punch 0.7
-param click 0.35
-param eq_low_freq 60
-param eq_low_gain 2
-param send_key 0
-step 0 60 127 1 100 1 0 -
-step 4 60 115 1 100 1 0 -
-step 8 60 115 1 100 1 0 -
-step 12 60 115 1 100 1 0 -
-step 16 60 127 1 100 1 0 -
-step 20 60 115 1 100 1 0 -
-step 24 60 115 1 100 1 0 -
-step 28 60 115 1 100 1 0 -
-pattern B
-step 0 60 127 1 100 1 0 -
-step 4 60 115 1 100 1 0 -
-step 8 60 115 1 100 1 0 -
-step 12 60 115 1 100 1 0 -
-step 16 60 127 1 100 1 0 -
-step 20 60 115 1 100 1 0 -
-step 24 60 115 1 100 1 0 -
-step 28 60 115 1 100 1 0 -
-pattern C
-step 0 60 127 1 100 1 0 -
-step 4 60 115 1 100 1 0 -
-step 8 60 115 1 100 1 0 -
-step 12 60 115 1 100 1 0 -
-step 16 60 127 1 100 1 0 -
-step 20 60 115 1 100 1 0 -
-step 24 60 115 1 100 1 0 -
-step 28 60 115 1 100 1 0 -
-end
-
-track clap
-name Clap
 gain_db -2
 pan 0
 mute false
 solo false
-param tone 1300
-param decay 0.32
-param spread 0.012
-param hp_freq 250
-param send_reverb -8
+parts - - . . . . . . - -
+param tune 0
+param decay 0.42
+param punch 0.75
+param click 0.4
+param eq_low_freq 60
+param eq_low_gain 2
+param send_key 0
+step 0 60 124 1 100 1 0 -
+step 10 60 100 1 100 1 0 -
+step 16 60 124 1 100 1 0 -
+step 24 60 100 1 100 1 0 -
+step 26 60 108 1 100 1 0 -
 pattern B
-step 4 60 105 1 100 1 0 -
-step 12 60 105 1 100 1 0 -
-step 20 60 105 1 100 1 0 -
-step 28 60 105 1 100 1 0 -
+step 0 60 124 1 100 1 0 -
+step 10 60 100 1 100 1 0 -
+step 16 60 124 1 100 1 0 -
+step 24 60 100 1 100 1 0 -
+step 26 60 108 1 100 1 0 -
 pattern C
-step 4 60 105 1 100 1 0 -
-step 12 60 105 1 100 1 0 -
-step 20 60 105 1 100 1 0 -
-step 28 60 105 1 100 1 0 -
+step 0 60 124 1 100 1 0 -
+step 10 60 100 1 100 1 0 -
+step 16 60 124 1 100 1 0 -
+step 24 60 100 1 100 1 0 -
+step 26 60 108 1 100 1 0 -
+pattern D
+step 0 60 124 1 100 1 0 -
+step 10 60 100 1 100 1 0 -
+step 16 60 124 1 100 1 0 -
+step 24 60 100 1 100 1 0 -
+step 26 60 108 1 100 1 0 -
 end
 
 track snare
 name Snare
-gain_db -11
-pan 0.05
+gain_db 4
+pan 0
 mute false
 solo false
-param tune 0
-param tone_decay 0.12
-param noise_decay 0.2
-param snappy 0.65
-param hp_freq 150
-param send_reverb -10
+parts - - . . . . . . - D
+param tune -1
+param tone_decay 0.16
+param noise_decay 0.3
+param snappy 0.7
+param hp_freq 120
+param eq_mid_freq 220
+param eq_mid_gain 3
+param drive 3
+param send_reverb -7
+step 4 60 116 1 100 1 0 -
+step 12 60 116 1 100 1 0 -
+step 20 60 116 1 100 1 0 -
+step 28 60 116 1 100 1 0 -
 pattern B
-step 15 60 55 1 100 1 0 -
-step 31 60 55 1 100 1 0 -
+step 4 60 116 1 100 1 0 -
+step 12 60 116 1 100 1 0 -
+step 20 60 116 1 100 1 0 -
+step 28 60 116 1 100 1 0 -
 pattern C
-step 15 60 55 1 100 1 0 -
-step 26 60 70 1 100 1 0 -
-step 27 60 80 1 100 2 0 -
-step 28 60 90 1 100 2 0 -
-step 29 60 100 1 100 3 0 -
-step 30 60 110 1 100 3 0 -
-step 31 60 120 1 100 4 0 -
+step 4 60 116 1 100 1 0 -
+step 12 60 116 1 100 1 0 -
+step 20 60 116 1 100 1 0 -
+step 28 60 116 1 100 1 0 -
+pattern D
+step 4 60 116 1 100 1 0 -
+step 12 60 116 1 100 1 0 -
+step 20 60 116 1 100 1 0 -
+step 28 60 116 1 100 1 0 -
+step 30 60 92 1 100 1 0 -
+step 31 60 108 1 100 1 0 -
 end
 
 track hat
 name Hat
-gain_db -3
-pan 0.25
+gain_db 0.5
+pan 0.20000005
 mute false
 solo false
+parts - . . . . . . . -
 param tune 0
-param decay 0.045
-param tone 7500
-param hp_freq 700
-step 2 60 95 1 100 1 0 -
-step 6 60 95 1 100 1 0 -
-step 10 60 95 1 100 1 0 -
-step 14 60 95 1 100 1 0 -
-step 18 60 95 1 100 1 0 -
-step 22 60 95 1 100 1 0 -
-step 26 60 95 1 100 1 0 -
-step 30 60 95 1 100 1 0 -
+param decay 0.04
+param tone 8200
+param hp_freq 900
+param comp_makeup 8
+step 0 60 96 1 100 1 0 -
+step 1 60 52 1 100 1 0 -
+step 2 60 78 1 100 1 0 -
+step 3 60 58 1 100 1 0 -
+step 4 60 96 1 100 1 0 -
+step 5 60 52 1 100 1 0 -
+step 6 60 78 1 100 1 0 -
+step 7 60 58 1 100 1 0 -
+step 8 60 96 1 100 1 0 -
+step 9 60 52 1 100 1 0 -
+step 10 60 78 1 100 1 0 -
+step 11 60 58 1 100 1 0 -
+step 12 60 96 1 100 1 0 -
+step 13 60 52 1 100 1 0 -
+step 14 60 78 1 100 1 0 -
+step 15 60 58 1 100 1 0 -
+step 16 60 96 1 100 1 0 -
+step 17 60 52 1 100 1 0 -
+step 18 60 78 1 100 1 0 -
+step 19 60 58 1 100 1 0 -
+step 20 60 96 1 100 1 0 -
+step 21 60 52 1 100 1 0 -
+step 22 60 78 1 100 1 0 -
+step 23 60 58 1 100 1 0 -
+step 24 60 96 1 100 1 0 -
+step 25 60 52 1 100 1 0 -
+step 26 60 78 1 100 1 0 -
+step 27 60 58 1 100 1 0 -
+step 28 60 96 1 100 1 0 -
+step 29 60 52 1 100 1 0 -
+step 30 60 78 1 100 1 0 -
+step 31 60 58 1 100 1 0 -
 pattern B
-step 0 60 75 1 100 1 0 -
-step 1 60 60 1 100 1 0 -
-step 2 60 100 1 100 1 0 -
-step 3 60 60 1 100 1 0 -
-step 4 60 75 1 100 1 0 -
-step 5 60 60 1 100 1 0 -
-step 6 60 100 1 100 1 0 -
-step 7 60 60 1 100 1 0 -
-step 8 60 75 1 100 1 0 -
-step 9 60 60 1 100 1 0 -
-step 10 60 100 1 100 1 0 -
-step 11 60 60 1 100 1 0 -
-step 12 60 75 1 100 1 0 -
-step 13 60 60 1 100 1 0 -
-step 14 60 100 1 100 1 0 -
-step 15 60 60 1 100 1 0 -
-step 16 60 75 1 100 1 0 -
-step 17 60 60 1 100 1 0 -
-step 18 60 100 1 100 1 0 -
-step 19 60 60 1 100 1 0 -
-step 20 60 75 1 100 1 0 -
-step 21 60 60 1 100 1 0 -
-step 22 60 100 1 100 1 0 -
-step 23 60 60 1 100 1 0 -
-step 24 60 75 1 100 1 0 -
-step 25 60 60 1 100 1 0 -
-step 26 60 100 1 100 1 0 -
-step 27 60 60 1 100 1 0 -
-step 28 60 75 1 100 1 0 -
-step 29 60 60 1 100 1 0 -
-step 30 60 100 1 100 1 0 -
-step 31 60 60 1 100 1 0 -
+step 0 60 96 1 100 1 0 -
+step 1 60 52 1 100 1 0 -
+step 2 60 78 1 100 1 0 -
+step 3 60 58 1 100 1 0 -
+step 4 60 96 1 100 1 0 -
+step 5 60 52 1 100 1 0 -
+step 6 60 78 1 100 1 0 -
+step 7 60 58 1 100 1 0 -
+step 8 60 96 1 100 1 0 -
+step 9 60 52 1 100 1 0 -
+step 10 60 78 1 100 1 0 -
+step 11 60 58 1 100 1 0 -
+step 12 60 96 1 100 1 0 -
+step 13 60 52 1 100 1 0 -
+step 14 60 78 1 100 1 0 -
+step 15 60 58 1 100 1 0 -
+step 16 60 96 1 100 1 0 -
+step 17 60 52 1 100 1 0 -
+step 18 60 78 1 100 1 0 -
+step 19 60 58 1 100 1 0 -
+step 20 60 96 1 100 1 0 -
+step 21 60 52 1 100 1 0 -
+step 22 60 78 1 100 1 0 -
+step 23 60 58 1 100 1 0 -
+step 24 60 96 1 100 1 0 -
+step 25 60 52 1 100 1 0 -
+step 26 60 78 1 100 1 0 -
+step 27 60 58 1 100 1 0 -
+step 28 60 96 1 100 1 0 -
+step 29 60 52 1 100 1 0 -
+step 30 60 78 1 100 1 0 -
+step 31 60 58 1 100 1 0 -
 pattern C
-step 0 60 75 1 100 1 0 -
-step 1 60 60 1 100 1 0 -
-step 2 60 100 1 100 1 0 -
-step 3 60 60 1 100 1 0 -
-step 4 60 75 1 100 1 0 -
-step 5 60 60 1 100 1 0 -
-step 6 60 100 1 100 1 0 -
-step 7 60 60 1 100 1 0 -
-step 8 60 75 1 100 1 0 -
-step 9 60 60 1 100 1 0 -
-step 10 60 100 1 100 1 0 -
-step 11 60 60 1 100 1 0 -
-step 12 60 75 1 100 1 0 -
-step 13 60 60 1 100 1 0 -
-step 14 60 100 1 100 1 0 -
-step 15 60 60 1 100 1 0 -
-step 16 60 75 1 100 1 0 -
-step 17 60 60 1 100 1 0 -
-step 18 60 100 1 100 1 0 -
-step 19 60 60 1 100 1 0 -
-step 20 60 75 1 100 1 0 -
-step 21 60 60 1 100 1 0 -
-step 22 60 100 1 100 1 0 -
-step 23 60 60 1 100 1 0 -
-step 24 60 75 1 100 1 0 -
-step 25 60 60 1 100 1 0 -
-step 26 60 100 1 100 1 0 -
-step 27 60 60 1 100 1 0 -
-step 28 60 75 1 100 1 0 -
-step 29 60 60 1 100 1 0 -
-step 30 60 100 1 100 1 0 -
-step 31 60 60 1 100 1 0 -
+step 0 60 96 1 100 1 0 -
+step 1 60 52 1 100 1 0 -
+step 2 60 78 1 100 1 0 -
+step 3 60 58 1 100 1 0 -
+step 4 60 96 1 100 1 0 -
+step 5 60 52 1 100 1 0 -
+step 6 60 78 1 100 1 0 -
+step 7 60 58 1 100 1 0 -
+step 8 60 96 1 100 1 0 -
+step 9 60 52 1 100 1 0 -
+step 10 60 78 1 100 1 0 -
+step 11 60 58 1 100 1 0 -
+step 12 60 96 1 100 1 0 -
+step 13 60 52 1 100 1 0 -
+step 14 60 78 1 100 1 0 -
+step 15 60 58 1 100 1 0 -
+step 16 60 96 1 100 1 0 -
+step 17 60 52 1 100 1 0 -
+step 18 60 78 1 100 1 0 -
+step 19 60 58 1 100 1 0 -
+step 20 60 96 1 100 1 0 -
+step 21 60 52 1 100 1 0 -
+step 22 60 78 1 100 1 0 -
+step 23 60 58 1 100 1 0 -
+step 24 60 96 1 100 1 0 -
+step 25 60 52 1 100 1 0 -
+step 26 60 78 1 100 1 0 -
+step 27 60 58 1 100 1 0 -
+step 28 60 96 1 100 1 0 -
+step 29 60 52 1 100 1 0 -
+step 30 60 78 1 100 1 0 -
+step 31 60 58 1 100 1 0 -
+pattern D
+step 0 60 96 1 100 1 0 -
+step 1 60 52 1 100 1 0 -
+step 2 60 78 1 100 1 0 -
+step 3 60 58 1 100 1 0 -
+step 4 60 96 1 100 1 0 -
+step 5 60 52 1 100 1 0 -
+step 6 60 78 1 100 1 0 -
+step 7 60 58 1 100 1 0 -
+step 8 60 96 1 100 1 0 -
+step 9 60 52 1 100 1 0 -
+step 10 60 78 1 100 1 0 -
+step 11 60 58 1 100 1 0 -
+step 12 60 96 1 100 1 0 -
+step 13 60 52 1 100 1 0 -
+step 14 60 78 1 100 1 0 -
+step 15 60 58 1 100 1 0 -
+step 16 60 96 1 100 1 0 -
+step 17 60 52 1 100 1 0 -
+step 18 60 78 1 100 1 0 -
+step 19 60 58 1 100 1 0 -
+step 20 60 96 1 100 1 0 -
+step 21 60 52 1 100 1 0 -
+step 22 60 78 1 100 1 0 -
+step 23 60 58 1 100 1 0 -
+step 24 60 96 1 100 1 0 -
+step 25 60 52 1 100 1 0 -
+step 26 60 78 1 100 1 0 -
+step 27 60 58 1 100 1 0 -
+step 28 60 96 1 100 1 0 -
+step 29 60 52 1 100 1 0 -
+step 30 60 78 1 100 1 0 -
+step 31 60 58 1 100 1 0 -
 end
 
 track openhat
 name Open hat
-gain_db -8
-pan -0.25
+gain_db -3
+pan -0.19999999
 mute false
 solo false
+parts - - - - . . . . - -
 param tune 0
-param decay 0.4
-param tone 7000
-param hp_freq 600
-param send_delay -16
+param decay 0.28
+param tone 7600
+param hp_freq 700
+param send_reverb -16
+step 2 60 96 1 100 1 0 -
+step 6 60 96 1 100 1 0 -
+step 10 60 96 1 100 1 0 -
+step 14 60 96 1 100 1 0 -
+step 18 60 96 1 100 1 0 -
+step 22 60 96 1 100 1 0 -
+step 26 60 96 1 100 1 0 -
+step 30 60 96 1 100 1 0 -
 pattern B
-step 14 60 90 1 100 1 0 -
-step 30 60 90 1 100 1 0 -
+step 2 60 96 1 100 1 0 -
+step 6 60 96 1 100 1 0 -
+step 10 60 96 1 100 1 0 -
+step 14 60 96 1 100 1 0 -
+step 18 60 96 1 100 1 0 -
+step 22 60 96 1 100 1 0 -
+step 26 60 96 1 100 1 0 -
+step 30 60 96 1 100 1 0 -
 pattern C
-step 14 60 90 1 100 1 0 -
-step 30 60 90 1 100 1 0 -
+step 2 60 96 1 100 1 0 -
+step 6 60 96 1 100 1 0 -
+step 10 60 96 1 100 1 0 -
+step 14 60 96 1 100 1 0 -
+step 18 60 96 1 100 1 0 -
+step 22 60 96 1 100 1 0 -
+step 26 60 96 1 100 1 0 -
+step 30 60 96 1 100 1 0 -
+pattern D
+step 2 60 96 1 100 1 0 -
+step 6 60 96 1 100 1 0 -
+step 10 60 96 1 100 1 0 -
+step 14 60 96 1 100 1 0 -
+step 18 60 96 1 100 1 0 -
+step 22 60 96 1 100 1 0 -
+step 26 60 96 1 100 1 0 -
+step 30 60 96 1 100 1 0 -
 end
 
 track synth
 name Bass
-gain_db -3
+gain_db 6
 pan 0
 mute false
 solo false
+parts - - . . . . . . - -
 param osc1_wave 0
 param osc2_wave 1
-param osc2_semi -12
-param osc2_fine 0
-param osc_mix 0.45
-param cutoff 320
-param resonance 0.4
+param osc2_semi 0
+param osc2_fine 6
+param osc_mix 0.4
+param cutoff 420
+param resonance 0.32
 param filter_mode 0
-param env_amount 3.2
+param env_amount 2.6
 param flt_attack 0.002
-param flt_decay 0.16
-param flt_sustain 0.1
+param flt_decay 0.14
+param flt_sustain 0.15
 param flt_release 0.2
 param amp_attack 0.002
-param amp_decay 0.3
-param amp_sustain 0.8
-param amp_release 0.07
+param amp_decay 0.25
+param amp_sustain 0.75
+param amp_release 0.05
 param glide 0
 param lfo_wave 0
 param lfo_rate 5
 param lfo_pitch 0
 param lfo_cutoff 0
 param lfo_amp 0
-param vel_cutoff 1
+param vel_cutoff 1.2
 param pulse_width 0.5
 param lfo_pw 0
 param noise 0
 param unison 0
 param detune 12
+param lfo_sync 0
+param bend_range 2
+param wheel 1
+param wavetable 0
+param wt_position 0
+param lfo_position 0
+param env_position 0
+param eq_low_freq 90
+param eq_low_gain 1.5
 param comp_threshold -24
 param comp_ratio 4
 param comp_attack 0.003
-param comp_release 0.12
+param comp_release 0.14
 param comp_makeup 3
 param comp_key 1
 param drive 5
-step 0 33 120 2 100 1 0 -
-step 3 33 95 1 100 1 0 -
-step 6 45 105 1 100 1 0 -
-step 8 33 115 2 100 1 0 -
-step 11 33 90 1 100 1 0 -
-step 14 45 110 1 100 1 0 -
-step 16 29 120 2 100 1 0 -
-step 19 29 95 1 100 1 0 -
-step 22 41 105 1 100 1 0 -
-step 24 29 115 2 100 1 0 -
-step 27 29 90 1 100 1 0 -
-step 30 41 110 1 100 1 0 -
+step 0 28 112 1 100 1 0 -
+step 1 28 84 1 100 1 0 -
+step 2 40 100 1 100 1 0 -
+step 3 28 84 1 100 1 0 -
+step 4 28 112 1 100 1 0 -
+step 5 28 84 1 100 1 0 -
+step 6 40 100 1 100 1 0 -
+step 7 28 84 1 100 1 0 -
+step 8 28 112 1 100 1 0 -
+step 9 28 84 1 100 1 0 -
+step 10 40 100 1 100 1 0 -
+step 11 28 84 1 100 1 0 -
+step 12 28 112 1 100 1 0 -
+step 13 28 84 1 100 1 0 -
+step 14 40 100 1 100 1 0 -
+step 15 28 84 1 100 1 0 -
+step 16 24 112 1 100 1 0 -
+step 17 24 84 1 100 1 0 -
+step 18 36 100 1 100 1 0 -
+step 19 24 84 1 100 1 0 -
+step 20 24 112 1 100 1 0 -
+step 21 24 84 1 100 1 0 -
+step 22 36 100 1 100 1 0 -
+step 23 24 84 1 100 1 0 -
+step 24 24 112 1 100 1 0 -
+step 25 24 84 1 100 1 0 -
+step 26 36 100 1 100 1 0 -
+step 27 24 84 1 100 1 0 -
+step 28 24 112 1 100 1 0 -
+step 29 24 84 1 100 1 0 -
+step 30 36 100 1 100 1 0 -
+step 31 24 84 1 100 1 0 -
 pattern B
-step 0 33 120 2 100 1 0 -
-step 3 33 95 1 100 1 0 -
-step 6 45 105 1 100 1 0 -
-step 8 33 115 2 100 1 0 -
-step 11 33 90 1 100 1 0 -
-step 14 45 110 1 100 1 0 -
-step 16 29 120 2 100 1 0 -
-step 19 29 95 1 100 1 0 -
-step 22 41 105 1 100 1 0 -
-step 24 29 115 2 100 1 0 -
-step 27 29 90 1 100 1 0 -
-step 30 41 110 1 100 1 0 -
+step 0 31 112 1 100 1 0 -
+step 1 31 84 1 100 1 0 -
+step 2 43 100 1 100 1 0 -
+step 3 31 84 1 100 1 0 -
+step 4 31 112 1 100 1 0 -
+step 5 31 84 1 100 1 0 -
+step 6 43 100 1 100 1 0 -
+step 7 31 84 1 100 1 0 -
+step 8 31 112 1 100 1 0 -
+step 9 31 84 1 100 1 0 -
+step 10 43 100 1 100 1 0 -
+step 11 31 84 1 100 1 0 -
+step 12 31 112 1 100 1 0 -
+step 13 31 84 1 100 1 0 -
+step 14 43 100 1 100 1 0 -
+step 15 31 84 1 100 1 0 -
+step 16 30 112 1 100 1 0 -
+step 17 30 84 1 100 1 0 -
+step 18 42 100 1 100 1 0 -
+step 19 30 84 1 100 1 0 -
+step 20 30 112 1 100 1 0 -
+step 21 30 84 1 100 1 0 -
+step 22 42 100 1 100 1 0 -
+step 23 30 84 1 100 1 0 -
+step 24 30 112 1 100 1 0 -
+step 25 30 84 1 100 1 0 -
+step 26 42 100 1 100 1 0 -
+step 27 30 84 1 100 1 0 -
+step 28 30 112 1 100 1 0 -
+step 29 30 84 1 100 1 0 -
+step 30 42 100 1 100 1 0 -
+step 31 30 84 1 100 1 0 -
 pattern C
-step 0 36 120 2 100 1 0 -
-step 3 36 95 1 100 1 0 -
-step 6 48 105 1 100 1 0 -
-step 8 36 115 2 100 1 0 -
-step 11 36 90 1 100 1 0 -
-step 14 48 110 1 100 1 0 -
-step 16 31 120 2 100 1 0 -
-step 19 31 95 1 100 1 0 -
-step 22 43 105 1 100 1 0 -
-step 24 31 115 2 100 1 0 -
-step 27 31 90 1 100 1 0 -
-step 30 43 110 1 100 1 0 -
+step 0 28 112 1 100 1 0 -
+step 1 28 84 1 100 1 0 -
+step 2 40 100 1 100 1 0 -
+step 3 28 84 1 100 1 0 -
+step 4 28 112 1 100 1 0 -
+step 5 28 84 1 100 1 0 -
+step 6 40 100 1 100 1 0 -
+step 7 28 84 1 100 1 0 -
+step 8 28 112 1 100 1 0 -
+step 9 28 84 1 100 1 0 -
+step 10 40 100 1 100 1 0 -
+step 11 28 84 1 100 1 0 -
+step 12 28 112 1 100 1 0 -
+step 13 28 84 1 100 1 0 -
+step 14 40 100 1 100 1 0 -
+step 15 28 84 1 100 1 0 -
+step 16 24 112 1 100 1 0 -
+step 17 24 84 1 100 1 0 -
+step 18 36 100 1 100 1 0 -
+step 19 24 84 1 100 1 0 -
+step 20 24 112 1 100 1 0 -
+step 21 24 84 1 100 1 0 -
+step 22 36 100 1 100 1 0 -
+step 23 24 84 1 100 1 0 -
+step 24 24 112 1 100 1 0 -
+step 25 24 84 1 100 1 0 -
+step 26 36 100 1 100 1 0 -
+step 27 24 84 1 100 1 0 -
+step 28 24 112 1 100 1 0 -
+step 29 24 84 1 100 1 0 -
+step 30 36 100 1 100 1 0 -
+step 31 24 84 1 100 1 0 -
+pattern D
+step 0 31 112 1 100 1 0 -
+step 1 31 84 1 100 1 0 -
+step 2 43 100 1 100 1 0 -
+step 3 31 84 1 100 1 0 -
+step 4 31 112 1 100 1 0 -
+step 5 31 84 1 100 1 0 -
+step 6 43 100 1 100 1 0 -
+step 7 31 84 1 100 1 0 -
+step 8 31 112 1 100 1 0 -
+step 9 31 84 1 100 1 0 -
+step 10 43 100 1 100 1 0 -
+step 11 31 84 1 100 1 0 -
+step 12 31 112 1 100 1 0 -
+step 13 31 84 1 100 1 0 -
+step 14 43 100 1 100 1 0 -
+step 15 31 84 1 100 1 0 -
+step 16 30 112 1 100 1 0 -
+step 17 30 84 1 100 1 0 -
+step 18 42 100 1 100 1 0 -
+step 19 30 84 1 100 1 0 -
+step 20 30 112 1 100 1 0 -
+step 21 30 84 1 100 1 0 -
+step 22 42 100 1 100 1 0 -
+step 23 30 84 1 100 1 0 -
+step 24 30 112 1 100 1 0 -
+step 25 30 84 1 100 1 0 -
+step 26 42 100 1 100 1 0 -
+step 27 30 84 1 100 1 0 -
+step 28 30 112 1 100 1 0 -
+step 29 30 84 1 100 1 0 -
+step 30 42 100 1 100 1 0 -
+step 31 30 84 1 100 1 0 -
 end
 
 track synth
 name Pad
-gain_db -5
+gain_db -3
 pan 0
 mute false
 solo false
@@ -304,21 +495,21 @@ param osc2_wave 0
 param osc2_semi 0
 param osc2_fine 9
 param osc_mix 0.5
-param cutoff 1600
-param resonance 0.15
+param cutoff 1500
+param resonance 0.12
 param filter_mode 0
-param env_amount 0.5
-param flt_attack 0.002
-param flt_decay 0.25
-param flt_sustain 0.2
-param flt_release 0.2
-param amp_attack 0.25
+param env_amount 0.6
+param flt_attack 0.4
+param flt_decay 1.2
+param flt_sustain 0.5
+param flt_release 0.8
+param amp_attack 0.12
 param amp_decay 1
-param amp_sustain 0.85
-param amp_release 0.6
+param amp_sustain 0.9
+param amp_release 0.7
 param glide 0
 param lfo_wave 1
-param lfo_rate 0.3
+param lfo_rate 0.25
 param lfo_pitch 0
 param lfo_cutoff 0.4
 param lfo_amp 0
@@ -327,98 +518,311 @@ param pulse_width 0.5
 param lfo_pw 0
 param noise 0
 param unison 2
-param detune 18
-param hp_freq 180
+param detune 16
+param lfo_sync 0
+param bend_range 2
+param wheel 1
+param wavetable 0
+param wt_position 0
+param lfo_position 0
+param env_position 0
+param hp_freq 190
 param comp_threshold -26
-param comp_ratio 3
+param comp_ratio 2.5
 param comp_attack 0.005
-param comp_release 0.18
+param comp_release 0.2
 param comp_key 1
-param send_reverb -6
+param send_reverb -7
 param send_chorus -4
 lane 0 cutoff ramp
-step 0 57 90 16 100 1 0 3,7,12
-step 16 53 90 16 100 1 0 4,7,12
-point 0 0 350
-point 0 31 1600
+step 0 52 92 16 100 1 0 3,7,14
+step 16 48 92 16 100 1 0 7,11,16
+point 0 0 500.56454
+point 0 31 1500
 pattern B
-step 0 57 90 16 100 1 0 3,7,12
-step 16 53 90 16 100 1 0 4,7,12
+step 0 55 92 16 100 1 0 4,7,14
+step 16 54 92 16 100 1 0 3,8,10
+point 0 0 1500
+point 0 31 3178.3909
 pattern C
-step 0 55 90 16 100 1 0 5,9,12
-step 16 55 90 16 100 1 0 4,7,12
+step 0 52 92 16 100 1 0 3,7,14
+step 16 48 92 16 100 1 0 7,11,16
+point 0 0 500.56454
+point 0 31 1500
+pattern D
+step 0 55 92 16 100 1 0 4,7,14
+step 16 54 92 16 100 1 0 3,8,10
+point 0 0 500.56454
+point 0 31 1500
+end
+
+track fm
+name Arp
+gain_db 4
+pan -0.3
+mute false
+solo false
+param algorithm 5
+param feedback 0.1
+param bend_range 2
+param op1_ratio 1
+param op1_detune 0
+param op1_level 1
+param op1_vel 1
+param op1_attack 0.002
+param op1_decay 0.35
+param op1_sustain 0
+param op1_release 0.25
+param op2_ratio 2
+param op2_detune 0
+param op2_level 0.32
+param op2_vel 0.6
+param op2_attack 0.002
+param op2_decay 0.16
+param op2_sustain 0.05
+param op2_release 0.4
+param op3_ratio 7
+param op3_detune 0
+param op3_level 0.12
+param op3_vel 0
+param op3_attack 0.002
+param op3_decay 0.08
+param op3_sustain 0
+param op3_release 0.3
+param op4_ratio 1
+param op4_detune 0
+param op4_level 0
+param op4_vel 0
+param op4_attack 0.002
+param op4_decay 0.5
+param op4_sustain 0.3
+param op4_release 0.3
+param hp_freq 320
+param send_delay -9
+param send_reverb -12
+step 0 64 104 1 100 1 0 -
+step 1 71 76 1 100 1 0 -
+step 2 67 88 1 100 1 0 -
+step 3 74 72 1 100 1 0 -
+step 4 71 104 1 100 1 0 -
+step 5 67 76 1 100 1 0 -
+step 6 74 88 1 100 1 0 -
+step 7 71 72 1 100 1 0 -
+step 8 64 104 1 100 1 0 -
+step 9 71 76 1 100 1 0 -
+step 10 67 88 1 100 1 0 -
+step 11 74 72 1 100 1 0 -
+step 12 71 104 1 100 1 0 -
+step 13 67 76 1 100 1 0 -
+step 14 74 88 1 100 1 0 -
+step 15 71 72 1 100 1 0 -
+step 16 64 104 1 100 1 0 -
+step 17 71 76 1 100 1 0 -
+step 18 67 88 1 100 1 0 -
+step 19 72 72 1 100 1 0 -
+step 20 71 104 1 100 1 0 -
+step 21 67 76 1 100 1 0 -
+step 22 72 88 1 100 1 0 -
+step 23 71 72 1 100 1 0 -
+step 24 64 104 1 100 1 0 -
+step 25 71 76 1 100 1 0 -
+step 26 67 88 1 100 1 0 -
+step 27 72 72 1 100 1 0 -
+step 28 71 104 1 100 1 0 -
+step 29 67 76 1 100 1 0 -
+step 30 72 88 1 100 1 0 -
+step 31 71 72 1 100 1 0 -
+pattern B
+step 0 62 104 1 100 1 0 -
+step 1 71 76 1 100 1 0 -
+step 2 67 88 1 100 1 0 -
+step 3 74 72 1 100 1 0 -
+step 4 71 104 1 100 1 0 -
+step 5 67 76 1 100 1 0 -
+step 6 74 88 1 100 1 0 -
+step 7 71 72 1 100 1 0 -
+step 8 62 104 1 100 1 0 -
+step 9 71 76 1 100 1 0 -
+step 10 67 88 1 100 1 0 -
+step 11 74 72 1 100 1 0 -
+step 12 71 104 1 100 1 0 -
+step 13 67 76 1 100 1 0 -
+step 14 74 88 1 100 1 0 -
+step 15 71 72 1 100 1 0 -
+step 16 62 104 1 100 1 0 -
+step 17 69 76 1 100 1 0 -
+step 18 66 88 1 100 1 0 -
+step 19 74 72 1 100 1 0 -
+step 20 69 104 1 100 1 0 -
+step 21 66 76 1 100 1 0 -
+step 22 74 88 1 100 1 0 -
+step 23 69 72 1 100 1 0 -
+step 24 62 104 1 100 1 0 -
+step 25 69 76 1 100 1 0 -
+step 26 66 88 1 100 1 0 -
+step 27 74 72 1 100 1 0 -
+step 28 69 104 1 100 1 0 -
+step 29 66 76 1 100 1 0 -
+step 30 74 88 1 100 1 0 -
+step 31 69 72 1 100 1 0 -
+pattern C
+step 0 64 104 1 100 1 0 -
+step 1 71 76 1 100 1 0 -
+step 2 67 88 1 100 1 0 -
+step 3 74 72 1 100 1 0 -
+step 4 71 104 1 100 1 0 -
+step 5 67 76 1 100 1 0 -
+step 6 74 88 1 100 1 0 -
+step 7 71 72 1 100 1 0 -
+step 8 64 104 1 100 1 0 -
+step 9 71 76 1 100 1 0 -
+step 10 67 88 1 100 1 0 -
+step 11 74 72 1 100 1 0 -
+step 12 71 104 1 100 1 0 -
+step 13 67 76 1 100 1 0 -
+step 14 74 88 1 100 1 0 -
+step 15 71 72 1 100 1 0 -
+step 16 64 104 1 100 1 0 -
+step 17 71 76 1 100 1 0 -
+step 18 67 88 1 100 1 0 -
+step 19 72 72 1 100 1 0 -
+step 20 71 104 1 100 1 0 -
+step 21 67 76 1 100 1 0 -
+step 22 72 88 1 100 1 0 -
+step 23 71 72 1 100 1 0 -
+step 24 64 104 1 100 1 0 -
+step 25 71 76 1 100 1 0 -
+step 26 67 88 1 100 1 0 -
+step 27 72 72 1 100 1 0 -
+step 28 71 104 1 100 1 0 -
+step 29 67 76 1 100 1 0 -
+step 30 72 88 1 100 1 0 -
+step 31 71 72 1 100 1 0 -
+pattern D
+step 0 62 104 1 100 1 0 -
+step 1 71 76 1 100 1 0 -
+step 2 67 88 1 100 1 0 -
+step 3 74 72 1 100 1 0 -
+step 4 71 104 1 100 1 0 -
+step 5 67 76 1 100 1 0 -
+step 6 74 88 1 100 1 0 -
+step 7 71 72 1 100 1 0 -
+step 8 62 104 1 100 1 0 -
+step 9 71 76 1 100 1 0 -
+step 10 67 88 1 100 1 0 -
+step 11 74 72 1 100 1 0 -
+step 12 71 104 1 100 1 0 -
+step 13 67 76 1 100 1 0 -
+step 14 74 88 1 100 1 0 -
+step 15 71 72 1 100 1 0 -
+step 16 62 104 1 100 1 0 -
+step 17 69 76 1 100 1 0 -
+step 18 66 88 1 100 1 0 -
+step 19 74 72 1 100 1 0 -
+step 20 69 104 1 100 1 0 -
+step 21 66 76 1 100 1 0 -
+step 22 74 88 1 100 1 0 -
+step 23 69 72 1 100 1 0 -
+step 24 62 104 1 100 1 0 -
+step 25 69 76 1 100 1 0 -
+step 26 66 88 1 100 1 0 -
+step 27 74 72 1 100 1 0 -
+step 28 69 104 1 100 1 0 -
+step 29 66 76 1 100 1 0 -
+step 30 74 88 1 100 1 0 -
+step 31 69 72 1 100 1 0 -
 end
 
 track synth
-name Arp
-gain_db -3
-pan -0.1
+name Lead
+gain_db 0
+pan 0.100000024
 mute false
 solo false
-param osc1_wave 1
-param osc2_wave 0
+parts - - A B . . . . - B
+param osc1_wave 0
+param osc2_wave 1
 param osc2_semi 0
-param osc2_fine 5
-param osc_mix 0.3
-param cutoff 2200
-param resonance 0.35
+param osc2_fine 8
+param osc_mix 0.42
+param cutoff 2400
+param resonance 0.22
 param filter_mode 0
-param env_amount 1.8
-param flt_attack 0.002
-param flt_decay 0.12
-param flt_sustain 0.2
+param env_amount 1.2
+param flt_attack 0.004
+param flt_decay 0.4
+param flt_sustain 0.45
 param flt_release 0.2
-param amp_attack 0.002
-param amp_decay 0.18
-param amp_sustain 0.3
-param amp_release 0.1
-param glide 0
+param amp_attack 0.008
+param amp_decay 0.5
+param amp_sustain 0.8
+param amp_release 0.22
+param glide 0.05
 param lfo_wave 0
-param lfo_rate 5
-param lfo_pitch 0
+param lfo_rate 5.2
+param lfo_pitch 0.1
 param lfo_cutoff 0
 param lfo_amp 0
 param vel_cutoff 0
-param pulse_width 0.35
+param pulse_width 0.5
 param lfo_pw 0
 param noise 0
-param unison 0
-param detune 12
-param hp_freq 300
-param send_delay -6
-param send_reverb -14
+param unison 1
+param detune 9
+param lfo_sync 0
+param bend_range 2
+param wheel 1
+param wavetable 0
+param wt_position 0
+param lfo_position 0
+param env_position 0
+param hp_freq 260
+param eq_mid_freq 2400
+param eq_mid_gain 1.5
+param send_delay -9
+param send_reverb -10
+param send_chorus -12
+step 0 71 112 3 100 1 0 -
+step 3 74 104 3 100 1 0 -
+step 6 76 118 4 100 1 0 -
+step 10 74 96 2 100 1 0 -
+step 12 71 104 4 100 1 0 -
+step 16 67 104 3 100 1 0 -
+step 19 69 100 3 100 1 0 -
+step 22 71 112 6 100 1 0 -
+step 28 67 92 2 100 1 0 -
+step 30 69 96 2 100 1 0 -
 pattern B
-step 0 69 112 1 100 1 0 -
-step 2 76 92 1 100 1 0 -
-step 4 72 92 1 100 1 0 -
-step 6 81 92 1 100 1 0 -
-step 8 76 112 1 100 1 0 -
-step 10 72 92 1 100 1 0 -
-step 12 81 92 1 100 1 0 -
-step 14 76 92 1 100 1 0 -
-step 16 65 112 1 100 1 0 -
-step 18 72 92 1 100 1 0 -
-step 20 69 92 1 100 1 0 -
-step 22 77 92 1 100 1 0 -
-step 24 72 112 1 100 1 0 -
-step 26 69 92 1 100 1 0 -
-step 28 77 92 1 100 1 0 -
-step 30 72 92 1 100 1 0 -
+step 0 71 112 3 100 1 0 -
+step 3 74 104 3 100 1 0 -
+step 6 79 122 4 100 1 0 -
+step 10 78 104 2 100 1 0 -
+step 12 74 108 4 100 1 0 -
+step 16 69 102 3 100 1 0 -
+step 19 71 104 3 100 1 0 -
+step 22 74 114 4 100 1 0 -
+step 26 71 98 2 100 1 0 -
+step 28 69 104 4 100 1 0 -
 pattern C
-step 0 72 112 1 100 1 0 -
-step 2 79 92 1 100 1 0 -
-step 4 76 92 1 100 1 0 -
-step 6 84 92 1 100 1 0 -
-step 8 79 112 1 100 1 0 -
-step 10 76 92 1 100 1 0 -
-step 12 84 92 1 100 1 0 -
-step 14 79 92 1 100 1 0 -
-step 16 67 112 1 100 1 0 -
-step 18 74 92 1 100 1 0 -
-step 20 71 92 1 100 1 0 -
-step 22 79 92 1 100 1 0 -
-step 24 74 112 1 100 1 0 -
-step 26 71 92 1 100 1 0 -
-step 28 79 92 1 100 1 0 -
-step 30 74 92 1 100 1 0 -
+step 0 76 116 3 100 1 0 -
+step 3 79 110 3 100 1 0 -
+step 6 83 124 5 100 1 0 -
+step 11 81 98 1 100 1 0 -
+step 12 79 110 4 100 1 0 -
+step 16 76 108 3 100 1 0 -
+step 19 74 104 3 100 1 0 -
+step 22 76 116 6 100 1 0 -
+step 28 71 98 2 100 1 0 -
+step 30 74 102 2 100 1 0 -
+pattern D
+step 0 79 118 3 100 1 0 -
+step 3 78 110 3 100 1 0 -
+step 6 74 114 4 100 1 0 -
+step 10 76 102 2 100 1 0 -
+step 12 79 114 4 100 1 0 -
+step 16 78 112 3 100 1 0 -
+step 19 76 106 3 100 1 0 -
+step 22 74 114 6 100 1 0 -
+step 28 76 102 2 100 1 0 -
+step 30 74 98 2 100 1 0 -
 end
