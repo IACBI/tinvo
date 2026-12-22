@@ -1680,7 +1680,9 @@ impl App {
         if Path::new(text).has_root() {
             sample_mod::absolute(text)
         } else {
-            sample_mod::absolute(&self.home.join(text).to_string_lossy())
+            // Not by way of text: the folder's name need not be Unicode.
+            let path = self.home.join(text);
+            std::path::absolute(&path).unwrap_or(path)
         }
     }
 
@@ -10525,6 +10527,18 @@ mod tests {
         for &k in ks {
             app.handle_key(k);
         }
+    }
+
+    #[test]
+    fn a_typed_name_is_in_the_starting_folder_whatever_that_is_called() {
+        #[cfg(unix)]
+        let name = <std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(b"m\xfcsik").to_owned();
+        #[cfg(windows)]
+        let name = <std::ffi::OsString as std::os::windows::ffi::OsStringExt>::from_wide(&[0x6d, 0xd800]);
+        assert!(name.to_str().is_none(), "not Unicode");
+        let mut app = app();
+        app.home = std::env::temp_dir().join(name);
+        assert_eq!(app.typed_path("song.wav"), app.home.join("song.wav"));
     }
 
     #[test]
