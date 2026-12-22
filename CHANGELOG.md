@@ -15,6 +15,10 @@ Author: 𝓐.𝓒.𝓑
 ### Fixed
 - A track or group with its drive turned up no longer uses more CPU once it falls silent than while it plays. The drive went on computing with numbers too small to hear, which processors do slowly.
 - Pasting, clearing or undoing a full pattern in a large project no longer risks a dropout: each of its steps made the engine work out the latency of every track again.
+- Moving an insert effect with `<` and `>` is an undo step like any other edit. It was in no undo step and left the project looking saved, so quitting could lose it and the next undo went wrong.
+- The song view's bottom line shows the song view's keys, not the grid's, and `Tab` no longer selects the panel while the song or clip view takes the keys.
+- On Windows, a letter pressed with `Alt` does nothing, as on Linux and macOS; it ran the letter's own command. `AltGr` still types.
+- `tinvo` commands end normally when what reads their output stops early, as in `tinvo devices | head -1`. They ended with a panic.
 
 ## [0.31.0] - 2026-12-08
 
