@@ -29,9 +29,8 @@ Author: 𝓐.𝓒.𝓑
 - On Linux, on a drive that ignores case (or through a hard link), an export or render named like a sample, clip, take or the project but for case (`Kick.wav` for `kick.wav`) is refused, where it could replace that file.
 - A project made on another system keeps its absolute paths: on Windows, a sample, zone, clip or take at `/home/u/kick.wav` was looked for inside the project's folder and saved back as `home/u/kick.wav`; on Linux and macOS, `C:\Users\...` and `\\server\...` were looked for there too.
 - `tinvo demo` writes only a new project: a name already taken (a project, a WAV file, anything) is refused where it was written over, as is a name not ending in `.tvo`, and `tinvo demo --help` is an unknown option instead of making a file named `--help`.
-- A stretched tone that starts suddenly, as a bass note or a piano key, starts on time: it came up to 50 ms early at 400 %, and was heard faintly before its time.
+- A stretched tone that starts suddenly out of silence, as a bass note or a piano key, starts on time: it came up to 50 ms early at 400 %, and was heard faintly before its time.
 - A stretch keeps each hit as loud as it was: a hit came out up to 3.5 dB louder when made longer, and up to 3 dB quieter when made shorter.
-- Tuning and voice transposing follow notes down to 40 Hz (bass E1), and leave a lower one alone down to a five-string bass's low B: a note below 60 Hz was taken for a much higher one and moved out of tune.
 - Tuning and voice transposing follow notes up to 2000 Hz. A higher note was taken for the octave below and came out with a faint note an octave down.
 - A take onto an audio track that runs into the longest a recording can be is placed, as far as it went, and the message says so. It was kept, but not placed.
 - Stretching a clip to the length the prompt offers changes nothing, where it made a new file a hair longer or shorter.
