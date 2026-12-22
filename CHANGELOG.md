@@ -15,6 +15,8 @@ Author: 𝓐.𝓒.𝓑
 ### Fixed
 - A stretched tone that starts suddenly, as a bass note or a piano key, starts on time: it came up to 50 ms early at 400 %, and was heard faintly before its time.
 - A stretch keeps each hit as loud as it was: a hit came out up to 3.5 dB louder when made longer, and up to 3 dB quieter when made shorter.
+- Tuning and voice transposing follow notes down to 40 Hz (bass E1), and leave a lower one alone down to a five-string bass's low B: a note below 60 Hz was taken for a much higher one and moved out of tune.
+- Tuning and voice transposing follow notes up to 2000 Hz. A higher note was taken for the octave below and came out with a faint note an octave down.
 
 ## [0.31.0] - 2026-12-08
 
