@@ -100,7 +100,7 @@ tinvo render song.tvo chorus.wav --from chorus --loops 1   # the section from ma
 tinvo render song.tvo loop.wav --region --rate 44100 --format 32f
 tinvo render song.tvo song.mid    # the song's notes as a Standard MIDI File
 tinvo import song.mid song.tvo    # a MIDI file as a new project (or open it: tinvo song.mid)
-tinvo demo demo.tvo       # write the demo project to a file
+tinvo demo demo.tvo       # write the demo project to a new file
 tinvo probe 3             # check the audio device for 3 seconds
 tinvo devices             # list the output devices
 tinvo --device usb song.tvo        # play on the device whose id is "usb", else on the one device whose name contains it
@@ -312,7 +312,7 @@ tinvo render song.tvo chorus.wav --from chorus --loops 1   # "chorus" marker'ın
 tinvo render song.tvo loop.wav --region --rate 44100 --format 32f
 tinvo render song.tvo song.mid    # şarkının notaları, Standard MIDI File olarak
 tinvo import song.mid song.tvo    # bir MIDI dosyasından yeni proje (ya da doğrudan aç: tinvo song.mid)
-tinvo demo demo.tvo       # demo projeyi bir dosyaya yaz
+tinvo demo demo.tvo       # demo projeyi yeni bir dosyaya yaz
 tinvo probe 3             # ses cihazını 3 saniye dene
 tinvo devices             # çıkış cihazlarını listele
 tinvo --device usb song.tvo        # id'si "usb" olan cihazda, yoksa adında "usb" geçen tek cihazda çal
