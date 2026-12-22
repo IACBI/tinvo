@@ -13,6 +13,12 @@ Author: 𝓐.𝓒.𝓑
 - The README links to the guide, gives the Windows download's size as about 4 MB, and links to the documents the downloads do not include on GitHub, so its links work in an unpacked download too. Its Turkish section addresses the reader one way throughout.
 
 ### Fixed
+- A track or group with its drive turned up no longer uses more CPU once it falls silent than while it plays. The drive went on computing with numbers too small to hear, which processors do slowly.
+- Pasting, clearing or undoing a full pattern in a large project no longer risks a dropout: each of its steps made the engine work out the latency of every track again.
+- Moving an insert effect with `<` and `>` is an undo step like any other edit. It was in no undo step and left the project looking saved, so quitting could lose it and the next undo went wrong.
+- The song view's bottom line shows the song view's keys, not the grid's, and `Tab` no longer selects the panel while the song or clip view takes the keys.
+- On Windows, a letter pressed with `Alt` does nothing, as on Linux and macOS; it ran the letter's own command. `AltGr` still types.
+- `tinvo` commands end normally when what reads their output stops early, as in `tinvo devices | head -1`. They ended with a panic.
 - A plugin's changes since the last save, such as a knob turned in its window, could be lost when the audio device was lost: the plugin came back with its old settings, and a save wrote them. They are now kept whichever the editor notices first, the device or the plugins coming back from it.
 - A plugin that could not restart lost its changes since the last save: the next save wrote its old settings and said the project was saved. Its settings are now kept, and the project is marked unsaved.
 - On Linux, an X error on a plugin's own connection to the display could end TINVO at once, leaving the terminal unusable and the unsaved edits not autosaved. It is now ignored, unless the plugin set a handler of its own for it.

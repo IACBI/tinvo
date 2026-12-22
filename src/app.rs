@@ -514,6 +514,13 @@ pub fn engine_command(edit: Edit, sample_rate: u32) -> Command {
     }
 }
 
+/// Whether applying `applied`, whose inverse is `inverse`, changed nothing:
+/// its inverse puts back what it set. A swap of two slots is its own inverse
+/// and still moves them.
+fn unchanged(inverse: &[Edit], applied: &Edit) -> bool {
+    inverse == [*applied] && !matches!(applied, Edit::SwapSlots { a, b, .. } if a != b)
+}
+
 /// Identifies the value an edit sets, for coalescing repeated nudges.
 fn coalesce_key(e: &Edit) -> Option<(u8, u8, u8, u8)> {
     Some(match *e {
@@ -2323,7 +2330,7 @@ impl App {
         self.sync_states_before(&[e]);
         let meta_before = self.meta();
         let Some(applied) = self.apply_raw(e) else { return false };
-        if inverse == [applied] && self.meta() == meta_before {
+        if unchanged(&inverse, &applied) && self.meta() == meta_before {
             // Already in that state (e.g. tempo at its limit): nothing to undo.
             return true;
         }
@@ -2361,7 +2368,7 @@ impl App {
         for e in edits {
             let Ok(inverse) = self.project.inverse(&e) else { continue };
             let Some(applied) = self.apply_raw(e) else { continue };
-            if inverse != [applied] {
+            if !unchanged(&inverse, &applied) {
                 inverses.push(inverse);
                 redo.push(applied);
             }
@@ -5974,6 +5981,9 @@ impl App {
     fn global_action(&mut self, a: Action) {
         match a {
             Action::Play => self.toggle_play(),
+            // The song and clip views take every key: the panel shown under
+            // them cannot be selected there.
+            Action::Focus if self.song_view || self.clip_view => {}
             Action::Focus => {
                 self.focus = if self.focus == Focus::Grid { Focus::Params } else { Focus::Grid };
             }
@@ -6112,9 +6122,11 @@ impl App {
             Action::SongView => {
                 self.song_view = !self.song_view;
                 self.clip_view &= !self.song_view;
+                self.focus = Focus::Grid;
             }
             Action::ClipView => {
                 self.clip_view = !self.clip_view;
+                self.focus = Focus::Grid;
                 if self.clip_view {
                     self.song_view = false;
                     // The view edits an audio track's clips: the first, if
@@ -8872,6 +8884,19 @@ impl App {
                 one(Action::ClipView, "grid"),
             ];
         }
+        if self.song_view {
+            return vec![
+                two(&[Action::Left, Action::Right, Action::Up, Action::Down], "move"),
+                two(&[Action::SongPrev, Action::SongNext], "pattern"),
+                one(Action::Enter, "repeat"),
+                one(Action::Clear, "remove"),
+                two(&[Action::LoopStart, Action::LoopEnd], "loop"),
+                one(Action::Marker, "marker"),
+                one(Action::Undo, "undo"),
+                one(Action::Play, "play"),
+                one(Action::SongView, "grid"),
+            ];
+        }
         match self.focus {
             Focus::Grid if self.auto_view => vec![
                 two(&[Action::Left, Action::Right], "step"),
@@ -10401,6 +10426,42 @@ mod tests {
 
     fn app() -> App {
         App::new(Project::demo(), None, None, 48_000, "test".into())
+    }
+
+    #[test]
+    fn moving_an_effect_is_an_undo_step() {
+        let mut a = App::new(Project::demo(), None, None, 48_000, "t".into());
+        keys(&mut a, &[Key::Tab, Key::Char('f'), Key::Char('f'), Key::Char('f'), Key::Char('.')]);
+        assert_eq!(a.page, Page::Inserts);
+        let slots =
+            |a: &App| a.project.tracks[0].chain[..2].iter().map(|s| s.as_ref().map(|d| d.kind)).collect::<Vec<_>>();
+        assert_eq!(slots(&a), [Some(EffectKind::Eq), None]);
+        let steps = a.undo.len();
+        a.dirty = false;
+        keys(&mut a, &[Key::Char('>')]);
+        assert_eq!(slots(&a), [None, Some(EffectKind::Eq)]);
+        assert!(a.dirty, "a moved effect is an unsaved change");
+        assert_eq!(a.undo.len(), steps + 1);
+        keys(&mut a, &[Key::Char('u')]);
+        assert_eq!(slots(&a), [Some(EffectKind::Eq), None]);
+        keys(&mut a, &[Key::Char('U')]);
+        assert_eq!(slots(&a), [None, Some(EffectKind::Eq)]);
+    }
+
+    #[test]
+    fn the_song_view_shows_its_own_keys_and_keeps_the_focus() {
+        let mut a = App::new(Project::demo(), None, None, 48_000, "t".into());
+        keys(&mut a, &[Key::Tab, Key::Char('S')]);
+        assert_eq!(a.focus, Focus::Grid);
+        let mut s = Screen::new(120, 30);
+        a.draw(&mut s);
+        let last = s.row_text(29);
+        assert!(last.contains("repeat") && last.contains("marker"), "{last}");
+        assert!(!last.contains("pitch") && !last.contains("vel"), "{last}");
+        keys(&mut a, &[Key::Tab]);
+        assert_eq!(a.focus, Focus::Grid, "the panel cannot be selected in the song view");
+        keys(&mut a, &[Key::Char('S'), Key::Tab]);
+        assert_eq!(a.focus, Focus::Params);
     }
 
     fn keys(app: &mut App, ks: &[Key]) {

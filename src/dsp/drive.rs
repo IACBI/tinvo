@@ -59,7 +59,12 @@ impl Chain {
     #[inline]
     fn tick(&mut self, mut x: f64) -> f64 {
         for a in &mut self.0 {
-            let y = a.c * (x - a.y1) + a.x1;
+            let mut y = a.c * (x - a.y1) + a.x1;
+            // Rounding would hold the state in the subnormals, slow to
+            // compute with, for as long as silence lasts.
+            if y.abs() < 1e-30 {
+                y = 0.0;
+            }
             a.x1 = x;
             a.y1 = y;
             x = y;
@@ -284,5 +289,21 @@ mod tests {
         let adaa = aliasing_db(&mut |x| d.process(x));
         // Measured: -25.1 dB plain, -72.5 dB here.
         assert!(adaa < plain - 40.0, "plain {plain:.1} dB, oversampled ADAA {adaa:.1} dB");
+    }
+
+    #[test]
+    fn silence_after_a_signal_leaves_no_subnormal_state() {
+        let mut d = Drive::default();
+        d.set(12.0);
+        for i in 0..48_000 {
+            d.process((i as f32 * 0.05).sin() * 0.5);
+        }
+        for _ in 0..48_000 {
+            d.process(0.0);
+        }
+        let mut state: Vec<f64> =
+            d.up.iter().chain(&d.down).flat_map(|c| c.0.iter().flat_map(|a| [a.x1, a.y1])).collect();
+        state.extend(d.prev.map_or([0.0; 2], |(u, f)| [u, f]));
+        assert!(state.iter().all(|v| *v == 0.0 || v.is_normal()), "{d:?}");
     }
 }
