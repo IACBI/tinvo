@@ -514,7 +514,7 @@ Known limits (left as they are):
 
 ## More kinds of music
 
-TINVO is at home with pattern-based electronic music: techno, house, electro, synthwave, lo-fi and boom bap, ambient loops. Phase 9 added triplet and 32nd-note grids, time signatures and tempo changes, and Phase 10 live-played parts: recording, the pedal and wheels, MIDI files and MIDI output. The phases below take it further, toward larger arrangements, plugins, sampled instruments and recorded vocals and instruments. Phases 11 to 16 have shipped. They are ordered so that each builds on the ones before. Like every phase so far, each ends with a usable, tested program and adds no dependency. Sizes are relative.
+TINVO is at home with pattern-based electronic music: techno, house, electro, synthwave, lo-fi and boom bap, ambient loops. Phase 9 added triplet and 32nd-note grids, time signatures and tempo changes, and Phase 10 live-played parts: recording, the pedal and wheels, MIDI files and MIDI output. The phases below take it further, toward larger arrangements, plugins, sampled instruments and recorded vocals and instruments. Phases 11 to 17 have shipped. They are ordered so that each builds on the ones before. Like every phase so far, each ends with a usable, tested program and adds no dependency. Sizes are relative.
 
 ### Phase 11: Mixer (medium) ✅ (0.25.0)
 
@@ -769,14 +769,14 @@ Known limits:
 - Stopping a session stops the work; nothing of it is kept.
 - A project saved to another folder while the work goes on finds the new file in the old one.
 
-### Phase 17: Playing it live (medium)
+### Phase 17: Playing it live (medium) ✅ (0.32.0)
 
 For playing and recording by hand: time to play to, knobs to turn, and sounds to come back to.
 - A metronome while playing and recording, not only a count-in.
 - The knobs and faders of a MIDI controller on any parameter a lane can automate, learned by turning them.
 - A track's sound (its instrument, strip and inserts) saved to a file and loaded into any project.
 
-It comes in three parts, each merged on its own.
+It came in three parts, each merged on its own, all shipped in 0.32.0, which freezes project format 23.
 
 #### 17a: Metronome ✅
 
@@ -801,6 +801,8 @@ Known limits: endless knobs that send relative values are not understood, nor ar
 - `$` saves the selected track's sound, or puts a saved one on it: from the `sounds` folder beside the settings file, or any other file. A sound is a project file of one track with nothing to play, named `.tvs`.
 - The track keeps its notes, clips, volume, pan, group, MIDI channel and parts. Lanes and controllers follow their parameter by its id; those the new sound has not are left out, and the status says how many. One undo step brings everything back, plugin states included.
 - Tests: across instruments, the insert limit, audio and note tracks kept apart, samples beside the sound and missing ones, undo and redo, and plugins starting from the state they were saved with.
+
+An independent review of the three parts together came before the release. What it found is fixed, with tests: knobs that let go of their parameter as tracks moved, sounds past the project's sample budget, a missing file that stayed silent on other tracks, and the values of plugin parameters that a lane plays.
 
 Known limits: a sound names its samples and does not hold them; it moves to another computer only with samples kept in its own folder. No sounds come with TINVO.
 
