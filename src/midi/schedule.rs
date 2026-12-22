@@ -7,7 +7,9 @@
 //! A callback runs about one buffer before its frames play, and can run late
 //! but never early, so the earliest anchor (as frame time against wall time)
 //! is the closest to the device's clock; the estimate may creep later slowly,
-//! which follows the drift between the two clocks.
+//! which follows the drift between the two clocks. A dropout, after which
+//! every frame is heard later, moves it later at once, when every recent
+//! anchor puts frame 0 well later.
 
 use super::Output;
 use crate::rt::spsc::Consumer;
@@ -67,6 +69,9 @@ const CLOSING: Duration = Duration::from_millis(200);
 /// seconds per second: far more than two clocks drift apart, far less than
 /// a late callback moves it.
 const CREEP: f64 = 0.001;
+/// How many recent anchors must all put frame 0 later for the estimate to
+/// follow them at once.
+const RECENT: usize = 8;
 
 #[derive(Clone, Copy, Debug)]
 struct Timing {
@@ -77,6 +82,10 @@ struct Timing {
     rate: f64,
     /// The longest callback seen, in seconds.
     period: f64,
+    /// When each of the last [`RECENT`] anchors put frame 0, in a ring
+    /// written at `next` (minus infinity where none came yet).
+    recent: [f64; RECENT],
+    next: usize,
 }
 
 /// Note counts per channel and key.
@@ -169,15 +178,26 @@ impl Scheduler {
         // The callback's frames play after the buffer playing now.
         let period = f64::from(frames) / rate;
         let zero = secs + period - frame as f64 / rate;
-        self.timing = Some(match self.timing {
+        let mut t = match self.timing {
             Some(t) if t.rate == rate => Timing {
                 zero: zero.min(t.zero + CREEP * (secs - t.last).max(0.0)),
                 last: secs,
-                rate,
                 period: t.period.max(period),
+                ..t
             },
-            _ => Timing { zero, last: secs, rate, period },
-        });
+            _ => Timing { zero, last: secs, rate, period, recent: [f64::NEG_INFINITY; RECENT], next: 0 },
+        };
+        t.recent[t.next] = zero;
+        t.next = (t.next + 1) % RECENT;
+        // After an output underran, every frame is heard later for good;
+        // the estimate follows once even the earliest recent anchor says
+        // so, by more than late callbacks put it (a callback that is only
+        // late is outweighed by those on time around it).
+        let low = t.recent.iter().fold(f64::INFINITY, |a, &z| a.min(z));
+        if low > t.zero + (2.0 * t.period).max(LATE.as_secs_f64() / 2.0) {
+            t.zero = low;
+        }
+        self.timing = Some(t);
     }
 
     /// When a message for `frame` is due, or `None` before the first
@@ -919,6 +939,61 @@ mod tests {
         tx.push(OutEvent::message(0, &[0x80, 60, 0])).unwrap();
         s.take_backlog(t0 + Duration::from_millis(61), &mut rx);
         assert_eq!(sent(&mut s, t0 + Duration::from_millis(61)), [vec![0x90, 60, 100], vec![0x80, 60, 0]]);
+    }
+
+    /// Plays `callbacks` callbacks of 480 frames (10 ms) at 48 kHz, the
+    /// `i`th starting `at(i)` ms after `t0`, with a tagged note every 4800
+    /// frames held for 400, and runs the scheduler every millisecond. Says
+    /// when each note-on went, in ms after `t0`.
+    fn play(at: impl Fn(u64) -> u64, callbacks: u64) -> Vec<u64> {
+        let mut s = Scheduler::new(Duration::ZERO);
+        let t0 = s.t0;
+        let mut ons = Vec::new();
+        let mut next = 0;
+        for ms in 0..at(callbacks) + 200 {
+            while next < callbacks && at(next) <= ms {
+                let frame = next * 480;
+                s.push(anchor(t0, frame, at(next)));
+                for f in (frame..frame + 480).filter(|f| f % 4800 == 0) {
+                    let tag = (f / 4800 + 1) as u32;
+                    s.push(OutEvent::tagged(f, &[0x90, 60, 100], tag));
+                    s.push(OutEvent::tagged(f + 400, &[0x80, 60, 0], tag));
+                }
+                next += 1;
+            }
+            s.run(t0 + Duration::from_millis(ms), |m| {
+                if m[0] == 0x90 {
+                    ons.push(ms);
+                }
+                true
+            });
+        }
+        ons
+    }
+
+    #[test]
+    fn an_output_dropout_does_not_leave_the_notes_due_too_early() {
+        // At 1 s the device lost 150 ms: every frame from then on is heard
+        // 150 ms later than before.
+        let ons = play(|i| i * 10 + if i >= 100 { 150 } else { 0 }, 1100);
+        let after: Vec<u64> = ons.iter().copied().filter(|&ms| ms >= 1150).collect();
+        assert!(after.len() >= 99, "{} of 100 notes after the dropout were sent", after.len());
+        // Each when it is heard: frame 4800 k at 100 k + 160 ms.
+        for &ms in after.iter().filter(|&&ms| ms >= 1300) {
+            assert!(ms % 100 >= 60 && ms % 100 < 62, "a note sent at {ms} ms");
+        }
+    }
+
+    #[test]
+    fn one_late_callback_does_not_move_the_notes() {
+        // The callback at 1 s starts 150 ms late, and those due meanwhile
+        // follow it at once; the frames are still heard on time.
+        let ons = play(|i| (i * 10).max(if i >= 100 { 1150 } else { 0 }), 300);
+        // The note the late callback rendered is too late to start, the
+        // next goes with the callbacks catching up, and the rest on time.
+        let mut want: Vec<u64> = (0..30).filter(|&k| k != 10).map(|k| k * 100 + 10).collect();
+        want[10] = 1150;
+        assert_eq!(ons, want);
     }
 
     #[test]

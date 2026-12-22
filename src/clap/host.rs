@@ -17,7 +17,8 @@
 //!   reports as main for it: the host is not `Send`, [`Instance::restart`]
 //!   refuses another thread, and an instance dropped on another thread
 //!   stops processing there and goes home to its host, whose next poll (or
-//!   drop) destroys it;
+//!   drop) destroys it, or which hands it to its owner to destroy
+//!   ([`PluginHost::take_home`]);
 //! - audio-thread functions (`start_processing`, `process`, `reset`,
 //!   `stop_processing`) run inside an [`AudioRole`], which is what
 //!   `clap.thread-check` reports as audio, on one thread at a time, since
@@ -808,15 +809,28 @@ impl PluginHost {
     }
 
     /// Destroys the instances dropped off this thread since the last call,
-    /// then services what plugins asked for: calls `on_main_thread` for
-    /// those that asked, and returns what their owners have to do. Lets go
-    /// of plugin files no instance uses. Called often (CLAP suggests within
-    /// about 30 ms of a request).
+    /// then services what plugins asked for ([`PluginHost::serve`]). Called
+    /// often (CLAP suggests within about 30 ms of a request).
     pub fn poll(&mut self) -> Vec<Request> {
-        // Taken out under the lock and destroyed after it, so the lock is
-        // never held over a plugin's code or the files' lock.
-        let home = self.inbox.lock().unwrap_or_else(|e| e.into_inner()).as_mut().map(std::mem::take);
-        drop(home);
+        // Destroyed after the lock is let go, so it is never held over a
+        // plugin's code or the files' lock.
+        drop(self.take_home());
+        self.serve()
+    }
+
+    /// The instances dropped off this thread since the last call, alive:
+    /// for an owner that saves their states before it destroys them, which
+    /// dropping them here does. Until taken, [`PluginHost::serve`] and
+    /// [`PluginHost::serve_due`] may call them, as CLAP allows of a live
+    /// instance.
+    pub fn take_home(&mut self) -> Vec<Instance> {
+        self.inbox.lock().unwrap_or_else(|e| e.into_inner()).as_mut().map(std::mem::take).unwrap_or_default()
+    }
+
+    /// Services what plugins asked for: calls `on_main_thread` for those
+    /// that asked, and returns what their owners have to do. Lets go of
+    /// plugin files no instance uses.
+    pub fn serve(&mut self) -> Vec<Request> {
         let mut requests = Vec::new();
         self.live.retain(|w| {
             let Some(h) = w.upgrade() else { return false };
