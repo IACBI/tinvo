@@ -4086,6 +4086,46 @@ song A",
     }
 
     #[test]
+    fn absolute_paths_from_another_system_are_kept_as_written() {
+        let dir = std::env::temp_dir().join(format!("tinvo-foreign-paths-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("song.tvo");
+        // A project made on Linux opened on Windows, and the other way.
+        let paths = ["/home/u/kick.wav", r"C:\Users\u\kick.wav", r"\\server\share\kick.wav", "D:/kits/kick.wav"];
+        let mut p = Project::new();
+        p.apply(Edit::AddTrack(InstrumentKind::Sampler)).unwrap();
+        p.apply(Edit::AddTrack(InstrumentKind::Audio)).unwrap();
+        p.song = vec![0];
+        let clip = |(i, path): (usize, &&str)| ClipData {
+            path: path.to_string(),
+            entry: 0,
+            pulse: i as u16,
+            start: 0,
+            len: 100,
+            gain_db: 0.0,
+            fade_in: 0,
+            fade_out: 0,
+        };
+        p.tracks[0].sample = Some(paths[0].to_string());
+        p.tracks[0].zones = paths.iter().map(|&path| ZoneData { place: Placement::WHOLE, path: path.into() }).collect();
+        p.tracks[1].clips = paths.iter().enumerate().map(clip).collect();
+        p.tracks[1].takes = paths.iter().enumerate().map(clip).collect();
+        let written = p.to_text();
+        std::fs::write(&path, &written).unwrap();
+        let loaded = Project::load(&path).unwrap();
+        assert_eq!(loaded.tracks[0].sample.as_deref(), Some(paths[0]));
+        for (i, want) in paths.iter().enumerate() {
+            let (s, a) = (&loaded.tracks[0], &loaded.tracks[1]);
+            assert_eq!([&s.zones[i].path, &a.clips[i].path, &a.takes[i].path], [want; 3]);
+        }
+        loaded.save(&path).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), written);
+        assert!(written.contains("\nsample /home/u/kick.wav\n"), "{written}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn a_project_whose_path_is_not_unicode_is_refused() {
         use std::ffi::OsString;
         #[cfg(unix)]
