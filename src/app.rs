@@ -22,7 +22,7 @@ use crate::engine::{
 };
 use crate::group::{MAX_GROUPS, group_param};
 use crate::insert::{EffectKind, Insert, MAX_SLOTS};
-use crate::instrument::{InstrumentKind, ParamSpec, SampleMap};
+use crate::instrument::{InstrumentKind, ParamScale, ParamSpec, SampleMap};
 use crate::keymap::{Action, Context, Keymap};
 use crate::lock::{self, Lock};
 use crate::midi::schedule::{self, OutSlot, OutputThread};
@@ -31,7 +31,8 @@ use crate::mix;
 use crate::note_take::{MAX_TAKE_NOTES, NoteTake, follow_track};
 use crate::plugins::Plugins;
 use crate::project::{
-    self, FILE_EXTENSION, Marker, PAN, PluginPlace, Project, SlotData, TrackData, VOLUME, ZoneData, pattern_name,
+    self, Control, FILE_EXTENSION, Marker, PAN, PluginPlace, Project, SlotData, TrackData, VOLUME, ZoneData,
+    pattern_name,
 };
 use crate::record::{self as record_mod, Recorder};
 use crate::render::{self, RenderOptions, Source};
@@ -50,7 +51,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -357,13 +358,32 @@ fn files_of(project: &Project) -> Vec<String> {
 }
 
 /// What lives outside the [`Edit`] stream: each track's name and samples,
-/// each group's name, the song's markers and the plugins' states.
+/// each group's name, the song's markers and controllers and the plugins'
+/// states.
 #[derive(Clone, Debug, PartialEq)]
 struct Meta {
     tracks: Vec<TrackMeta>,
     groups: Vec<String>,
     markers: Vec<Marker>,
     states: Vec<(PluginPlace, Arc<[u8]>)>,
+    controls: Vec<Control>,
+}
+
+/// Where a controller was last, and what it did.
+#[derive(Clone, Copy)]
+struct Turned {
+    /// Its place, from 0 to 1.
+    at: f32,
+    /// The place it last set its parameter to. A parameter still there is
+    /// held, wherever its track has moved meanwhile.
+    set: Option<f32>,
+}
+
+/// The parameter waiting for the next controller moved.
+struct Learning {
+    track: Option<u8>,
+    target: LaneTarget,
+    label: String,
 }
 
 /// An instance the engine plays, by where; followed through every edit.
@@ -432,6 +452,22 @@ impl Knob<'_> {
         match self {
             Knob::Spec(s) => s.nudge(v, steps, coarse),
             Knob::Plugin(p, _) => plugin_nudge(p, f64::from(v), steps, coarse) as f32,
+        }
+    }
+
+    /// The value `unit` of the way along its range.
+    fn at_unit(&self, unit: f32) -> f64 {
+        match self {
+            Knob::Spec(s) => f64::from(s.from_unit(unit)),
+            Knob::Plugin(p, _) => p.clamp(p.min + (p.max - p.min) * f64::from(unit)).unwrap_or(p.default),
+        }
+    }
+
+    /// Whether its values are choices rather than a range.
+    fn is_stepped(&self) -> bool {
+        match self {
+            Knob::Spec(s) => matches!(s.scale, ParamScale::Stepped(_)),
+            Knob::Plugin(p, _) => p.is_stepped(),
         }
     }
 
@@ -703,6 +739,29 @@ fn target_of_param(i: usize) -> LaneTarget {
     } else {
         LaneTarget::Track(i as u8)
     }
+}
+
+/// `c` as the editor names it.
+fn control_name(c: &Control) -> String {
+    format!("CC {} (channel {})", c.controller, c.channel + 1)
+}
+
+/// The edit that sets the parameter `target` names from track `track` to
+/// `value`: none for a plugin's, which the plugin keeps.
+fn edit_of_target(track: u8, target: LaneTarget, value: f32) -> Option<Edit> {
+    if let Some((chain, slot, _, index)) = target.slot(track) {
+        return Some(Edit::SetSlotParam { chain, slot, index, value });
+    }
+    Some(match target {
+        LaneTarget::Track(0) => Edit::SetGain { track, db: value },
+        LaneTarget::Track(1) => Edit::SetPan { track, pan: value },
+        LaneTarget::Track(i) => Edit::SetParam { track, index: i - 2, value },
+        LaneTarget::Mix(index) => Edit::SetMixParam { index, value },
+        LaneTarget::Group { group, index: 0 } => Edit::SetGroupGain { group, db: value },
+        LaneTarget::Group { group, index: 1 } => Edit::SetGroupPan { group, pan: value },
+        LaneTarget::Group { group, index } => Edit::SetGroupParam { group, index: index - 2, value },
+        _ => return None,
+    })
 }
 
 /// The panel parameter a lane target controls.
@@ -1153,6 +1212,12 @@ pub struct App {
     live_track_sent: Option<usize>,
     /// When the last MIDI note arrived, for the header's activity light.
     midi_seen: Option<Instant>,
+    /// Every controller moved since the MIDI input opened, by channel and
+    /// number.
+    turned: HashMap<(u8, u8), Turned>,
+    learning: Option<Learning>,
+    /// While a controller sets a parameter.
+    turning: bool,
     /// MIDI notes write steps at the cursor.
     pub step_entry: bool,
     /// The input device to record from (`None`: the system default).
@@ -1424,6 +1489,9 @@ impl App {
             metronome_option: Metronome::default(),
             live_track_sent: None,
             midi_seen: None,
+            turned: HashMap::new(),
+            learning: None,
+            turning: false,
             step_entry: false,
             input_device: None,
             take: None,
@@ -2386,12 +2454,10 @@ impl App {
         self.redo.clear();
         let now = Instant::now();
         let key = if coalesce { coalesce_key(&applied) } else { None };
-        if let (Some(k), false, Some(last)) = (key, self.sealed, self.undo.back_mut()) {
-            if last.key == Some(k) && now.duration_since(last.at) < COALESCE_WINDOW {
-                last.redo = vec![applied];
-                last.at = now;
-                return true;
-            }
+        if let Some(last) = key.and_then(|k| self.nudged(now, |c| c.key == Some(k))) {
+            last.redo = vec![applied];
+            last.at = now;
+            return true;
         }
         let meta_after = self.meta();
         self.push_change(Change {
@@ -2405,6 +2471,21 @@ impl App {
             param: None,
         });
         true
+    }
+
+    /// The change a nudge at `now` merges into: the one just made, if
+    /// `same` has it set the same value. With knobs being turned, one of
+    /// those just before it too: they set other values, so their order does
+    /// not matter.
+    fn nudged(&mut self, now: Instant, same: impl Fn(&Change) -> bool) -> Option<&mut Change> {
+        if self.sealed {
+            return None;
+        }
+        let run = if self.turning { usize::MAX } else { 1 };
+        let recent = self.undo.iter_mut().rev().take(run);
+        recent
+            .take_while(|c| (c.key.is_some() || c.param.is_some()) && now.duration_since(c.at) < COALESCE_WINDOW)
+            .find(|c| same(c))
     }
 
     /// Applies several edits as one undo step. Invalid or no-op edits are
@@ -2725,6 +2806,7 @@ impl App {
                 .collect(),
             groups: self.project.groups.iter().map(|g| g.name.clone()).collect(),
             markers: self.project.markers.clone(),
+            controls: self.project.controls.clone(),
             states: self
                 .project
                 .plugin_places()
@@ -2828,6 +2910,9 @@ impl App {
         // should that ever not hold.
         if meta.markers.iter().all(|m| usize::from(m.entry) < self.project.song.len()) {
             self.project.markers.clone_from(&meta.markers);
+        }
+        if meta.controls.iter().all(|c| self.project.check_control(c).is_ok()) {
+            self.project.controls.clone_from(&meta.controls);
         }
         if meta.groups.len() == self.project.groups.len() {
             for (g, name) in self.project.groups.iter_mut().zip(&meta.groups) {
@@ -3989,8 +4074,19 @@ impl App {
     /// selected track's lanes: nothing for a plugin's whose plugin is not
     /// playing.
     fn lane_knob(&self, target: LaneTarget) -> Option<Knob<'_>> {
-        let Some((place, plugin, id)) = target.plugin_param(self.track as u8) else {
-            return target.spec(self.project.tracks.get(self.track)?.kind).map(Knob::Spec);
+        self.knob_on(Some(self.track as u8), target)
+    }
+
+    /// What the editor knows of the parameter `target` names on `track`, or
+    /// of a shared one.
+    fn knob_on(&self, track: Option<u8>, target: LaneTarget) -> Option<Knob<'_>> {
+        let Some((place, plugin, id)) = target.plugin_param(track.unwrap_or(0)) else {
+            let kind = match track {
+                Some(t) => self.project.tracks.get(usize::from(t))?.kind,
+                // Shared ones are the same from every track.
+                None => InstrumentKind::Kick,
+            };
+            return target.spec(kind).map(Knob::Spec);
         };
         let l = self.live_at(place, plugin)?;
         let p = l.handle.params().iter().find(|p| p.id == id)?.clone();
@@ -4092,15 +4188,13 @@ impl App {
         self.touch();
         self.redo.clear();
         let now = Instant::now();
-        if let (true, false, Some(last)) = (coalesce, self.sealed, self.undo.back_mut()) {
-            let same = last.param.is_some_and(|c| c.place == place && c.plugin == plugin && c.id == p.id);
-            if same && now.duration_since(last.at) < COALESCE_WINDOW {
-                if let Some(c) = &mut last.param {
-                    c.after = value;
-                }
-                last.at = now;
-                return;
+        let same = |c: &Change| c.param.is_some_and(|c| c.place == place && c.plugin == plugin && c.id == p.id);
+        if let Some(last) = self.nudged(now, same).filter(|_| coalesce) {
+            if let Some(c) = &mut last.param {
+                c.after = value;
             }
+            last.at = now;
+            return;
         }
         let meta = self.meta();
         self.push_change(Change {
@@ -4220,27 +4314,7 @@ impl App {
             let value = self.panel_param(i).and_then(|(place, plugin, p)| self.plugin_value(place, plugin, p.id));
             return value.map_or(0.0, |v| v as f32);
         }
-        if let Some((chain, slot, index)) = slot_of_param(i, self.track as u8) {
-            return self.slot_data(chain, slot).map_or(0.0, |d| d.params[usize::from(index)]);
-        }
-        if i >= GROUP_INDEX {
-            let j = i - GROUP_INDEX;
-            let Some(g) = self.project.groups.get(j / GROUP_STRIDE) else { return 0.0 };
-            return match j % GROUP_STRIDE {
-                0 => g.gain_db,
-                1 => g.pan,
-                k => g.params[k - 2],
-            };
-        }
-        if i >= MIX_INDEX {
-            return self.project.mix[i - MIX_INDEX];
-        }
-        let t = &self.project.tracks[self.track];
-        match i {
-            0 => t.gain_db,
-            1 => t.pan,
-            _ => t.params[i - 2],
-        }
+        self.project.value_of(self.track as u8, self.target_of_param(i)).unwrap_or(0.0)
     }
 
     fn set_param_value(&mut self, i: usize, value: f32, coalesce: bool) {
@@ -4251,31 +4325,16 @@ impl App {
             return;
         }
         let track = self.track as u8;
-        if let Some((chain, slot, index)) = slot_of_param(i, track) {
+        if let Some((chain, slot, _)) = slot_of_param(i, track) {
             if self.slot_data(chain, slot).is_none() {
                 let keys = self.keys.labels(&[Action::PrevEffect, Action::NextEffect]);
                 self.set_status(format!("Slot {} is empty: {keys} puts an effect in it", slot + 1));
                 return;
             }
-            self.edit_with(Edit::SetSlotParam { chain, slot, index, value }, coalesce);
-            return;
         }
-        let e = match i {
-            0 => Edit::SetGain { track, db: value },
-            1 => Edit::SetPan { track, pan: value },
-            GROUP_INDEX.. => {
-                let j = i - GROUP_INDEX;
-                let group = (j / GROUP_STRIDE) as u8;
-                match j % GROUP_STRIDE {
-                    0 => Edit::SetGroupGain { group, db: value },
-                    1 => Edit::SetGroupPan { group, pan: value },
-                    k => Edit::SetGroupParam { group, index: (k - 2) as u8, value },
-                }
-            }
-            MIX_INDEX.. => Edit::SetMixParam { index: (i - MIX_INDEX) as u8, value },
-            _ => Edit::SetParam { track, index: (i - 2) as u8, value },
-        };
-        self.edit_with(e, coalesce);
+        if let Some(e) = edit_of_target(track, self.target_of_param(i), value) {
+            self.edit_with(e, coalesce);
+        }
     }
 
     pub fn handle_key(&mut self, key: Key) {
@@ -4283,6 +4342,16 @@ impl App {
             // What a drag was editing is out of sight: it ends here.
             self.stroke = None;
             return;
+        }
+        // Any key ends the wait for a controller, so one moved later does not
+        // take a parameter by surprise. Its own key also takes the parameter's
+        // controller off.
+        if let Some(l) = self.learning.take() {
+            let again = self.keys.action(&[Context::Nav, Context::Params], key) == Some(Action::MidiLearn);
+            if again || key == Key::Esc {
+                self.end_learning(l, again);
+                return;
+            }
         }
         // A key can change the track, pattern or view a drag is editing, so
         // it ends the drag; the release that follows does nothing.
@@ -4315,6 +4384,9 @@ impl App {
             // A release out of sight ends the drag without acting on it.
             self.stroke = None;
             return;
+        }
+        if matches!(m.kind, MouseKind::Press(_)) {
+            self.learning = None;
         }
         let target = self.target_at(m.x, m.y);
         match self.mode.clone() {
@@ -7605,9 +7677,163 @@ impl App {
                 let Some(d) = self.knob(i).map(|k| k.default()) else { return };
                 self.set_param_value(i, d, false);
             }
+            Some(Action::MidiLearn) => self.learn(i),
             Some(Action::Enter) if self.page == Page::Inserts => self.open_plugin_page(),
             _ => {}
         }
+    }
+
+    /// The parameter panel parameter `i` is, as controllers name it: the
+    /// track it is on, if one track's, and its target.
+    fn control_target(&self, i: usize) -> Option<(Option<u8>, LaneTarget)> {
+        let track = self.track as u8;
+        let (track, target) = match self.panel_param(i) {
+            Some((place, plugin, p)) => {
+                // A track's insert is on that track, whichever is selected.
+                let track = if let PluginPlace::Slot(ChainId::Track(t), _) = place { t } else { track };
+                (track, LaneTarget::Plugin { at: plugin_at(place), plugin, id: p.id })
+            }
+            None if i >= PLUGIN_INDEX => return None,
+            None => (track, self.target_of_param(i)),
+        };
+        Some(((!target.is_global()).then_some(track), target))
+    }
+
+    /// Waits for a controller to give panel parameter `i`.
+    fn learn(&mut self, i: usize) {
+        let Some((track, target)) = self.control_target(i) else { return };
+        if let Some((_, _, p)) = self.panel_param(i) {
+            if !p.is_automatable() || p.is_readonly() {
+                self.set_status(format!("{} is not one the plugin lets a controller move", p.name));
+                return;
+            }
+        }
+        if let Some((chain, slot, _)) = slot_of_param(i, self.track as u8) {
+            if self.slot_data(chain, slot).is_none() {
+                self.set_status(format!("Slot {} is empty: no parameter to move", slot + 1));
+                return;
+            }
+        }
+        let Some(label) = self.knob_on(track, target).map(|k| k.label()) else { return };
+        if self.midi_input.is_none() {
+            self.set_status(format!("No MIDI input is open: {} opens one", self.k(Action::MidiInputs)));
+            return;
+        }
+        let again = self.k(Action::MidiLearn);
+        self.set_status(match self.project.control_of(track, target) {
+            Some(c) => format!("{label} is on {}: move another, or {again} takes it off", control_name(c)),
+            None => format!("Move a knob or fader for {label} (Esc: none)"),
+        });
+        self.learning = Some(Learning { track, target, label });
+    }
+
+    /// Ends the wait of `l` with no controller moved; `off` takes off the one
+    /// it had.
+    fn end_learning(&mut self, l: Learning, off: bool) {
+        match self.project.control_of(l.track, l.target).copied().filter(|_| off) {
+            Some(c) => {
+                self.edit_controls(|p| p.clear_control(l.track, l.target));
+                self.set_status(format!("{} no longer moves {}", control_name(&c), l.label));
+            }
+            None => self.set_status(format!("No controller moved: {} is as it was", l.label)),
+        }
+    }
+
+    /// Changes the controllers as one undo step.
+    fn edit_controls(&mut self, f: impl FnOnce(&mut Project)) {
+        let meta_before = self.meta();
+        f(&mut self.project);
+        let meta_after = self.meta();
+        if meta_after == meta_before {
+            return;
+        }
+        self.touch();
+        self.redo.clear();
+        self.push_change(Change {
+            undo: Vec::new(),
+            redo: Vec::new(),
+            meta_before,
+            meta_after,
+            what: "MIDI controller",
+            key: None,
+            at: Instant::now(),
+            param: None,
+        });
+    }
+
+    /// Handles controller `controller` of the MIDI input on `channel`, moved
+    /// to `value`: a parameter waiting for one takes it; otherwise it moves
+    /// its parameter.
+    pub fn midi_control(&mut self, channel: u8, controller: u8, value: u8) {
+        self.midi_seen = Some(Instant::now());
+        let at = midi::unit(value);
+        let before = self.turned.insert((channel, controller), Turned { at, set: None });
+        if let Some(l) = self.learning.take() {
+            let c = Control { channel, controller, track: l.track, target: l.target };
+            let had = self.project.controls.iter().find(|o| (o.channel, o.controller) == (channel, controller));
+            let had = had.filter(|o| (o.track, o.target) != (l.track, l.target));
+            let instead = had.and_then(|o| Some(format!(", no longer {}", self.knob_on(o.track, o.target)?.label())));
+            let mut set = Ok(());
+            self.edit_controls(|p| set = p.set_control(c));
+            self.set_status(match set {
+                Ok(()) => format!("{} moves {}{}", control_name(&c), l.label, instead.unwrap_or_default()),
+                Err(e) => format!("Cannot do that: {e}"),
+            });
+            return;
+        }
+        let on = |c: &&Control| (c.channel, c.controller) == (channel, controller);
+        let Some(&c) = self.project.controls.iter().find(on) else { return };
+        let set = self.turn(&c, at, before);
+        if let Some(t) = self.turned.get_mut(&(channel, controller)) {
+            t.set = set;
+        }
+    }
+
+    /// Moves `c`'s parameter to `at`, from 0 to 1 along its range, `before`
+    /// being where the controller was. One that stands elsewhere, as after a
+    /// change made here, is left until the controller passes it, so it never
+    /// jumps; a choice or a switch follows at once. Returns what it set.
+    fn turn(&mut self, c: &Control, at: f32, before: Option<Turned>) -> Option<f32> {
+        // One step of a controller.
+        const NEAR: f32 = 1.0 / 126.0;
+        let (track, target) = (c.track.unwrap_or(0), c.target);
+        let value = |a: &Self| match target.plugin_param(track) {
+            Some((place, plugin, id)) => a.plugin_value(place, plugin, id).map(|v| v as f32),
+            None => a.project.value_of(track, target),
+        };
+        let now = value(self)?;
+        let knob = self.knob_on(c.track, target)?;
+        let (is, label) = (knob.to_unit(now), knob.label());
+        let held = before.and_then(|b| b.set).is_some_and(|v| (v - is).abs() < 0.002);
+        let passed = before.is_some_and(|b| (b.at.min(at)..=b.at.max(at)).contains(&is));
+        if !(held || passed || knob.is_stepped() || (at - is).abs() <= NEAR) {
+            let way = if at < is { "up" } else { "down" };
+            let status = format!("{label} is at {}: turn {} {way} to it", knob.format(now), control_name(c));
+            self.set_status(status);
+            return None;
+        }
+        let to = knob.at_unit(at);
+        let plugin = match &knob {
+            Knob::Plugin(p, _) => Some(p.clone()),
+            Knob::Spec(_) => None,
+        };
+        self.turning = true;
+        match (target.plugin_param(track), plugin) {
+            (Some((place, plugin, _)), Some(p)) => self.set_plugin_value(place, plugin, &p, to, true),
+            _ => {
+                if let Some(e) = edit_of_target(track, target, to as f32) {
+                    self.edit_with(e, true);
+                }
+            }
+        }
+        self.turning = false;
+        let now = value(self)?;
+        let knob = self.knob_on(c.track, target)?;
+        let on = c.track.and_then(|t| self.project.tracks.get(usize::from(t)));
+        let on = on.map_or(String::new(), |t| format!("{}: ", t.name));
+        let (is, status) = (knob.to_unit(now), format!("{on}{label} {}", knob.format(now)));
+        self.set_status(status);
+        Some(is)
     }
 
     pub fn save_to(&mut self, path: PathBuf) {
@@ -8808,6 +9034,12 @@ impl App {
         } else {
             String::new()
         };
+        let moved_by = |i: usize| self.control_target(i).and_then(|(track, x)| self.project.control_of(track, x));
+        let part = match (&self.learning, moved_by(self.param).filter(|_| self.focus == Focus::Params)) {
+            (Some(l), _) => format!("{part}· move a knob for {} ", l.label),
+            (None, Some(c)) => format!("{part}· {} ", control_name(c)),
+            (None, None) => part,
+        };
         let track = self.project.tracks.get(self.track);
         let title = match (self.page, track) {
             (Page::Inserts, _) => {
@@ -8938,7 +9170,8 @@ impl App {
             let x = col as u16 * PARAM_COL + 1;
             let yy = y + 1 + (row - first_row) as u16;
             let (label, value) = self.param_text(i);
-            let text = format!("{label:<15.15} {value:>9.9}");
+            let mark = if moved_by(i).is_some() { '•' } else { ' ' };
+            let text = format!("{label:<15.15}{mark}{value:>9.9}");
             let role = if i == self.param && self.focus == Focus::Params {
                 Role::Cursor
             } else if i == self.param {
@@ -9839,6 +10072,42 @@ impl Output {
 /// Why a port cannot be both the MIDI input and the output.
 const ECHOES: &str = "and sends back what it is sent: notes played on a MIDI-out track would go round for ever";
 
+/// Where the controllers that move parameters were last put, since the UI
+/// last looked. Only the last place counts, so a flood of moves neither
+/// fills a mailbox nor costs an edit each.
+struct Knobs {
+    /// By channel, then controller.
+    at: [AtomicU8; 16 * 128],
+    /// Those moved, a bit each.
+    moved: [AtomicU64; 32],
+}
+
+impl Default for Knobs {
+    fn default() -> Self {
+        Self { at: [const { AtomicU8::new(0) }; 16 * 128], moved: [const { AtomicU64::new(0) }; 32] }
+    }
+}
+
+impl Knobs {
+    fn turn(&self, channel: u8, controller: u8, value: u8) {
+        let i = usize::from(channel & 0x0F) << 7 | usize::from(controller & 0x7F);
+        self.at[i].store(value, Ordering::Relaxed);
+        self.moved[i / 64].fetch_or(1 << (i % 64), Ordering::Release);
+    }
+
+    /// Calls `f` with the channel, controller and place of each one moved.
+    fn take(&self, mut f: impl FnMut(u8, u8, u8)) {
+        for (w, word) in self.moved.iter().enumerate() {
+            let mut bits = word.swap(0, Ordering::Acquire);
+            while bits != 0 {
+                let i = w * 64 + bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                f((i >> 7) as u8, (i & 0x7F) as u8, self.at[i].load(Ordering::Relaxed));
+            }
+        }
+    }
+}
+
 /// The MIDI input for the session. Its handler, on the backend's thread,
 /// pushes each note to the engine (to sound at once) and to the UI (for
 /// step entry); both mailboxes outlive inputs and engines.
@@ -9846,6 +10115,7 @@ struct MidiSession {
     input: Option<midi::Input>,
     live: Arc<Mailbox<Message>>,
     ui: Arc<Mailbox<Message>>,
+    knobs: Arc<Knobs>,
     /// Set by the handler when a mailbox had no room for a message, or the
     /// input lost some.
     lost: Arc<AtomicBool>,
@@ -9862,6 +10132,7 @@ impl MidiSession {
             input: None,
             live: Arc::new(Mailbox::new(LIVE_QUEUE)),
             ui: Arc::new(Mailbox::new(LIVE_QUEUE)),
+            knobs: Arc::default(),
             lost: Arc::new(AtomicBool::new(false)),
             hush: Arc::new(AtomicU16::new(0)),
             release: false,
@@ -9879,6 +10150,10 @@ impl MidiSession {
         // will never send their releases.
         self.release |= self.input.take().is_some();
         app.midi_input = None;
+        // Another device's knobs stand elsewhere.
+        self.knobs.take(|_, _, _| {});
+        app.turned.clear();
+        app.learning = None;
         let Some(id) = id else { return "MIDI input off".into() };
         match midi::open(&id, self.handler()) {
             Ok(input) => {
@@ -9894,12 +10169,18 @@ impl MidiSession {
     /// What runs on the MIDI thread for each message.
     fn handler(&self) -> impl FnMut(Message) + Send + 'static {
         let (live, ui, lost, hush) = (self.live.clone(), self.ui.clone(), self.lost.clone(), self.hush.clone());
+        let knobs = self.knobs.clone();
         move |m: Message| {
             // A full mailbox drops a message rather than block this thread.
             // A lost key or pedal message is said, since a lost release
             // would leave a note held; the next bend or wheel position
-            // makes up for a lost one. Only notes concern the UI.
+            // makes up for a lost one. Only notes and the controllers that
+            // move parameters concern the UI, and those only it.
             let vital = match m {
+                Message::Control { channel, controller, value } if midi::moves_parameters(controller) => {
+                    knobs.turn(channel, controller, value);
+                    false
+                }
                 Message::NoteOn { .. } | Message::NoteOff { .. } => ui.push(m).is_err() | live.push(m).is_err(),
                 Message::Control { controller: midi::SUSTAIN, .. } => live.push(m).is_err(),
                 // A lost All Sound Off is sent again, not only made up for
@@ -9939,6 +10220,7 @@ impl MidiSession {
             let Some(m) = self.ui.pop() else { break };
             app.midi_message(m);
         }
+        self.knobs.take(|channel, controller, value| app.midi_control(channel, controller, value));
         if self.lost.swap(false, Ordering::Relaxed) {
             self.release = true;
         }
@@ -14641,6 +14923,230 @@ mod tests {
         assert_eq!(a.project.tracks[bass].steps[0][2].map(|s| s.note), Some(60));
         assert_eq!(a.step, 3);
         assert_eq!(session.ui.pop(), None);
+    }
+
+    /// The demo with its bass selected in the panel and a MIDI input open.
+    fn knobs_app() -> (App, usize) {
+        let mut a = app();
+        let bass = a.project.tracks.iter().position(|t| t.kind == InstrumentKind::Synth).unwrap();
+        (a.track, a.focus, a.param) = (bass, Focus::Params, 0);
+        a.midi_input = Some(("id".into(), "Knobs".into()));
+        (a, bass)
+    }
+
+    fn press(a: &mut App, key: char) {
+        a.handle_key(Key::Char(key));
+    }
+
+    #[test]
+    fn a_parameter_learns_a_knob_which_moves_it_without_a_jump() {
+        let (mut a, bass) = knobs_app();
+        a.project.apply(Edit::SetGain { track: bass as u8, db: 0.0 }).unwrap();
+        let gain = |a: &App| a.project.tracks[bass].gain_db;
+        press(&mut a, '*');
+        a.midi_control(0, 21, 10);
+        assert_eq!(gain(&a), 0.0, "the move that teaches sets nothing");
+        assert_eq!(a.project.controls.len(), 1);
+        // Below where the volume is: left alone until the knob passes it.
+        a.midi_control(0, 21, 40);
+        assert_eq!(gain(&a), 0.0);
+        assert!(a.status_text().unwrap().contains("up to it"), "{:?}", a.status_text());
+        a.midi_control(0, 21, 127);
+        assert_eq!(gain(&a), VOLUME.max);
+        a.midi_control(0, 21, 0);
+        assert_eq!(gain(&a), VOLUME.min, "held from there on, however fast");
+        // Set here, it is picked up again; another track's selection and
+        // another channel's knob change nothing.
+        a.track = 0;
+        a.set_param_value(0, -20.0, false);
+        a.edit(Edit::SetGain { track: bass as u8, db: 0.0 });
+        a.midi_control(0, 21, 5);
+        assert_eq!(gain(&a), 0.0);
+        a.midi_control(1, 21, 127);
+        assert_eq!(gain(&a), 0.0);
+        a.midi_control(0, 21, 120);
+        assert!(gain(&a) > 0.0);
+        assert_eq!(a.project.tracks[0].gain_db, -20.0);
+    }
+
+    #[test]
+    fn a_knob_in_the_middle_is_the_middle() {
+        let (mut a, bass) = knobs_app();
+        a.param = 1;
+        press(&mut a, '*');
+        a.midi_control(3, 10, 0);
+        for (value, pan) in [(127, 1.0), (0, -1.0), (64, 0.0)] {
+            a.midi_control(3, 10, value);
+            assert_eq!(a.project.tracks[bass].pan, pan);
+        }
+    }
+
+    #[test]
+    fn a_knob_keeps_its_parameter_as_tracks_move() {
+        let (mut a, bass) = knobs_app();
+        let params = a.project.tracks[bass].params.len() as u8;
+        // Every parameter, from every place: a value set and read back
+        // need not be to the bit where the knob is.
+        for (index, value) in (0..2 + params).flat_map(|i| [3, 29, 77, 126].map(|v| (i, v))) {
+            let c = Control { channel: 0, controller: 21, track: Some(bass as u8), target: LaneTarget::Track(index) };
+            a.project.set_control(c).unwrap();
+            a.turned.clear();
+            a.midi_control(0, 21, 0);
+            a.midi_control(0, 21, 127);
+            a.midi_control(0, 21, value);
+            a.edit(Edit::InsertTrack { index: 0, kind: InstrumentKind::Kick });
+            let to = if value < 64 { 127 } else { 0 };
+            a.midi_control(0, 21, to);
+            let spec = c.target.spec(InstrumentKind::Synth).unwrap();
+            let end = spec.from_unit(midi::unit(to));
+            assert_eq!(a.project.value_of(bass as u8 + 1, c.target), Some(end), "{} from {value}", spec.id);
+            a.edit(Edit::RemoveTrack(0));
+        }
+    }
+
+    #[test]
+    fn a_switch_follows_its_button_at_once() {
+        let (mut a, bass) = knobs_app();
+        let target = LaneTarget::Slot { slot: 0, kind: EffectKind::Drive, index: 0 };
+        a.edit(Edit::SetSlot { chain: ChainId::Track(bass as u8), slot: 0, kind: Some(EffectKind::Drive) });
+        let c = Control { channel: 0, controller: 80, track: Some(bass as u8), target };
+        a.project.set_control(c).unwrap();
+        for (value, bypass) in [(127, 1.0), (0, 0.0), (127, 1.0)] {
+            a.midi_control(0, 80, value);
+            assert_eq!(a.project.value_of(bass as u8, target), Some(bypass));
+        }
+    }
+
+    #[test]
+    fn learning_ends_with_any_key_and_its_own_takes_the_knob_off() {
+        let (mut a, _) = knobs_app();
+        for key in [Key::Esc, Key::Down, Key::Char(' '), Key::Char('*')] {
+            a.param = 0;
+            press(&mut a, '*');
+            assert!(a.learning.is_some());
+            a.handle_key(key);
+            assert!(a.learning.is_none(), "{key:?}");
+            a.midi_control(0, 21, 64);
+            assert!(a.project.controls.is_empty(), "{key:?}");
+        }
+        a.param = 0;
+        press(&mut a, '*');
+        a.midi_control(0, 21, 64);
+        // Escape keeps it, its own key takes it off, and undo brings it back.
+        press(&mut a, '*');
+        a.handle_key(Key::Esc);
+        assert_eq!(a.project.controls.len(), 1);
+        press(&mut a, '*');
+        press(&mut a, '*');
+        assert!(a.project.controls.is_empty());
+        press(&mut a, 'u');
+        assert_eq!(a.project.controls.len(), 1);
+        press(&mut a, 'u');
+        assert!(a.project.controls.is_empty(), "and learning it was a step too");
+        // Without an input there is nothing to learn from.
+        a.midi_input = None;
+        press(&mut a, '*');
+        assert!(a.learning.is_none());
+    }
+
+    #[test]
+    fn one_knob_moves_one_parameter_and_the_panel_shows_which() {
+        let (mut a, bass) = knobs_app();
+        press(&mut a, '*');
+        a.midi_control(0, 21, 64);
+        a.param = 1;
+        press(&mut a, '*');
+        a.midi_control(0, 21, 64);
+        let on: Vec<_> = a.project.controls.iter().map(|c| (c.controller, c.track, c.target)).collect();
+        assert_eq!(on, [(21, Some(bass as u8), LaneTarget::Track(1))]);
+        assert!(a.status_text().unwrap().contains("no longer Volume"), "{:?}", a.status_text());
+        // Another knob for it replaces the first.
+        press(&mut a, '*');
+        a.midi_control(0, 22, 64);
+        assert_eq!(a.project.controls.iter().map(|c| c.controller).collect::<Vec<_>>(), [22]);
+        let mut s = Screen::new(140, 45);
+        a.draw(&mut s);
+        let text: Vec<String> = (0..45).map(|y| s.row_text(y)).collect();
+        assert!(text.iter().any(|r| r.contains("CC 22 (channel 1)")), "{text:#?}");
+        assert!(text.iter().any(|r| r.contains("Pan            •")), "{text:#?}");
+    }
+
+    #[test]
+    fn two_knobs_turned_together_are_two_undo_steps() {
+        let (mut a, bass) = knobs_app();
+        let t = bass as u8;
+        let (db, pan) = (a.project.tracks[bass].gain_db, a.project.tracks[bass].pan);
+        for (controller, target) in [(20, LaneTarget::Track(0)), (21, LaneTarget::Track(1))] {
+            a.project.set_control(Control { channel: 0, controller, track: Some(t), target }).unwrap();
+            a.midi_control(0, controller, 0);
+        }
+        let steps = a.undo.len();
+        for value in 1..=127 {
+            a.midi_control(0, 20, value);
+            a.midi_control(0, 21, value);
+        }
+        assert_eq!((a.project.tracks[bass].gain_db, a.project.tracks[bass].pan), (VOLUME.max, 1.0));
+        assert_eq!(a.undo.len(), steps + 2);
+        press(&mut a, 'u');
+        press(&mut a, 'u');
+        assert_eq!((a.project.tracks[bass].gain_db, a.project.tracks[bass].pan), (db, pan));
+        press(&mut a, 'U');
+        press(&mut a, 'U');
+        assert_eq!((a.project.tracks[bass].gain_db, a.project.tracks[bass].pan), (VOLUME.max, 1.0));
+        // Turned on after an undo, a knob does not merge into what was undone.
+        press(&mut a, 'u');
+        a.midi_control(0, 20, 0);
+        assert_eq!(a.undo.len(), steps + 2);
+    }
+
+    #[test]
+    fn deleting_a_track_takes_its_knobs_and_undo_brings_them_back() {
+        let (mut a, bass) = knobs_app();
+        press(&mut a, '*');
+        a.midi_control(0, 21, 64);
+        let controls = a.project.controls.clone();
+        a.edit(Edit::RemoveTrack(0));
+        assert_eq!(a.project.controls[0].track, Some(bass as u8 - 1), "it follows its track");
+        a.edit(Edit::RemoveTrack(bass as u8 - 1));
+        assert!(a.project.controls.is_empty());
+        press(&mut a, 'u');
+        press(&mut a, 'u');
+        assert_eq!(a.project.controls, controls);
+    }
+
+    #[test]
+    fn a_flood_of_knob_moves_reaches_the_ui_as_the_last_place_and_loses_no_note() {
+        let mut session = MidiSession::new();
+        let (mut a, bass) = knobs_app();
+        let t = bass as u8;
+        a.project
+            .set_control(Control { channel: 2, controller: 119, track: Some(t), target: LaneTarget::Track(1) })
+            .unwrap();
+        a.edit(Edit::SetPan { track: t, pan: -1.0 });
+        let mut handler = session.handler();
+        for i in 0..10 * LIVE_QUEUE {
+            handler(Message::Control { channel: 2, controller: 119, value: (i % 100) as u8 });
+        }
+        handler(Message::Control { channel: 2, controller: 119, value: 0 });
+        handler(note_on(60, 99));
+        session.poll(&mut a);
+        assert!(!session.release);
+        assert_eq!(session.live.pop(), Some(Message::note(0, 60, 99)));
+        assert_eq!(a.project.tracks[bass].pan, -1.0);
+        handler(Message::Control { channel: 2, controller: 119, value: 127 });
+        session.poll(&mut a);
+        assert_eq!(a.project.tracks[bass].pan, 1.0);
+        // The pedal and the wheel stay the engine's.
+        for controller in [midi::SUSTAIN, midi::MOD_WHEEL] {
+            let m = Message::Control { channel: 0, controller, value: 90 };
+            handler(m);
+            assert_eq!(session.live.pop(), Some(m));
+        }
+        session.poll(&mut a);
+        assert!(!a.turned.contains_key(&(0, midi::MOD_WHEEL)));
+        // Another input's knobs stand elsewhere.
+        session.open(&mut a, None);
+        assert!(a.turned.is_empty());
     }
 
     #[test]

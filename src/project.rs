@@ -62,6 +62,10 @@
 //! `group<n>.insert<k>.<id>` or `master.insert<k>.<id>`. Inserts come before
 //! the lanes on them.
 //!
+//! `control <channel> <controller> <parameter>` has a MIDI controller move
+//! a parameter, named as a lane's: in the track, after its inserts, for a
+//! track's own; between the groups and the tracks for a shared one.
+//!
 //! Steps and points before any `pattern` line belong to pattern A. `chord` is `-` or
 //! the extra notes as comma-separated semitones above `note`, ascending
 //! (`4,7` is a major triad). A sampler track may have a `sample <path>`
@@ -84,8 +88,8 @@
 //! 10 (every track plays the entry's pattern), 11 (16th-note steps, up
 //! to 4 ratchets), 12 (no MIDI channels, bend ranges or mod wheel), 13
 //! (no MIDI output), 14 (no groups, up to 16 tracks), 15 (no plugins) and
-//! 16 and 17 (no zones) and 18 (zones without a random range or a mode)
-//! are still read. A plugin is kept by its id whether or not it is
+//! 16 and 17 (no zones) and 18 (zones without a random range or a mode),
+//! up to 22 (no controllers) are still read. A plugin is kept by its id whether or not it is
 //! installed, so a project that names one missing saves as it was read.
 //! Floats are written with Rust's shortest round-trip formatting, so saving
 //! and loading is lossless.
@@ -109,7 +113,7 @@ use std::fmt::{self, Write as _};
 use std::path::Path;
 use std::sync::Arc;
 
-pub const FORMAT_VERSION: u32 = 22;
+pub const FORMAT_VERSION: u32 = 23;
 /// Oldest format version this build can read.
 pub const MIN_FORMAT_VERSION: u32 = 1;
 pub const FILE_EXTENSION: &str = "tvo";
@@ -379,6 +383,50 @@ pub struct Project {
     pub tempo_ramp: bool,
     /// The master's insert chain, after its fader and before the limiter.
     pub master_chain: ChainData,
+    /// The MIDI controllers that move parameters, by channel and number:
+    /// one parameter each, and one controller a parameter. Edits keep them
+    /// on their parameters or drop those whose parameter goes; the engine
+    /// never sees them.
+    pub controls: Vec<Control>,
+}
+
+/// A MIDI controller and the parameter it moves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Control {
+    /// 0 to 15.
+    pub channel: u8,
+    pub controller: u8,
+    /// The track the parameter is on; `None` for one the whole project
+    /// shares ([`LaneTarget::is_global`]).
+    pub track: Option<u8>,
+    pub target: LaneTarget,
+}
+
+impl Control {
+    /// Where it is after `e`: `None` once its parameter is gone.
+    fn follow(mut self, e: &Edit) -> Option<Control> {
+        // No slot's number: a group's own setting stays, whatever its slots
+        // hold.
+        const NO_SLOT: u8 = u8::MAX;
+        let place = match (self.target.chain_slot(self.track.unwrap_or(0)), self.target.group(), self.track) {
+            (Some((chain, slot)), ..) => PluginPlace::Slot(chain, slot),
+            (None, Some(g), _) => PluginPlace::Slot(ChainId::Group(g), NO_SLOT),
+            (None, None, Some(t)) => PluginPlace::Track(t),
+            (None, None, None) => return Some(self),
+        };
+        match follow_place(place, e)? {
+            PluginPlace::Track(t) => self.track = Some(t),
+            PluginPlace::Slot(chain, slot) => {
+                self.target = self.target.with_slot(|_| slot);
+                match chain {
+                    ChainId::Track(t) => self.track = Some(t),
+                    ChainId::Group(g) => self.target = self.target.with_group(g),
+                    ChainId::Master => {}
+                }
+            }
+        }
+        Some(self)
+    }
 }
 
 /// A named position in the song: the start of the entry it sits on.
@@ -535,6 +583,7 @@ impl Project {
             tempo_points: Box::new([None; MAX_SONG]),
             tempo_ramp: false,
             master_chain: [const { None }; MAX_SLOTS],
+            controls: Vec::new(),
         }
     }
 
@@ -648,6 +697,14 @@ impl Project {
     /// Applies an edit after validating indices and clamping values. Returns
     /// the edit exactly as applied, which is what must be sent to the engine.
     pub fn apply(&mut self, edit: Edit) -> Result<Edit, EditError> {
+        let applied = self.apply_edit(edit)?;
+        // Where a parameter goes, its controller goes with it; one whose
+        // parameter is gone is the editor's history to bring back.
+        self.controls = self.controls.iter().filter_map(|c| c.follow(&applied)).collect();
+        Ok(applied)
+    }
+
+    fn apply_edit(&mut self, edit: Edit) -> Result<Edit, EditError> {
         let applied = match edit {
             Edit::SetTempo(bpm) => {
                 let bpm = if bpm.is_finite() { bpm.clamp(MIN_TEMPO, MAX_TEMPO) } else { self.tempo };
@@ -1146,6 +1203,37 @@ impl Project {
         }
     }
 
+    /// Validates that `x` names a parameter there is, from track `track` of
+    /// `kind`; for a shared one neither matters.
+    fn check_target(&self, track: u8, kind: InstrumentKind, x: LaneTarget) -> Result<(), EditError> {
+        if x.plugin_param(track).is_none() {
+            x.spec(kind).ok_or(EditError::NoSuchTarget(x))?;
+        }
+        if x.group().is_some_and(|g| usize::from(g) >= self.groups.len()) {
+            return Err(EditError::NoSuchTarget(x));
+        }
+        // A plugin's parameter while that plugin plays there; which
+        // parameters it has is the plugin's to say.
+        if let Some((place, plugin, _)) = x.plugin_param(track) {
+            let there = match place {
+                PluginPlace::Track(_) => kind.plugin(),
+                PluginPlace::Slot(c, slot) => {
+                    self.check_slot(c, slot).ok().and_then(|d| d.as_ref().and_then(|d| d.kind.plugin()))
+                }
+            };
+            if there != Some(plugin) {
+                return Err(EditError::NoSuchTarget(x));
+            }
+        }
+        // An insert's parameter while the slot holds that effect.
+        if let Some((c, slot, kind, _)) = x.slot(track) {
+            if !self.check_slot(c, slot).is_ok_and(|d| d.as_ref().is_some_and(|d| d.kind == kind)) {
+                return Err(EditError::NoSuchTarget(x));
+            }
+        }
+        Ok(())
+    }
+
     /// Validates giving lane `lane` of `track` the target `target`.
     fn check_lane(&self, track: u8, lane: u8, target: Option<LaneTarget>) -> Result<(), EditError> {
         let t = self.track(track)?;
@@ -1153,31 +1241,7 @@ impl Project {
             return Err(EditError::NoSuchLane(lane));
         }
         if let Some(x) = target {
-            if x.plugin_param(track).is_none() {
-                x.spec(t.kind).ok_or(EditError::NoSuchTarget(x))?;
-            }
-            if x.group().is_some_and(|g| usize::from(g) >= self.groups.len()) {
-                return Err(EditError::NoSuchTarget(x));
-            }
-            // A plugin's parameter while that plugin plays there; which
-            // parameters it has is the plugin's to say.
-            if let Some((place, plugin, _)) = x.plugin_param(track) {
-                let there = match place {
-                    PluginPlace::Track(_) => t.kind.plugin(),
-                    PluginPlace::Slot(c, slot) => {
-                        self.check_slot(c, slot).ok().and_then(|d| d.as_ref().and_then(|d| d.kind.plugin()))
-                    }
-                };
-                if there != Some(plugin) {
-                    return Err(EditError::NoSuchTarget(x));
-                }
-            }
-            // An insert's parameter while the slot holds that effect.
-            if let Some((c, slot, kind, _)) = x.slot(track) {
-                if !self.check_slot(c, slot).is_ok_and(|d| d.as_ref().is_some_and(|d| d.kind == kind)) {
-                    return Err(EditError::NoSuchTarget(x));
-                }
-            }
+            self.check_target(track, t.kind, x)?;
             if t.lanes.iter().enumerate().any(|(k, l)| k != usize::from(lane) && l.target == target) {
                 return Err(EditError::DuplicateLane);
             }
@@ -1294,6 +1358,64 @@ impl Project {
     /// The marker called `name`, if any.
     pub fn find_marker(&self, name: &str) -> Option<&Marker> {
         self.markers.iter().find(|m| m.name == name)
+    }
+
+    /// Whether `c`'s parameter is there, and one its controller may move.
+    pub fn check_control(&self, c: &Control) -> Result<(), EditError> {
+        let missing = Err(EditError::NoSuchTarget(c.target));
+        if c.channel > 15 || !crate::midi::moves_parameters(c.controller) || c.target.is_global() == c.track.is_some() {
+            return missing;
+        }
+        match c.track {
+            Some(t) => self.check_target(t, self.track(t)?.kind, c.target),
+            None => self.check_target(0, InstrumentKind::Kick, c.target),
+        }
+    }
+
+    /// Gives `c`'s parameter its controller, in place of the one it had and
+    /// of what the controller moved.
+    pub fn set_control(&mut self, c: Control) -> Result<(), EditError> {
+        self.check_control(&c)?;
+        self.clear_control(c.track, c.target);
+        self.controls.retain(|o| (o.channel, o.controller) != (c.channel, c.controller));
+        self.controls.push(c);
+        self.controls.sort_unstable_by_key(|c| (c.channel, c.controller));
+        Ok(())
+    }
+
+    /// Takes the controller off a parameter.
+    pub fn clear_control(&mut self, track: Option<u8>, target: LaneTarget) {
+        self.controls.retain(|c| (c.track, c.target) != (track, target));
+    }
+
+    /// The controller that moves a parameter, if one does.
+    pub fn control_of(&self, track: Option<u8>, target: LaneTarget) -> Option<&Control> {
+        self.controls.iter().find(|c| (c.track, c.target) == (track, target))
+    }
+
+    /// The value of a parameter TINVO keeps, not a plugin's: `None` where
+    /// there is none. `track` matters only for a track's own.
+    pub fn value_of(&self, track: u8, target: LaneTarget) -> Option<f32> {
+        if let Some((chain, slot, _, index)) = target.slot(track) {
+            return self.chain(chain).ok()?.get(usize::from(slot))?.as_ref()?.params.get(usize::from(index)).copied();
+        }
+        let (gain_db, pan, params, index) = match target {
+            LaneTarget::Mix(i) => return self.mix.get(usize::from(i)).copied(),
+            LaneTarget::Track(i) => {
+                let t = self.tracks.get(usize::from(track))?;
+                (t.gain_db, t.pan, &t.params[..], usize::from(i))
+            }
+            LaneTarget::Group { group, index } => {
+                let g = self.groups.get(usize::from(group))?;
+                (g.gain_db, g.pan, &g.params[..], usize::from(index))
+            }
+            _ => return None,
+        };
+        match index {
+            0 => Some(gain_db),
+            1 => Some(pan),
+            i => params.get(i - 2).copied(),
+        }
     }
 
     /// Names song entry `entry`, or, given an empty name, removes its marker.
@@ -1658,7 +1780,13 @@ impl Project {
             write_chain(&mut s, "insert", &g.chain);
             let _ = writeln!(s, "end");
         }
-        for t in &self.tracks {
+        // After the groups, whose settings they may move. Which kind of
+        // track names a shared one does not matter.
+        if self.controls.iter().any(|c| c.track.is_none()) {
+            s.push('\n');
+        }
+        write_controls(&mut s, &self.controls, None, InstrumentKind::Kick);
+        for (index, t) in self.tracks.iter().enumerate() {
             let _ = writeln!(s, "\ntrack {}", instrument_text(t.kind));
             let _ = writeln!(s, "name {}", sanitize_name(&t.name));
             if let Some(path) = &t.sample {
@@ -1716,6 +1844,7 @@ impl Project {
                 let _ = writeln!(s, "state {}", crate::base64::encode(state));
             }
             write_chain(&mut s, "insert", &t.chain);
+            write_controls(&mut s, &self.controls, Some(index as u8), t.kind);
             for (k, l) in t.lanes.iter().enumerate() {
                 if let Some(id) = l.target.and_then(|x| lane_id(x, t.kind)) {
                     let _ = writeln!(s, "lane {k} {id} {}", if l.ramp { "ramp" } else { "hold" });
@@ -1905,8 +2034,11 @@ impl Project {
                     }
                     "pattern" if ver >= 5 => pattern = usize::from(parse_pattern(rest).map_err(err)?),
                     "insert" | "insert_param" if ver >= 15 => {
-                        if t.lanes.iter().any(|l| l.target.is_some()) {
-                            return Err(err("inserts come before lanes".into()));
+                        let this = p.tracks.len() as u8;
+                        if t.lanes.iter().any(|l| l.target.is_some())
+                            || p.controls.iter().any(|c| c.track == Some(this))
+                        {
+                            return Err(err("inserts come before lanes and controllers".into()));
                         }
                         parse_insert_line(&mut t.chain, &mut inserts, key == "insert_param", rest, ver).map_err(err)?;
                     }
@@ -1934,6 +2066,11 @@ impl Project {
                         }
                         l.base = Some(parse_finite(v).map_err(err)?);
                     }
+                    "control" if ver >= 23 => {
+                        let find = |id: &str| find_target(id, t.kind, &t.chain, &p, ver);
+                        let c = parse_control(rest, Some(p.tracks.len() as u8), &p.controls, find).map_err(err)?;
+                        p.controls.push(c);
+                    }
                     "lane" if ver >= 6 => {
                         let f = fields(rest, 3);
                         let [k, id, mode] = f[..] else {
@@ -1943,45 +2080,7 @@ impl Project {
                         if k >= MAX_LANES {
                             return Err(err(format!("lane {k} out of range (0..{MAX_LANES})")));
                         }
-                        let count = track_param_count(t.kind) as u8;
-                        let mix = if ver >= 9 { 0..MIX_PARAMS.len() as u8 } else { 0..0 };
-                        let groups = if ver >= 15 { 0..p.groups.len() as u8 } else { 0..0 };
-                        let group_targets = groups.flat_map(|group| {
-                            (0..2 + GROUP_PARAMS as u8).map(move |index| LaneTarget::Group { group, index })
-                        });
-                        let slots = slot_targets(&t.chain, |slot, kind, index| LaneTarget::Slot { slot, kind, index });
-                        let group_slots = p.groups.iter().enumerate().flat_map(|(g, gd)| {
-                            slot_targets(&gd.chain, move |slot, kind, index| LaneTarget::GroupSlot {
-                                group: g as u8,
-                                slot,
-                                kind,
-                                index,
-                            })
-                        });
-                        let master_slots = slot_targets(&p.master_chain, |slot, kind, index| LaneTarget::MasterSlot {
-                            slot,
-                            kind,
-                            index,
-                        });
-                        let plugin = if ver >= 17 { plugin_lane_target(id, t.kind, &t.chain, &p) } else { None };
-                        let target = match plugin {
-                            Some(x) => Some(x.map_err(err)?),
-                            None => None,
-                        };
-                        let target = target
-                            .into_iter()
-                            .chain(
-                                (0..2 + count)
-                                    .filter(|&x| x < 2 || track_param_since(t.kind, usize::from(x - 2)) <= ver)
-                                    .map(LaneTarget::Track),
-                            )
-                            .chain(mix.map(LaneTarget::Mix))
-                            .chain(group_targets)
-                            .chain(slots)
-                            .chain(group_slots)
-                            .chain(master_slots)
-                            .find(|&x| lane_id(x, t.kind).is_some_and(|s| s == id))
-                            .ok_or_else(|| err(format!("unknown parameter '{id}' for {}", t.kind.id())))?;
+                        let target = find_target(id, t.kind, &t.chain, &p, ver).map_err(err)?;
                         if target.is_global()
                             && p.tracks.iter().flat_map(|o| &o.lanes).any(|l| l.target == Some(target))
                         {
@@ -2218,6 +2317,12 @@ impl Project {
                     }
                     parse_insert_state(&mut p.master_chain, rest).map_err(err)?;
                 }
+                "control" if ver >= 23 => {
+                    let none = [const { None }; MAX_SLOTS];
+                    let find = |id: &str| find_target(id, InstrumentKind::Kick, &none, &p, ver);
+                    let c = parse_control(rest, None, &p.controls, find).map_err(err)?;
+                    p.controls.push(c);
+                }
                 "mix" if ver >= 8 => {
                     let (id, value) = rest
                         .split_once(char::is_whitespace)
@@ -2286,6 +2391,7 @@ impl Project {
                 return Err(ParseError { line, message });
             }
         }
+        p.controls.sort_unstable_by_key(|c| (c.channel, c.controller));
         Ok(p)
     }
 
@@ -2538,6 +2644,85 @@ fn lane_id(target: LaneTarget, kind: InstrumentKind) -> Option<String> {
         LaneTarget::MasterSlot { slot, .. } => format!("master.insert{slot}.{id}"),
         LaneTarget::Track(_) | LaneTarget::Mix(_) | LaneTarget::Plugin { .. } => id.to_string(),
     })
+}
+
+/// Writes the `control` lines of the controllers on track `track`'s
+/// parameters, or the shared ones.
+fn write_controls(s: &mut String, controls: &[Control], track: Option<u8>, kind: InstrumentKind) {
+    for c in controls.iter().filter(|c| c.track == track) {
+        if let Some(id) = lane_id(c.target, kind) {
+            let _ = writeln!(s, "control {} {} {id}", c.channel + 1, c.controller);
+        }
+    }
+}
+
+/// Reads a `control` line's fields: the channel, the controller and the
+/// parameter's id, which `find` looks up.
+fn parse_control(
+    rest: &str,
+    track: Option<u8>,
+    others: &[Control],
+    find: impl Fn(&str) -> Result<LaneTarget, String>,
+) -> Result<Control, String> {
+    let f = fields(rest, 3);
+    let [channel, controller, id] = f[..] else {
+        return Err("expected 'control <channel> <controller> <parameter>'".into());
+    };
+    let (channel, controller): (u8, u8) = (parse_num(channel)?, parse_num(controller)?);
+    if !(1..=16).contains(&channel) {
+        return Err("a MIDI channel is 1 to 16".into());
+    }
+    if !crate::midi::moves_parameters(controller) {
+        return Err(format!("controller {controller} is not one that moves a parameter"));
+    }
+    let c = Control { channel: channel - 1, controller, track, target: find(id)? };
+    if c.target.is_global() && track.is_some() {
+        return Err(format!("'{id}' is shared by the project: its controller comes before the tracks"));
+    }
+    if !c.target.is_global() && track.is_none() {
+        return Err(format!("'{id}' is a track's: its controller comes in the track"));
+    }
+    if others.iter().any(|o| (o.channel, o.controller) == (c.channel, c.controller)) {
+        return Err(format!("controller {controller} on channel {channel} given twice"));
+    }
+    if others.iter().any(|o| (o.track, o.target) == (c.track, c.target)) {
+        return Err(format!("two controllers for '{id}'"));
+    }
+    Ok(c)
+}
+
+/// The parameter lane id `id` names ([`lane_id`]) from a track of `kind`
+/// with chain `chain`, in `p` as read so far, for a file of format `ver`.
+fn find_target(id: &str, kind: InstrumentKind, chain: &ChainData, p: &Project, ver: u32) -> Result<LaneTarget, String> {
+    let count = track_param_count(kind) as u8;
+    let mix = if ver >= 9 { 0..MIX_PARAMS.len() as u8 } else { 0..0 };
+    let groups = if ver >= 15 { 0..p.groups.len() as u8 } else { 0..0 };
+    let group_targets =
+        groups.flat_map(|group| (0..2 + GROUP_PARAMS as u8).map(move |index| LaneTarget::Group { group, index }));
+    let slots = slot_targets(chain, |slot, kind, index| LaneTarget::Slot { slot, kind, index });
+    let group_slots = p.groups.iter().enumerate().flat_map(|(g, gd)| {
+        slot_targets(&gd.chain, move |slot, kind, index| LaneTarget::GroupSlot { group: g as u8, slot, kind, index })
+    });
+    let master_slots = slot_targets(&p.master_chain, |slot, kind, index| LaneTarget::MasterSlot { slot, kind, index });
+    let plugin = if ver >= 17 { plugin_lane_target(id, kind, chain, p) } else { None };
+    let target = match plugin {
+        Some(x) => Some(x?),
+        None => None,
+    };
+    target
+        .into_iter()
+        .chain(
+            (0..2 + count)
+                .filter(|&x| x < 2 || track_param_since(kind, usize::from(x - 2)) <= ver)
+                .map(LaneTarget::Track),
+        )
+        .chain(mix.map(LaneTarget::Mix))
+        .chain(group_targets)
+        .chain(slots)
+        .chain(group_slots)
+        .chain(master_slots)
+        .find(|&x| lane_id(x, kind).is_some_and(|s| s == id))
+        .ok_or_else(|| format!("unknown parameter '{id}' for {}", kind.id()))
 }
 
 /// The plugin parameter lane id `id` names ([`lane_id`]) from a track of
@@ -5024,6 +5209,92 @@ pattern_division A 1/8
             Err("is a take the project keeps".into())
         );
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn controllers_are_saved_with_the_project() {
+        let text = "tinvo 23\nmaster_insert 1 eq\n\ngroup G\ninsert 2 drive\nend\n\n\
+                    control 1 20 reverb_decay\ncontrol 1 21 master.insert1.bypass\ncontrol 2 20 group1.volume\n\n\
+                    track synth\ninsert 0 chorus\ncontrol 1 74 cutoff\ncontrol 16 119 insert0.bypass\nend\n";
+        let p = Project::from_text(text).unwrap();
+        let at: Vec<_> = p.controls.iter().map(|c| (c.channel, c.controller, c.track)).collect();
+        assert_eq!(at, [(0, 20, None), (0, 21, None), (0, 74, Some(0)), (1, 20, None), (15, 119, Some(0))]);
+        let saved = p.to_text();
+        assert_eq!(Project::from_text(&saved).unwrap(), p, "{saved}");
+        // Without any, a file has no trace of them.
+        assert!(!Project::demo().to_text().contains("control"));
+        let wrong = [
+            ("tinvo 23", "tinvo 22", "unknown key"),
+            ("control 1 20 reverb_decay", "control 0 20 reverb_decay", "1 to 16"),
+            ("control 1 20 reverb_decay", "control 1 64 reverb_decay", "not one that moves"),
+            ("control 1 20 reverb_decay", "control 1 128 reverb_decay", "not one that moves"),
+            ("control 1 20 reverb_decay", "control 1 20 cutoff", "unknown parameter"),
+            ("control 1 20 reverb_decay", "control 1 20 volume", "is a track's"),
+            ("control 1 20 reverb_decay", "control 1 74 reverb_decay", "given twice"),
+            ("control 1 20 reverb_decay", "control 1 20 group1.volume", "two controllers"),
+            ("control 1 74 cutoff", "control 1 74 reverb_decay", "shared by the project"),
+            ("control 1 74 cutoff", "control 1 74 insert3.bypass", "unknown parameter"),
+            ("control 1 74 cutoff", "control 1 74 cutoff\ninsert 1 eq", "come before"),
+        ];
+        for (from, to, why) in wrong {
+            assert!(text.contains(from));
+            let e = Project::from_text(&text.replacen(from, to, 1)).unwrap_err();
+            assert!(e.message.contains(why), "{to}: {e:?}");
+        }
+    }
+
+    #[test]
+    fn controllers_follow_their_parameters_through_edits() {
+        let text = "tinvo 23\nmaster_insert 1 eq\n\ngroup G\ninsert 0 drive\nend\n\ngroup H\nend\n\n\
+                    control 1 1 reverb_decay\ncontrol 1 2 master.insert1.bypass\ncontrol 1 3 group1.volume\n\
+                    control 1 4 group1.insert0.bypass\ncontrol 1 5 group2.pan\n\n\
+                    track kick\nend\n\ntrack synth\ninsert 0 chorus\ncontrol 1 6 cutoff\ncontrol 1 7 insert0.bypass\nend\n"
+            .replace("control 1 1 ", "control 1 8 ");
+        let p = Project::from_text(&text).unwrap();
+        let names = |p: &Project| -> Vec<(u8, Option<u8>, String)> {
+            for c in &p.controls {
+                p.check_control(c).unwrap();
+            }
+            let kind = |c: &Control| c.track.map_or(InstrumentKind::Kick, |t| p.tracks[usize::from(t)].kind);
+            p.controls.iter().map(|c| (c.controller, c.track, lane_id(c.target, kind(c)).unwrap())).collect()
+        };
+        let after = |edits: &[Edit]| {
+            let mut p = p.clone();
+            for &e in edits {
+                p.apply(e).unwrap();
+            }
+            names(&p)
+        };
+        let has = |v: &[(u8, Option<u8>, String)], n: u8, track: Option<u8>, id: &str| {
+            assert!(v.contains(&(n, track, id.to_string())), "{n} {id}: {v:?}");
+        };
+        let v = after(&[Edit::InsertTrack { index: 0, kind: InstrumentKind::Snare }]);
+        has(&v, 6, Some(2), "cutoff");
+        has(&v, 7, Some(2), "insert0.bypass");
+        has(&v, 8, None, "reverb_decay");
+        let v = after(&[Edit::RemoveTrack(0)]);
+        has(&v, 6, Some(0), "cutoff");
+        assert_eq!(after(&[Edit::RemoveTrack(1)]).iter().map(|c| c.0).collect::<Vec<_>>(), [2, 3, 4, 5, 8]);
+        let v = after(&[Edit::InsertGroup(0)]);
+        has(&v, 3, None, "group2.volume");
+        has(&v, 4, None, "group2.insert0.bypass");
+        has(&v, 5, None, "group3.pan");
+        let v = after(&[Edit::RemoveGroup(0)]);
+        assert_eq!(v.iter().map(|c| c.0).collect::<Vec<_>>(), [2, 5, 6, 7, 8]);
+        has(&v, 5, None, "group1.pan");
+        let v = after(&[
+            Edit::SwapSlots { chain: ChainId::Track(1), a: 0, b: 3 },
+            Edit::SwapSlots { chain: ChainId::Master, a: 2, b: 1 },
+        ]);
+        has(&v, 7, Some(1), "insert3.bypass");
+        has(&v, 2, None, "master.insert2.bypass");
+        has(&v, 4, None, "group1.insert0.bypass");
+        // An effect replaced or removed takes its own, and no other's.
+        let slot = |kind| Edit::SetSlot { chain: ChainId::Group(0), slot: 0, kind };
+        for kind in [None, Some(EffectKind::Reverb)] {
+            let v = after(&[slot(kind)]);
+            assert_eq!(v.iter().map(|c| c.0).collect::<Vec<_>>(), [2, 3, 5, 6, 7, 8]);
+        }
     }
 
     #[test]
