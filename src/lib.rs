@@ -61,6 +61,7 @@ pub mod settings;
 pub mod sfz;
 pub mod slice;
 pub mod smf;
+pub mod sounds;
 pub mod stream;
 pub mod strip;
 pub mod theme;

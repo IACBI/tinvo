@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tinvo::app::{App, EngineLink, Focus, Mode as EditorMode, Page, PluginFor, PluginPicker};
+use tinvo::app::{App, EngineLink, Focus, Mode as EditorMode, Page, PluginFor, PluginPicker, PromptKind};
 use tinvo::clap::ffi::{
     CLAP_PARAM_CLEAR_ALL, CLAP_PARAM_CLEAR_AUTOMATIONS, CLAP_PARAM_IS_STEPPED, CLAP_PARAM_REQUIRES_PROCESS,
     CLAP_PARAM_RESCAN_INFO, CLAP_PARAM_RESCAN_VALUES, CLAP_POSIX_FD_READ, CLAP_POSIX_FD_WRITE, CLAP_WINDOW_API_COCOA,
@@ -4606,6 +4606,146 @@ fn the_editor_keeps_each_plugin_s_state() {
     ed.app.export_to(&dir.join("failed.wav"));
     let said = ed.app.status_text().unwrap().to_string();
     assert!(said.ends_with(" could not save its state, so it played as last saved"), "{said}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_sound_carries_its_plugins_as_they_play() {
+    let dir = temp_dir("editor-sound");
+    let mut host = PluginHost::new();
+    let file = install(&dir, "own");
+    let slot = |track| PluginPlace::Slot(ChainId::Track(track), 0);
+    let gain = Some(EffectKind::Plugin(gain_ref()));
+    let mut p = Project::new();
+    p.apply(Edit::AddTrack(InstrumentKind::Plugin(sine_ref()))).unwrap();
+    p.apply(Edit::SetSlot { chain: ChainId::Track(0), slot: 0, kind: gain }).unwrap();
+    p.apply(Edit::AddTrack(InstrumentKind::Kick)).unwrap();
+    p.apply(Edit::AddTrack(InstrumentKind::Synth)).unwrap();
+    p.apply(Edit::SetSlot { chain: ChainId::Track(2), slot: 0, kind: gain }).unwrap();
+    let mut ed = Editor::new(&dir, "sound", p);
+    ed.pump();
+    let set_now = |ed: &mut Editor, place, value, serial| {
+        ed.engine.handle(EngineCommand::SetPluginParam { place, plugin: gain_ref(), id: 10, value, serial });
+        render(&mut ed.engine, 256, 64);
+    };
+    set_now(&mut ed, slot(0), 0.25, 1);
+    let sound = dir.join("Sine.tvs");
+    let typed = sound.display().to_string();
+    ed.app.mode = EditorMode::Prompt(PromptKind::SaveSound, typed.clone());
+    ed.key(Key::Enter);
+    let saved = Project::load(&sound).unwrap();
+    assert_eq!(gain_in(&mut host, &file, saved.plugin_state(slot(0)).unwrap()), Some(0.25), "as it plays now");
+    // Onto the kick: fresh instances there, the other tracks' left alone.
+    set_now(&mut ed, slot(2), 0.6, 2);
+    ed.app.track = 1;
+    ed.app.mode = EditorMode::Prompt(PromptKind::LoadSound, typed.clone());
+    ed.key(Key::Enter);
+    assert_eq!(ed.app.project.tracks[1].kind, InstrumentKind::Plugin(sine_ref()));
+    assert_eq!(ed.pump(), ["set_plugin", "set_slot_plugin"], "{:?}", ed.app.status_text());
+    let kept = |ed: &mut Editor, host: &mut PluginHost, track| {
+        ed.app.save_to(dir.join("song.tvo"));
+        let p = Project::load(&dir.join("song.tvo")).unwrap();
+        gain_in(host, &file, p.plugin_state(slot(track)).unwrap())
+    };
+    assert_eq!([0, 1, 2].map(|t| kept(&mut ed, &mut host, t)), [Some(0.25), Some(0.25), Some(0.6)]);
+    // Loaded over its own plugin, moved since, it is as saved; undo gives
+    // back what the plugin held.
+    set_now(&mut ed, slot(1), 0.9, 3);
+    ed.app.mode = EditorMode::Prompt(PromptKind::LoadSound, typed);
+    ed.key(Key::Enter);
+    ed.pump();
+    assert_eq!(kept(&mut ed, &mut host, 1), Some(0.25));
+    ed.key(Key::Char('u'));
+    ed.pump();
+    assert_eq!(kept(&mut ed, &mut host, 1), Some(0.9));
+    ed.key(Key::Char('u'));
+    assert_eq!(ed.app.project.tracks[1].kind, InstrumentKind::Kick);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_sound_has_a_plugin_s_value_whatever_its_lane_plays() {
+    let dir = temp_dir("editor-sound-lane");
+    let chain = |t| ChainId::Track(t);
+    let target = LaneTarget::Plugin { at: PluginAt::Slot(0), plugin: gain_ref(), id: 10 };
+    let mut p = Project::new();
+    for t in 0..2 {
+        p.apply(Edit::AddTrack(InstrumentKind::Synth)).unwrap();
+        p.apply(Edit::SetSlot { chain: chain(t), slot: 0, kind: Some(EffectKind::Plugin(gain_ref())) }).unwrap();
+        p.apply(Edit::SetLane { track: t, lane: 0, target: Some(target), ramp: false }).unwrap();
+    }
+    p.apply(Edit::SetLaneBase { track: 0, lane: 0, value: Some(0.75) }).unwrap();
+    p.apply(Edit::SetLaneBase { track: 1, lane: 0, value: Some(0.5) }).unwrap();
+    p.apply(Edit::SetPoint { track: 0, lane: 0, pattern: 0, step: 0, value: Some(0.125) }).unwrap();
+    p.apply(Edit::AddTrack(InstrumentKind::Synth)).unwrap();
+    let mut ed = Editor::new(&dir, "lane", p);
+    ed.pump();
+    // Saved while the point plays, the sound still has the panel's value.
+    ed.engine.handle(EngineCommand::Play);
+    render(&mut ed.engine, 4096, 64);
+    let place = |t| PluginPlace::Slot(chain(t), 0);
+    let mut host = PluginHost::new();
+    let file = install(&dir, "own");
+    let sound = dir.join("Gain.tvs");
+    let typed = sound.display().to_string();
+    ed.app.mode = EditorMode::Prompt(PromptKind::SaveSound, typed.clone());
+    ed.key(Key::Enter);
+    let saved = Project::load(&sound).unwrap();
+    assert_eq!(gain_in(&mut host, &file, saved.plugin_state(place(0)).unwrap()), Some(0.125), "the point's");
+    assert_eq!(saved.tracks[0].lanes[0].base, Some(0.75));
+    assert!(saved.tracks[0].lanes[0].points.iter().flatten().all(Option::is_none));
+    ed.engine.handle(EngineCommand::Stop);
+    // Onto a track with a lane there, which takes the sound's value and not
+    // its own old one; and onto one without, whose plugin gets it.
+    let load = |ed: &mut Editor, track, typed: &str| {
+        ed.app.track = track;
+        ed.app.mode = EditorMode::Prompt(PromptKind::LoadSound, typed.into());
+        ed.key(Key::Enter);
+        ed.pump();
+        render(&mut ed.engine, 256, 64);
+    };
+    load(&mut ed, 1, &typed);
+    assert_eq!(ed.app.project.tracks[1].lanes[0].base, Some(0.75), "{:?}", ed.app.status_text());
+    load(&mut ed, 2, &typed);
+    assert!(ed.app.project.tracks[2].lanes.iter().all(|l| l.target.is_none()));
+    let song = dir.join("song.tvo");
+    ed.app.save_to(song.clone());
+    let p = Project::load(&song).unwrap();
+    assert_eq!(gain_in(&mut host, &file, p.plugin_state(place(2)).unwrap()), Some(0.75));
+    // Loaded with no engine, it gets it from the one that comes, also
+    // undone and done again meanwhile.
+    for again in [false, true] {
+        ed.app.track = 2;
+        ed.app.mode = EditorMode::Prompt(PromptKind::LoadSound, typed.clone());
+        ed.lose_device();
+        ed.key(Key::Enter);
+        if again {
+            ed.key(Key::Char('u'));
+            ed.key(Key::Char('U'));
+        }
+        ed.reconnect();
+        ed.pump();
+        render(&mut ed.engine, 256, 64);
+        ed.app.save_to(song.clone());
+        let p = Project::load(&song).unwrap();
+        assert_eq!(gain_in(&mut host, &file, p.plugin_state(place(2)).unwrap()), Some(0.75), "again: {again}");
+    }
+    // From a track with no lane, the plugin's own value is the lane's.
+    let set = EngineCommand::SetPluginParam { place: place(2), plugin: gain_ref(), id: 10, value: 0.25, serial: 9 };
+    ed.engine.handle(set);
+    render(&mut ed.engine, 256, 64);
+    ed.app.track = 2;
+    ed.app.mode = EditorMode::Prompt(PromptKind::SaveSound, dir.join("Quarter").display().to_string());
+    ed.key(Key::Enter);
+    let before = ed.app.project.tracks[1].lanes.clone();
+    load(&mut ed, 1, &dir.join("Quarter").display().to_string());
+    assert_eq!(ed.app.project.tracks[1].lanes[0].base, Some(0.25), "{:?}", ed.app.status_text());
+    ed.key(Key::Char('u'));
+    ed.pump();
+    assert_eq!(ed.app.project.tracks[1].lanes, before);
+    ed.key(Key::Char('U'));
+    ed.pump();
+    assert_eq!(ed.app.project.tracks[1].lanes[0].base, Some(0.25));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

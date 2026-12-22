@@ -491,6 +491,9 @@ pub enum EditError {
     /// An audio track plays clips: it has no steps, parts, MIDI channel or
     /// MIDI output.
     AudioTrack(u8),
+    /// The sound is an audio track's and the track is not one, or the other
+    /// way round.
+    OtherSound(u8),
 }
 
 impl fmt::Display for EditError {
@@ -523,6 +526,11 @@ impl fmt::Display for EditError {
             EditError::AudioTrack(t) => {
                 write!(f, "track {} is an audio track, which plays clips, not notes", u32::from(*t) + 1)
             }
+            EditError::OtherSound(t) => write!(
+                f,
+                "one of track {} and the sound is an audio track's, which plays clips, and the other plays notes",
+                u32::from(*t) + 1
+            ),
         }
     }
 }
@@ -1358,6 +1366,115 @@ impl Project {
     /// The marker called `name`, if any.
     pub fn find_marker(&self, name: &str) -> Option<&Marker> {
         self.markers.iter().find(|m| m.name == name)
+    }
+
+    /// Track `track`'s sound by itself: a project of that one track, with its
+    /// name, instrument and its files, strip and inserts, and nothing it
+    /// plays, nor where it sits in the mix. A plugin's parameter that a
+    /// lane plays has its value apart from the points in the lane's base,
+    /// so that lane comes along, empty: the plugin's own state holds
+    /// whatever point it was saved at.
+    pub fn sound(&self, track: u8) -> Result<Project, EditError> {
+        let t = self.track(track)?;
+        let mut lanes = std::array::from_fn(|_| LaneData::new(None, false));
+        for (to, l) in lanes.iter_mut().zip(&t.lanes) {
+            if l.base.is_some() && l.target.is_some_and(|x| !x.is_global()) {
+                *to = LaneData { base: l.base, ..LaneData::new(l.target, false) };
+            }
+        }
+        let mut p = Project::new();
+        p.tracks.push(TrackData {
+            name: t.name.clone(),
+            params: t.params.clone(),
+            sample: t.sample.clone(),
+            zones: Arc::clone(&t.zones),
+            chain: t.chain.clone(),
+            state: t.state.clone(),
+            lanes,
+            ..TrackData::new(t.kind)
+        });
+        Ok(p)
+    }
+
+    /// The project with track `track` playing `sound`, another project's
+    /// track, in place of its own instrument, strip and inserts. Its notes,
+    /// clips, volume, pan and place in the mix stay, and so do the lanes and
+    /// controllers whose parameters the new sound has, by name; also how
+    /// many it has not, which go. A track still named after its instrument
+    /// takes the sound's name. A lane kept on a plugin of the track's own has
+    /// the sound's base for it, or none, not the value the track had.
+    ///
+    /// The edits that make it are [`Project::replace_track`]'s.
+    pub fn with_sound(&self, track: u8, sound: &TrackData) -> Result<(Project, usize), EditError> {
+        let old = self.track(track)?;
+        if old.kind.plays_notes() != sound.kind.plays_notes() {
+            return Err(EditError::OtherSound(track));
+        }
+        let used = |c: &ChainData| c.iter().flatten().count();
+        if self.insert_count() - used(&old.chain) + used(&sound.chain) > MAX_INSERTS {
+            return Err(EditError::TooManyInserts);
+        }
+        let mut next = self.clone();
+        let t = &mut next.tracks[usize::from(track)];
+        if t.name == TrackData::new(old.kind).name {
+            t.name.clone_from(&sound.name);
+        }
+        t.kind = sound.kind;
+        t.params.clone_from(&sound.params);
+        t.sample.clone_from(&sound.sample);
+        t.zones = Arc::clone(&sound.zones);
+        t.chain.clone_from(&sound.chain);
+        t.state.clone_from(&sound.state);
+        let lanes = std::mem::replace(&mut t.lanes, std::array::from_fn(|_| LaneData::new(None, false)));
+        // A track's own parameter, by its id: instruments number theirs
+        // each their way.
+        let there = |p: &Project, x: LaneTarget| {
+            let x = match x {
+                LaneTarget::Track(i @ 2..) => {
+                    let id = track_param(old.kind, usize::from(i) - 2)?.id;
+                    let i = (0..track_param_count(sound.kind))
+                        .find(|&i| track_param(sound.kind, i).is_some_and(|s| s.id == id))?;
+                    LaneTarget::Track(2 + i as u8)
+                }
+                x => x,
+            };
+            p.check_target(track, sound.kind, x).is_ok().then_some(x)
+        };
+        let mut lost = 0;
+        for (k, mut l) in lanes.into_iter().enumerate() {
+            let Some(x) = l.target else { continue };
+            l.target = there(&next, x);
+            if l.target.is_none() {
+                lost += 1;
+                continue;
+            }
+            if !x.is_global() {
+                l.base = sound.lanes.iter().find(|s| s.target == l.target).and_then(|s| s.base);
+            }
+            if let Some(spec) = l.target.and_then(|x| x.spec(sound.kind)) {
+                for v in l.points.iter_mut().flatten().flatten() {
+                    *v = spec.clamp(*v);
+                }
+            }
+            next.tracks[usize::from(track)].lanes[k] = l;
+        }
+        let kept = self.controls.iter().filter_map(|c| {
+            let target = if c.track == Some(track) { there(&next, c.target) } else { Some(c.target) };
+            target.map(|target| Control { target, ..*c })
+        });
+        let kept: Vec<Control> = kept.collect();
+        lost += self.controls.len() - kept.len();
+        next.controls = kept;
+        Ok((next, lost))
+    }
+
+    /// The edits that put track `track` as this project has it in place of
+    /// the one there, but for what edits do not carry.
+    pub fn replace_track(&self, track: u8) -> Result<Vec<Edit>, EditError> {
+        let t = self.track(track)?;
+        let mut e = vec![Edit::RemoveTrack(track), Edit::InsertTrack { index: track, kind: t.kind }];
+        push_track_state(&mut e, track, t);
+        Ok(e)
     }
 
     /// Whether `c`'s parameter is there, and one its controller may move.
@@ -5209,6 +5326,65 @@ pattern_division A 1/8
             Err("is a take the project keeps".into())
         );
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_track_takes_a_sound_and_keeps_what_it_plays() {
+        let text = "tinvo 23\nsong A A\n\ngroup G\nend\n\ncontrol 1 30 reverb_decay\n\n\
+                    track synth\nname Lead\ngain_db -3\npan 0.5\ngroup 1\nparts A -\ninsert 0 chorus\n\
+                    control 1 20 volume\ncontrol 1 21 osc1_wave\ncontrol 1 22 insert0.bypass\n\
+                    lane 0 send_reverb hold\nlane 1 osc1_wave hold\nlane 2 insert0.bypass hold\nlane 3 group1.pan ramp\n\
+                    step 3 60 100 1 100 1 0 -\npoint 0 0 -12\npoint 1 0 1\npoint 3 0 0.25\nend\n\n\
+                    track kick\ncontrol 1 23 volume\nend\n";
+        let p = Project::from_text(text).unwrap();
+        let mut q = Project::from_text(
+            "tinvo 23\n\ntrack fm\nname Bell\ngain_db 6\ninsert 1 drive\nstep 0 40 1 1 100 1 0 -\nend\n",
+        )
+        .unwrap();
+        q.tracks[0].params[0] = InstrumentKind::Fm.params()[0].max;
+        // By itself a sound has nothing to play and no place in a mix.
+        let sound = q.sound(0).unwrap();
+        assert_eq!((sound.tracks.len(), sound.tracks[0].gain_db), (1, 0.0));
+        assert!(sound.tracks[0].steps.iter().flatten().all(Option::is_none));
+        assert_eq!(Project::from_text(&sound.to_text()).unwrap(), sound);
+
+        let (next, lost) = p.with_sound(0, &sound.tracks[0]).unwrap();
+        let (t, old) = (&next.tracks[0], &p.tracks[0]);
+        assert_eq!((t.kind, &t.params, &t.chain), (InstrumentKind::Fm, &q.tracks[0].params, &q.tracks[0].chain));
+        assert_eq!((&*t.name, t.gain_db, t.pan, t.group), ("Lead", old.gain_db, old.pan, old.group));
+        assert_eq!((&t.steps, &t.parts), (&old.steps, &old.parts));
+        // The reverb send has another number there and is still the send;
+        // the synth's wave and its chorus are gone, with their knobs.
+        let ids: Vec<_> = t.lanes.iter().map(|l| l.target.and_then(|x| lane_id(x, t.kind))).collect();
+        assert_eq!(ids, [Some("send_reverb".into()), None, None, Some("group1.pan".into())]);
+        assert_eq!((t.lanes[0].points[0][0], t.lanes[3].points[0][0]), (Some(-12.0), Some(0.25)));
+        assert_eq!(next.controls.iter().map(|c| c.controller).collect::<Vec<_>>(), [20, 23, 30]);
+        assert_eq!(lost, 4);
+        assert_eq!(Project::from_text(&next.to_text()).unwrap(), next);
+        // The edits make it, but for the name and the controllers.
+        let mut edited = p.clone();
+        for e in next.replace_track(0).unwrap() {
+            edited.apply(e).unwrap();
+        }
+        edited.tracks[0].name = "Lead".into();
+        edited.controls = next.controls.clone();
+        assert_eq!(edited, next);
+
+        // An unnamed track takes the sound's name.
+        assert_eq!(p.with_sound(1, &sound.tracks[0]).unwrap().0.tracks[1].name, "Bell");
+        // Clips and notes do not mix, and the inserts still have a limit.
+        let audio = TrackData::new(InstrumentKind::Audio);
+        assert_eq!(p.with_sound(0, &audio).unwrap_err(), EditError::OtherSound(0));
+        let mut full = p.clone();
+        for t in 0..8 {
+            full.apply(Edit::AddTrack(InstrumentKind::Kick)).unwrap();
+            for slot in 0..MAX_SLOTS as u8 {
+                let _ = full.apply(Edit::SetSlot { chain: ChainId::Track(2 + t), slot, kind: Some(EffectKind::Eq) });
+            }
+        }
+        assert_eq!(full.insert_count(), MAX_INSERTS);
+        assert_eq!(full.with_sound(1, &sound.tracks[0]).unwrap_err(), EditError::TooManyInserts);
+        assert!(full.with_sound(0, &sound.tracks[0]).is_ok(), "in place of the one there");
     }
 
     #[test]

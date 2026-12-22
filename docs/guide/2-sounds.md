@@ -130,6 +130,12 @@ TINVO hosts CLAP plugins, the open plugin format that Bitwig, u-he, FabFilter, S
 
 Plugins are read in a separate process the first time, so one that crashes while loading is listed as not loaded rather than taking TINVO down; `&` shows what could not play and why. A plugin that crashes while playing does end the session, but the autosave keeps your work.
 
+## Keeping a sound
+
+`$` opens the list of sounds for the selected track. Its first row saves the track's instrument, channel strip and insert effects under a name; the sounds saved so are listed below, for every project. `Enter` on one puts it on the track, which keeps its notes, volume and pan, so you can try one sound after another on the same part; `u` goes back.
+
+Sounds are files ending in `.tvs`, in a `sounds` folder beside the settings file (the list shows where). A name with a folder in it, such as `mine/bass`, saves somewhere else, and the list's second row loads a file from anywhere. A sampler's sound names its WAV files and does not contain them, so keep them where they are, or in the same folder as the sound if you want to move both.
+
 ## Automation
 
 Any parameter on the panel, a plugin's included, can change over the pattern: a filter opening, a delay throw, a fade. Select the parameter in the panel and press `A` to give it a lane. A track has up to four lanes.
