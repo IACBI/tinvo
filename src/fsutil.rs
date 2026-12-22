@@ -70,9 +70,26 @@ pub fn same_file(a: &Path, b: &Path) -> bool {
     same_resolved(&resolved(a), &resolved(b))
 }
 
-/// [`same_file`] for paths already [`resolved`].
+/// [`same_file`] for paths already [`resolved`]. On Unix, two files there
+/// are one if the system says so, as a folder on any system may ignore case.
 pub fn same_resolved(a: &Path, b: &Path) -> bool {
-    if cfg!(any(windows, target_os = "macos")) { same_any_case(a, b) } else { a == b }
+    let named_alike = if cfg!(any(windows, target_os = "macos")) { same_any_case(a, b) } else { a == b };
+    named_alike || same_inode(a, b)
+}
+
+/// Whether `a` and `b` are both there and one file (device and inode).
+#[cfg(unix)]
+fn same_inode(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (std::fs::metadata(a), std::fs::metadata(b)) {
+        (Ok(a), Ok(b)) => (a.dev(), a.ino()) == (b.dev(), b.ino()),
+        _ => false,
+    }
+}
+
+#[cfg(not(unix))]
+fn same_inode(_: &Path, _: &Path) -> bool {
+    false
 }
 
 /// Whether `a` and `b`, [`resolved`], are one path but for case, as
@@ -435,6 +452,27 @@ mod tests {
             assert!(!from.exists());
             std::fs::remove_file(&to).unwrap();
         }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn names_of_one_file_are_one_file_whatever_the_names() {
+        let dir = std::env::temp_dir().join(format!("tinvo-inode-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // As a folder ignoring case gives one file two names; a hard link
+        // does the same on any file system.
+        let (kick, other) = (dir.join("kick.wav"), dir.join("Kick.wav"));
+        std::fs::write(&kick, b"x").unwrap();
+        if std::fs::symlink_metadata(&other).is_err() {
+            std::fs::hard_link(&kick, &other).unwrap();
+        }
+        assert!(same_file(&kick, &other));
+        // Two files, or one not there, are told apart by name.
+        std::fs::write(dir.join("snare.wav"), b"x").unwrap();
+        assert!(!same_file(&kick, &dir.join("snare.wav")));
+        assert!(!same_file(&kick, &dir.join("gone.wav")));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
