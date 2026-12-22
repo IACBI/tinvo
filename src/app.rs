@@ -3604,6 +3604,13 @@ impl App {
         }
     }
 
+    /// Serves what the plugins run on the main thread between the
+    /// terminal's waits (see [`Plugins::serve_main_thread`]).
+    pub fn serve_main_thread(&mut self, ready: &[(i32, u32)], round: u64) {
+        self.bring_home();
+        self.plugins.serve_main_thread(ready, round);
+    }
+
     pub fn tick(&mut self) {
         self.tick_autosave(Instant::now());
         self.tick_recording();
@@ -5400,6 +5407,7 @@ impl App {
             }
             _ => {}
         }
+        self.bring_home();
         let requests = self.plugins.poll();
         self.serve_plugins(requests);
         let live = &self.live;
@@ -5442,6 +5450,34 @@ impl App {
         let dirty = self.live.iter().filter(|l| l.saves).fold(false, |d, l| l.handle.take_state_dirty() | d);
         if dirty {
             self.touch();
+        }
+    }
+
+    /// Saves the state of `instance`, about to be destroyed here, into the
+    /// project for the place it plays: a change the project lacks is an
+    /// unsaved one. One that cannot save keeps the state it had.
+    fn keep_state_of(&mut self, instance: &Instance) {
+        let token = instance.token();
+        let Some(place) = self.live.iter().find(|l| l.saves && l.handle.token() == token).map(|l| l.place) else {
+            return;
+        };
+        let Ok(state) = instance.save_state() else { return };
+        if state.as_deref() != self.project.plugin_state(place).map(|s| &s[..]) {
+            self.project.set_plugin_state(place, state.map(Into::into));
+            self.trim_states();
+            self.touch();
+        }
+    }
+
+    /// Destroys the instances that came home from an engine dropped on
+    /// another thread, once the states of those still playing for a place
+    /// are saved: the device thread drops its engine before the editor
+    /// learns that the device is lost ([`App::audio_failed`]).
+    fn bring_home(&mut self) {
+        let home = self.plugins.take_home();
+        if !home.is_empty() {
+            self.keep_leaving_changes();
+            self.sync_states();
         }
     }
 
@@ -5611,6 +5647,7 @@ impl App {
                     let token = instance.token();
                     let name =
                         self.plugins.plugin_of(token).map_or_else(|| "A plugin".to_string(), |r| self.plugins.name(r));
+                    self.keep_state_of(&instance);
                     // Destroyed here, with its slot left empty.
                     drop(instance);
                     self.plugins.forget(token);
@@ -7711,6 +7748,7 @@ impl App {
                 if replace { (file.finish()?, path.to_path_buf()) } else { file.finish_new_except(named)? };
             Ok((frames, stats, to))
         });
+        self.bring_home();
         self.serve_plugins(asked);
         match result {
             Ok((frames, stats, to)) => {
@@ -10082,7 +10120,7 @@ pub unsafe fn run(
                 return Err("ended by a signal".into());
             }
             term.check_wake(&mut wake).map_err(|e| e.to_string())?;
-            app.plugins.serve_main_thread(&std::mem::take(&mut wake.ready), round);
+            app.serve_main_thread(&std::mem::take(&mut wake.ready), round);
             output.poll(&mut app);
             midi.poll(&mut app);
             midi_out.poll(&mut app);

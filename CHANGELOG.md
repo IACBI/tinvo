@@ -13,6 +13,8 @@ Author: 𝓐.𝓒.𝓑
 - The README links to the guide, gives the Windows download's size as about 4 MB, and links to the documents the downloads do not include on GitHub, so its links work in an unpacked download too. Its Turkish section addresses the reader one way throughout.
 
 ### Fixed
+- A plugin's changes since the last save, such as a knob turned in its window, could be lost when the audio device was lost: the plugin came back with its old settings, and a save wrote them. They are now kept whichever the editor notices first, the device or the plugins coming back from it.
+- A plugin that could not restart lost its changes since the last save: the next save wrote its old settings and said the project was saved. Its settings are now kept, and the project is marked unsaved.
 - After the audio output dropped out for a moment (between about 70 and 290 ms), a MIDI-out track and the MIDI clock could fall silent for minutes, every note judged too late to send. The MIDI output now follows the output's new timing within a few callbacks.
 
 ## [0.31.0] - 2026-12-08

@@ -19,6 +19,9 @@ use std::time::Instant;
 pub struct Plugins {
     /// Their windows, closed before the host goes.
     windows: Windows,
+    /// Instances that came home from an engine dropped on another thread,
+    /// alive until the editor has saved their states ([`Plugins::take_home`]).
+    home: Vec<Instance>,
     host: PluginHost,
     /// How often the descriptors were asked for (see `fds`).
     fd_round: u64,
@@ -55,6 +58,7 @@ impl Plugins {
     pub fn new() -> Self {
         Self {
             windows: Windows::new(),
+            home: Vec::new(),
             host: PluginHost::new(),
             fd_round: 0,
             catalog: None,
@@ -189,10 +193,19 @@ impl Plugins {
         Ok(instance)
     }
 
-    /// What the instances asked for since the last call, after destroying
-    /// those that came home ([`PluginHost::poll`]).
+    /// What the instances asked for since the last call ([`PluginHost::poll`]).
+    /// Those that came home are kept alive for [`Plugins::take_home`].
     pub fn poll(&mut self) -> Vec<Request> {
-        self.host.poll()
+        self.home.extend(self.host.take_home());
+        self.host.serve()
+    }
+
+    /// The instances that came home from an engine dropped on another
+    /// thread since the last call: alive, so their states can still be
+    /// saved, and destroyed when dropped.
+    pub fn take_home(&mut self) -> Vec<Instance> {
+        self.home.extend(self.host.take_home());
+        std::mem::take(&mut self.home)
     }
 
     /// How long the main loop may wait at most for the windows' sake (see
@@ -264,7 +277,9 @@ impl Plugins {
         let ready = if round == self.fd_round { ready } else { &[] };
         // Exports serve them often, within one time round the main loop.
         let _pool = crate::clap::window::Pool::push();
-        self.host.dispatch(Instant::now(), ready);
+        // Those that came home are kept for `take_home`, as `poll` keeps them.
+        self.home.extend(self.host.take_home());
+        self.host.serve_due(Instant::now(), ready);
         self.windows.pump();
     }
 

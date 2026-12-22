@@ -821,8 +821,13 @@ impl PluginHost {
     /// made since for a descriptor that took its number.
     pub fn dispatch(&mut self, now: Instant, ready: &[(i32, u32)]) {
         // Instances come home first: they are no longer to be called.
-        let home = lock(&self.inbox).as_mut().map(std::mem::take);
-        drop(home);
+        drop(self.take_home());
+        self.serve_due(now, ready);
+    }
+
+    /// [`PluginHost::dispatch`] without destroying the instances that came
+    /// home ([`PluginHost::take_home`]).
+    pub fn serve_due(&mut self, now: Instant, ready: &[(i32, u32)]) {
         let live: Vec<Arc<HostData>> = self.live.iter().filter_map(Weak::upgrade).collect();
         for h in &live {
             let due: Vec<ClapId> = {
