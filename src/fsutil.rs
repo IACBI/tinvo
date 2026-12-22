@@ -182,6 +182,22 @@ fn link_target(path: &Path) -> io::Result<PathBuf> {
     Err(io::Error::other(format!("{}: too many levels of symbolic links", shown(path))))
 }
 
+/// The file `path` stands for: where its symbolic links lead, or `path` as
+/// it is. What goes beside a project or by its folder (its lock, its
+/// autosave, its samples' paths) goes by this, as a save writes there.
+pub fn through_links(path: &Path) -> PathBuf {
+    match link_target(path) {
+        Ok(to) if to != path => match (to.parent().map(std::fs::canonicalize), to.file_name()) {
+            // Without the `..` a link's target may hold, by which paths in
+            // its folder would not be seen as there. Windows' own form of
+            // a path takes them out, and its canonical one is not a user's.
+            (Some(Ok(dir)), Some(name)) if cfg!(unix) => dir.join(name),
+            _ => to,
+        },
+        _ => path.to_path_buf(),
+    }
+}
+
 /// Replaces `path` with `bytes` atomically. Through a symbolic link, the
 /// file it leads to is replaced and the link stays; on Unix the file keeps
 /// its permissions.
@@ -304,7 +320,7 @@ pub fn read_text(path: &Path, max: u64) -> io::Result<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -379,7 +395,7 @@ mod tests {
 
     /// Makes `link` a symbolic link to the file `to`, or says why it cannot
     /// (Windows allows it only in developer mode or to an administrator).
-    fn symlink_file(to: &Path, link: &Path) -> io::Result<()> {
+    pub(crate) fn symlink_file(to: &Path, link: &Path) -> io::Result<()> {
         #[cfg(unix)]
         return std::os::unix::fs::symlink(to, link);
         #[cfg(windows)]

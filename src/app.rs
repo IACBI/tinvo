@@ -1662,7 +1662,7 @@ impl App {
     /// Where the audio files the editor makes go: beside the project, or
     /// in the working folder the session started in.
     fn audio_folder(&self) -> PathBuf {
-        match self.path.as_ref().and_then(|p| p.parent()) {
+        match self.path.as_ref().map(|p| crate::fsutil::through_links(p)).as_ref().and_then(|p| p.parent()) {
             Some(d) if !d.as_os_str().is_empty() => d.to_path_buf(),
             _ => self.home.clone(),
         }

@@ -53,10 +53,11 @@ pub fn untitled_in(dir: &Path, slot: u32) -> PathBuf {
 }
 
 /// The autosave file for a project at `project` (`None`: never saved, the
-/// first untitled session's).
+/// first untitled session's), beside the file a symbolic link leads to.
 pub fn path_for(project: Option<&Path>) -> Option<PathBuf> {
     match project {
         Some(p) => {
+            let p = crate::fsutil::through_links(p);
             let mut name = p.file_name()?.to_owned();
             name.push(SUFFIX);
             Some(p.with_file_name(name))
