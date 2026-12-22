@@ -4712,6 +4712,24 @@ fn a_sound_has_a_plugin_s_value_whatever_its_lane_plays() {
     ed.app.save_to(song.clone());
     let p = Project::load(&song).unwrap();
     assert_eq!(gain_in(&mut host, &file, p.plugin_state(place(2)).unwrap()), Some(0.75));
+    // Loaded with no engine, it gets it from the one that comes, also
+    // undone and done again meanwhile.
+    for again in [false, true] {
+        ed.app.track = 2;
+        ed.app.mode = EditorMode::Prompt(PromptKind::LoadSound, typed.clone());
+        ed.lose_device();
+        ed.key(Key::Enter);
+        if again {
+            ed.key(Key::Char('u'));
+            ed.key(Key::Char('U'));
+        }
+        ed.reconnect();
+        ed.pump();
+        render(&mut ed.engine, 256, 64);
+        ed.app.save_to(song.clone());
+        let p = Project::load(&song).unwrap();
+        assert_eq!(gain_in(&mut host, &file, p.plugin_state(place(2)).unwrap()), Some(0.75), "again: {again}");
+    }
     // From a track with no lane, the plugin's own value is the lane's.
     let set = EngineCommand::SetPluginParam { place: place(2), plugin: gain_ref(), id: 10, value: 0.25, serial: 9 };
     ed.engine.handle(set);

@@ -359,8 +359,8 @@ fn files_of(project: &Project) -> Vec<String> {
 }
 
 /// What lives outside the [`Edit`] stream: each track's name and samples,
-/// each group's name, the song's markers and controllers and the plugins'
-/// states.
+/// each group's name, the song's markers and controllers, the plugins'
+/// states and the values they had yet to get.
 #[derive(Clone, Debug, PartialEq)]
 struct Meta {
     tracks: Vec<TrackMeta>,
@@ -368,6 +368,8 @@ struct Meta {
     markers: Vec<Marker>,
     states: Vec<(PluginPlace, Arc<[u8]>)>,
     controls: Vec<Control>,
+    /// As [`App::carried`], which no state has yet.
+    values: Vec<(PluginPlace, PluginRef, u32, f64)>,
 }
 
 impl Meta {
@@ -387,6 +389,7 @@ impl Meta {
             groups: project.groups.iter().map(|g| g.name.clone()).collect(),
             markers: project.markers.clone(),
             controls: project.controls.clone(),
+            values: Vec::new(),
             states: project
                 .plugin_places()
                 .into_iter()
@@ -1717,12 +1720,13 @@ impl App {
         // whose states the new start from, and the values they had yet to
         // get.
         self.sync_states();
-        let (live, plugins) = (&self.live, &self.plugins);
-        let carried = self.pending.iter().filter_map(|p| {
-            let place = live.iter().find(|l| l.handle.token() == p.token)?.place;
-            Some((place, plugins.plugin_of(p.token)?, p.id, p.value))
-        });
-        self.carried = carried.collect();
+        // Those carried already were set with no engine to get them.
+        for p in &self.pending {
+            let Some(l) = self.live.iter().find(|l| l.handle.token() == p.token) else { continue };
+            let Some(plugin) = self.plugins.plugin_of(p.token) else { continue };
+            self.carried.retain(|c| (c.0, c.1, c.2) != (l.place, plugin, p.id));
+            self.carried.push((l.place, plugin, p.id, p.value));
+        }
         self.live.clear();
         self.pending.clear();
         self.late = false;
@@ -2835,7 +2839,7 @@ impl App {
     }
 
     fn meta(&self) -> Meta {
-        Meta::of(&self.project)
+        Meta { values: self.carried.clone(), ..Meta::of(&self.project) }
     }
 
     /// Saves every playing plugin's state into the project, for a save,
@@ -2919,12 +2923,19 @@ impl App {
             self.sync_states();
             now.states = self.meta().states;
         }
+        now.values.clone_from(&self.carried);
         self.created = Some(Vec::new());
         for &e in edits {
             self.apply_raw(e);
         }
+        // The engine moves off a live track removed last, though the one
+        // that comes back in its place is still selected here.
+        if edits.iter().any(|e| matches!(e, Edit::RemoveTrack(_))) {
+            self.live_track_sent = None;
+        }
         self.restore_meta(meta);
         for (place, plugin) in self.created.take().unwrap_or_default() {
+            self.carried.extend(meta.values.iter().filter(|v| v.0 == place && v.1 == plugin));
             let state = meta.states.iter().find(|(p, _)| *p == place).map(|(_, s)| Arc::clone(s));
             self.project.set_plugin_state(place, state);
             self.attach_place(place, plugin);
@@ -5759,6 +5770,9 @@ impl App {
                 // For every instance of the plugin: the history's places are
                 // its own, not today's.
                 let gone = |c: &mut Change| {
+                    for m in [&mut c.meta_before, &mut c.meta_after] {
+                        m.values.retain(|v| v.1 != plugin || v.2 != id);
+                    }
                     if !c.param.is_some_and(|p| p.plugin == plugin && p.id == id) {
                         return true;
                     }
@@ -15554,6 +15568,33 @@ mod tests {
         }
         sent.sort_unstable();
         assert_eq!(sent, [(0, true), (1, true)]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_sound_on_the_last_track_leaves_it_the_live_one() {
+        let (mut a, dir) = sounds_app("live");
+        a.save_sound(&dir.join("Any.tvs"));
+        let (tx, mut rx) = spsc::channel(1024);
+        a.reconnect(EngineLink::new(tx, Arc::new(Shared::new())), 48_000, "t".into());
+        a.track = a.track_count() - 1;
+        a.tick();
+        let steps: [fn(&mut App, &Path); 3] = [|a, p| a.load_sound(p), |a, _| a.undo(), |a, _| a.redo()];
+        for step in steps {
+            while rx.pop().is_some() {}
+            step(&mut a, &dir.join("Any.tvs"));
+            a.tick();
+            let (mut removed, mut live) = (false, None);
+            while let Some(c) = rx.pop() {
+                match c {
+                    Command::Edit(Edit::RemoveTrack(_)) => (removed, live) = (true, None),
+                    Command::SetLiveTrack(t) => live = Some(usize::from(t)),
+                    _ => {}
+                }
+            }
+            assert!(removed);
+            assert_eq!(live, Some(a.track));
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
