@@ -796,6 +796,14 @@ Known limits: the click adds to a mix already at full level, so the two can clip
 
 Known limits: endless knobs that send relative values are not understood, nor are 14-bit controllers beyond their coarse half. The tempo and the master's volume, which no lane can automate, cannot have a controller. Moves are taken once a screen frame (16 ms, up to 50 ms when nothing has moved for a while) and are not recorded into lanes.
 
+#### 17c: Sounds ✅
+
+- `$` saves the selected track's sound, or puts a saved one on it: from the `sounds` folder beside the settings file, or any other file. A sound is a project file of one track with nothing to play, named `.tvs`.
+- The track keeps its notes, clips, volume, pan, group, MIDI channel and parts. Lanes and controllers follow their parameter by its id; those the new sound has not are left out, and the status says how many. One undo step brings everything back, plugin states included.
+- Tests: across instruments, the insert limit, audio and note tracks kept apart, samples beside the sound and missing ones, undo and redo, and plugins starting from the state they were saved with.
+
+Known limits: a sound names its samples and does not hold them; it moves to another computer only with samples kept in its own folder. No sounds come with TINVO.
+
 ## Known limitations of the foundation
 
 - Linux and macOS backends have run only on virtual devices (a JACK server, PipeWire, BlackHole and the macOS runner's devices), not on real audio hardware.

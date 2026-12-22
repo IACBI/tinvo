@@ -41,6 +41,7 @@ use crate::rt::mailbox::Mailbox;
 use crate::rt::spsc::{self, Consumer, Producer};
 use crate::sample::{self as sample_mod, Bank, Sample};
 use crate::settings::{self as settings_mod, MidiOut, OPTIONS, Recording, Settings};
+use crate::sounds;
 use crate::stream::{StreamPort, Streamer};
 use crate::strip::{self, track_param};
 use crate::theme::{self as theme_mod, Role, Theme};
@@ -367,6 +368,32 @@ struct Meta {
     markers: Vec<Marker>,
     states: Vec<(PluginPlace, Arc<[u8]>)>,
     controls: Vec<Control>,
+}
+
+impl Meta {
+    fn of(project: &Project) -> Meta {
+        Meta {
+            tracks: project
+                .tracks
+                .iter()
+                .map(|t| TrackMeta {
+                    name: t.name.clone(),
+                    sample: t.sample.clone(),
+                    zones: Arc::clone(&t.zones),
+                    clips: Arc::clone(&t.clips),
+                    takes: Arc::clone(&t.takes),
+                })
+                .collect(),
+            groups: project.groups.iter().map(|g| g.name.clone()).collect(),
+            markers: project.markers.clone(),
+            controls: project.controls.clone(),
+            states: project
+                .plugin_places()
+                .into_iter()
+                .filter_map(|(place, _)| Some((place, project.plugin_state(place)?.clone())))
+                .collect(),
+        }
+    }
 }
 
 /// Where a controller was last, and what it did.
@@ -788,6 +815,8 @@ pub enum Focus {
 pub enum Confirm {
     Quit,
     DeleteTrack,
+    /// Saving the selected track's sound over this file.
+    SoundOver(PathBuf),
     /// Saving the project over this file, which is not the project's.
     SaveOver(PathBuf),
     /// Exporting over this file.
@@ -819,6 +848,10 @@ pub enum PromptKind {
     ClipTranspose,
     /// The scale it is tuned to.
     ClipTune,
+    /// The name or file to save the selected track's sound under.
+    SaveSound,
+    /// A sound file to put on it.
+    LoadSound,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -834,6 +867,7 @@ pub enum Mode {
     /// The settings page; where it is lives in [`App::settings_page`].
     Settings,
     Plugins(PluginPicker),
+    Sounds(SoundPicker),
 }
 
 /// What the plugin list picks a plugin for.
@@ -860,6 +894,16 @@ pub struct PluginPicker {
     pub target: PluginFor,
     pub cursor: usize,
 }
+
+/// The list of sounds, after [`SOUND_ROWS`] of its own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SoundPicker {
+    pub sounds: Vec<sounds::Entry>,
+    pub cursor: usize,
+}
+
+/// Rows before the first sound: save the track's, and name a file.
+const SOUND_ROWS: usize = 2;
 
 /// The settings page's tabs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2791,29 +2835,7 @@ impl App {
     }
 
     fn meta(&self) -> Meta {
-        Meta {
-            tracks: self
-                .project
-                .tracks
-                .iter()
-                .map(|t| TrackMeta {
-                    name: t.name.clone(),
-                    sample: t.sample.clone(),
-                    zones: Arc::clone(&t.zones),
-                    clips: Arc::clone(&t.clips),
-                    takes: Arc::clone(&t.takes),
-                })
-                .collect(),
-            groups: self.project.groups.iter().map(|g| g.name.clone()).collect(),
-            markers: self.project.markers.clone(),
-            controls: self.project.controls.clone(),
-            states: self
-                .project
-                .plugin_places()
-                .into_iter()
-                .filter_map(|(place, _)| Some((place, self.project.plugin_state(place)?.clone())))
-                .collect(),
-        }
+        Meta::of(&self.project)
     }
 
     /// Saves every playing plugin's state into the project, for a save,
@@ -2854,11 +2876,16 @@ impl App {
     fn sync_for_save(&mut self) -> Vec<String> {
         // Taken first: a value delivered while the state is saved may or
         // may not be in it.
-        let unsent = !self.carried.is_empty()
-            || self.live.iter().any(|l| l.saves && l.handle.is_alive() && l.handle.delivered() < l.sent);
+        let unsent = self.has_unsent();
         let failed = self.sync_states();
         self.unsettled = unsent;
         failed
+    }
+
+    /// Whether a plugin has yet to get a value sent to it.
+    fn has_unsent(&self) -> bool {
+        !self.carried.is_empty()
+            || self.live.iter().any(|l| l.saves && l.handle.is_alive() && l.handle.delivered() < l.sent)
     }
 
     /// Whether `edits`, in turn, remove a plugin playing in the engine.
@@ -4371,6 +4398,7 @@ impl App {
             Mode::Devices(p) => self.key_devices(p, key),
             Mode::MidiInputs(p) => self.key_midi(p, key),
             Mode::Plugins(p) => self.key_plugins(p, key),
+            Mode::Sounds(p) => self.key_sounds(p, key),
             Mode::Settings => self.key_settings(key),
             Mode::Normal => self.key_normal(key),
         }
@@ -4451,6 +4479,15 @@ impl App {
                 }
                 (MouseKind::ScrollUp, _) => self.plugins_action(p, Some(Action::Up)),
                 (MouseKind::ScrollDown, _) => self.plugins_action(p, Some(Action::Down)),
+                _ => {}
+            },
+            Mode::Sounds(mut p) => match (m.kind, target) {
+                (MouseKind::Press(Button::Left), Some(Target::Item(i))) => {
+                    p.cursor = i;
+                    self.sounds_action(p, Some(Action::Enter));
+                }
+                (MouseKind::ScrollUp, _) => self.sounds_action(p, Some(Action::Up)),
+                (MouseKind::ScrollDown, _) => self.sounds_action(p, Some(Action::Down)),
                 _ => {}
             },
             Mode::Normal => self.mouse_normal(m, target),
@@ -4815,6 +4852,7 @@ impl App {
                 }
             }
             Confirm::SaveOver(path) => self.save_to(path),
+            Confirm::SoundOver(path) => self.save_sound(&path),
             Confirm::ExportOver(path) => self.export_to(&path),
         }
     }
@@ -4883,6 +4921,17 @@ impl App {
                         }
                     }
                     PromptKind::Rename => self.rename_track(&text),
+                    PromptKind::SaveSound => match self.sound_path(&text) {
+                        Ok(path) if std::fs::symlink_metadata(&path).is_ok() => {
+                            self.mode = Mode::Confirm(Confirm::SoundOver(path));
+                        }
+                        Ok(path) => self.save_sound(&path),
+                        Err(e) => self.set_status(format!("Not saved: {e}")),
+                    },
+                    PromptKind::LoadSound => match self.sound_path(&text) {
+                        Ok(path) => self.load_sound(&path),
+                        Err(e) => self.set_status(format!("Not loaded: {e}")),
+                    },
                     PromptKind::LoadSample => {
                         let synth =
                             self.project.tracks.get(self.track).is_some_and(|t| t.kind == InstrumentKind::Synth);
@@ -5832,6 +5881,225 @@ impl App {
         (ids, n + self.plugins.problems().len())
     }
 
+    /// The folder of sounds, beside the settings file.
+    fn sounds_dir(&self) -> Option<PathBuf> {
+        Some(self.settings_path.as_deref()?.parent()?.join(sounds::FOLDER))
+    }
+
+    fn sound_path(&self, text: &str) -> Result<PathBuf, String> {
+        sounds::path_for(text, self.sounds_dir().as_deref(), |p| self.typed_path(p))
+    }
+
+    fn open_sounds(&mut self) {
+        let list = self.sounds_dir().map_or(Ok(Vec::new()), |d| sounds::list(&d));
+        match list {
+            Ok(sounds) => {
+                // On the first sound, to try one after another.
+                let cursor = if sounds.is_empty() { 0 } else { SOUND_ROWS };
+                self.mode = Mode::Sounds(SoundPicker { sounds, cursor });
+            }
+            Err(e) => self.set_status(format!("Cannot list the sounds: {e}")),
+        }
+    }
+
+    fn key_sounds(&mut self, p: SoundPicker, key: Key) {
+        if self.closes_list(key, Action::Sounds) {
+            self.mode = Mode::Normal;
+            return;
+        }
+        let a = self.keys.action(&[Context::Nav], key);
+        self.sounds_action(p, a);
+    }
+
+    fn sounds_action(&mut self, mut p: SoundPicker, a: Option<Action>) {
+        let last = SOUND_ROWS + p.sounds.len() - 1;
+        match a {
+            Some(Action::Up) => p.cursor = p.cursor.saturating_sub(1),
+            Some(Action::Down) => p.cursor = (p.cursor + 1).min(last),
+            Some(Action::First) => p.cursor = 0,
+            Some(Action::Last) => p.cursor = last,
+            Some(Action::Enter) => {
+                self.mode = match p.cursor {
+                    0 => {
+                        let name = &self.project.tracks[self.track].name;
+                        Mode::Prompt(PromptKind::SaveSound, sounds::file_name(name))
+                    }
+                    1 => Mode::Prompt(PromptKind::LoadSound, String::new()),
+                    _ => Mode::Normal,
+                };
+                if let Some(e) = p.cursor.checked_sub(SOUND_ROWS).and_then(|i| p.sounds.get(i)) {
+                    self.load_sound(&e.path);
+                }
+                return;
+            }
+            _ => {}
+        }
+        self.mode = Mode::Sounds(p);
+    }
+
+    /// Saves the selected track's sound to `path`.
+    fn save_sound(&mut self, path: &Path) {
+        let unsent = self.has_unsent();
+        // What a plugin plays now, not what the project last had of it.
+        let failed = self.sync_states();
+        let name = self.project.tracks[self.track].name.clone();
+        let sound = match self.project.sound(self.track as u8) {
+            Ok(s) => s,
+            Err(e) => return self.set_status(format!("Not saved: {e}")),
+        };
+        if let Some(dir) = path.parent().filter(|d| Some(*d) == self.sounds_dir().as_deref()) {
+            if let Err(e) = std::fs::create_dir_all(dir) {
+                return self.set_status(format!("Not saved: {}: {e}", crate::fsutil::shown(dir)));
+            }
+        }
+        let shown = self.shown(path);
+        self.set_status(match (sound.save(path), failed.first()) {
+            (Err(e), _) => format!("Not saved: {e}"),
+            (Ok(()), Some(f)) => format!("Saved the sound of {name} to {shown}, but {f}"),
+            (Ok(()), None) if unsent => {
+                format!(
+                    "Saved the sound of {name} to {shown}, but a plugin had yet to get its last value: save it again"
+                )
+            }
+            (Ok(()), None) => format!("Saved the sound of {name} to {shown}"),
+        });
+    }
+
+    /// Puts the sound at `path` on the selected track, as one undo step. A
+    /// sample that does not load is named, and kept as a project keeps it.
+    fn load_sound(&mut self, path: &Path) {
+        self.load_sound_within(path, sample_mod::PROJECT_FRAMES);
+    }
+
+    /// [`App::load_sound`], the project's samples holding at most `budget`
+    /// frames together.
+    fn load_sound_within(&mut self, path: &Path, budget: usize) {
+        let track = self.track;
+        if self.take.is_some() || self.note_rec.is_some() || self.reworking.is_some() {
+            self.set_status("A sound loads once the recording or the work on a clip is over");
+            return;
+        }
+        let sound = match sounds::load(path) {
+            Ok(p) => p,
+            Err(e) => return self.set_status(format!("Not loaded: {e}")),
+        };
+        let sound = &sound.tracks[0];
+        // The states the edits would lose go into the history.
+        self.sync_states();
+        let (next, lost) = match self.project.with_sound(track as u8, sound) {
+            Ok(n) => n,
+            Err(e) => return self.set_status(format!("Not loaded: {e}")),
+        };
+        let (Ok(mut redo), Ok(back)) =
+            (next.replace_track(track as u8), self.project.inverse(&Edit::RemoveTrack(track as u8)))
+        else {
+            return;
+        };
+        let (read, failed) = self.load_sound_files(track, sound, budget);
+        // Files loaded before and kept for the history count as well.
+        if !self.samples_fit(&Meta::of(&next), budget) {
+            self.prune_bank();
+            self.set_status("Not loaded: with its samples the project would hold more than it may; load shorter ones");
+            return;
+        }
+        let undo = [Edit::RemoveTrack(track as u8)].into_iter().chain(back).collect();
+        let (mut meta_before, meta_after) = (self.meta(), Meta::of(&next));
+        let (brush, problems) = (self.brushes[track], self.plugins.problems().len());
+        self.apply_history(&redo, &meta_after, &mut meta_before);
+        self.brushes[track] = brush;
+        // Read at last, a file another track was missing plays there too.
+        for i in (0..self.track_count()).filter(|&i| i != track) {
+            if self.project.tracks[i].sample_paths().any(|p| read.iter().any(|r| r == p)) {
+                self.send_sample(i);
+            }
+        }
+        redo.extend(self.set_sound_values(track as u8, sound));
+        self.touch();
+        self.redo.clear();
+        self.push_change(Change {
+            undo,
+            redo,
+            meta_before,
+            meta_after,
+            what: "load sound",
+            key: None,
+            at: Instant::now(),
+            param: None,
+        });
+        let name = path.file_stem().map_or(String::new(), |n| n.to_string_lossy().into_owned());
+        let mut status = format!("Loaded {name} onto track {}", track + 1);
+        match lost {
+            0 => {}
+            1 => status.push_str(" · 1 lane or controller left out: it has no such parameter"),
+            n => status.push_str(&format!(" · {n} lanes and controllers left out: it has no such parameters")),
+        }
+        // A file, or a plugin: its line is in the plugin list too.
+        if let Some(e) = failed.first().or_else(|| self.plugins.problems().get(problems..)?.last()) {
+            status.push_str(&format!(" · {e}"));
+        }
+        self.set_status(status);
+    }
+
+    /// Gives the plugins of `sound`, just put on `track`, the values its lanes
+    /// carry that no lane of the track holds; and the track's own lanes on
+    /// plugins, where the sound has no value for them, the plugin's as their
+    /// base. Returns the edits it made.
+    fn set_sound_values(&mut self, track: u8, sound: &TrackData) -> Vec<Edit> {
+        // Each lane on a plugin of the track's own: its number, target and base.
+        let own = |t: &TrackData| -> Vec<(usize, LaneTarget, Option<f32>)> {
+            let lanes = t.lanes.iter().enumerate().filter_map(|(k, l)| Some((k, l.target?, l.base)));
+            lanes.filter(|(_, x, _)| !x.is_global() && x.plugin_param(track).is_some()).collect()
+        };
+        let held = own(&self.project.tracks[usize::from(track)]);
+        for (_, x, value) in own(sound).into_iter().filter(|l| held.iter().all(|h| h.1 != l.1)) {
+            let (Some((place, plugin, id)), Some(value)) = (x.plugin_param(track), value.map(f64::from)) else {
+                continue;
+            };
+            if self.live_at(place, plugin).is_some() {
+                self.send_plugin_param(place, plugin, id, value);
+            } else if self.link.is_none() || self.plugins.catalog().is_none() {
+                // Its instance is still to come.
+                self.carried.push((place, plugin, id, value));
+            }
+        }
+        let mut edits = Vec::new();
+        for (k, x, _) in held.into_iter().filter(|h| h.2.is_none()) {
+            let Some((place, plugin, id)) = x.plugin_param(track) else { continue };
+            let stepped = self
+                .live_at(place, plugin)
+                .is_some_and(|l| l.handle.params().iter().any(|p| p.id == id && p.is_stepped()));
+            let Some(v) = self.plugin_value(place, plugin, id).filter(|&v| lane_holds(stepped, v)) else { continue };
+            edits.extend(self.apply_raw(Edit::SetLaneBase { track, lane: k as u8, value: Some(v as f32) }));
+        }
+        edits
+    }
+
+    /// Loads the files of `sound` that are not loaded yet, within what the
+    /// project's other tracks than `track` leave of `budget` frames: those read, and why others
+    /// did not load.
+    fn load_sound_files(&mut self, track: usize, sound: &TrackData, budget: usize) -> (Vec<String>, Vec<String>) {
+        let others = self.project.tracks.iter().enumerate().filter(|&(i, _)| i != track);
+        let mut held: std::collections::BTreeSet<&str> = others.flat_map(|(_, t)| t.sample_paths()).collect();
+        held.extend(sound.sample_paths().filter(|p| self.bank.contains_key(*p)));
+        let frames: usize = held.iter().filter_map(|p| self.bank.get(*p)).map(|s| s.frames()).sum();
+        let mut left = budget.saturating_sub(frames + self.clips_used());
+        let (mut read, mut failed, mut tried) = (Vec::new(), Vec::new(), std::collections::HashSet::new());
+        for p in sound.sample_paths() {
+            if self.bank.contains_key(p) || !tried.insert(p) {
+                continue;
+            }
+            match sample_mod::load_within(Path::new(p), left.min(sample_mod::MAX_FRAMES)) {
+                Ok(s) => {
+                    left -= s.frames();
+                    self.bank.insert(p.to_string(), Arc::new(s));
+                    read.push(p.to_string());
+                }
+                Err(e) => failed.push(e),
+            }
+        }
+        (read, failed)
+    }
+
     fn key_plugins(&mut self, p: PluginPicker, key: Key) {
         if self.closes_list(key, Action::Plugins) {
             self.mode = Mode::Normal;
@@ -6381,6 +6649,7 @@ impl App {
                     ));
                 }
             }
+            Action::Sounds => self.open_sounds(),
             Action::Slice => {
                 if self.project.tracks[self.track].kind == InstrumentKind::Sampler {
                     self.mode = Mode::Prompt(PromptKind::Slice, self.slice_text.clone());
@@ -8141,6 +8410,10 @@ impl App {
             self.draw_plugins(s, p);
             return;
         }
+        if let Mode::Sounds(p) = &self.mode {
+            self.draw_sounds(s, p);
+            return;
+        }
         if matches!(self.mode, Mode::Settings | Mode::Prompt(PromptKind::Style(_), _)) {
             self.draw_settings(s);
             return;
@@ -9325,6 +9598,8 @@ impl App {
                 let label = match kind {
                     PromptKind::SaveAs => "Save as: ".to_string(),
                     PromptKind::Rename => "Track name: ".to_string(),
+                    PromptKind::SaveSound => "Save sound as: ".to_string(),
+                    PromptKind::LoadSound => "Load sound: ".to_string(),
                     PromptKind::RenameGroup => "Group name: ".to_string(),
                     PromptKind::LoadSample
                         if self.project.tracks.get(self.track).is_some_and(|t| t.kind == InstrumentKind::Synth) =>
@@ -9388,7 +9663,7 @@ impl App {
                 let name = self.project.tracks.get(self.track).map_or("", |t| t.name.as_str());
                 s.put(0, y, &format!("Delete track '{name}'? (y/n)"), prompt);
             }
-            Mode::Confirm(Confirm::SaveOver(path) | Confirm::ExportOver(path)) => {
+            Mode::Confirm(Confirm::SaveOver(path) | Confirm::ExportOver(path) | Confirm::SoundOver(path)) => {
                 let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into());
                 let name = crate::tui::printable_line(&name);
                 // The question is always seen: a long name loses its start.
@@ -9456,6 +9731,38 @@ impl App {
             self.k(Action::Enter)
         );
         s.put(2, h.saturating_sub(2), &hint, dim);
+    }
+
+    fn draw_sounds(&self, s: &mut Screen, p: &SoundPicker) {
+        let dim = self.style(Role::Dim);
+        let Some(t) = self.project.tracks.get(self.track) else { return };
+        s.put(2, 1, &format!("Sounds, for track {} ({})", self.track + 1, t.name), self.style(Role::Title));
+        let about = match self.sounds_dir() {
+            Some(d) => format!("From {}. The track keeps its notes, volume and pan.", crate::fsutil::shown(&d)),
+            None => "The track keeps its notes, volume and pan.".to_string(),
+        };
+        s.put(2, 2, &about, dim);
+        let mut entries = vec![
+            (format!("Save the sound of {}...", t.name), false),
+            ("Load a sound from another file...".to_string(), false),
+        ];
+        entries.extend(p.sounds.iter().map(|e| {
+            let kind = match e.instrument.as_deref() {
+                Some(i) => match InstrumentKind::from_id(i) {
+                    Some(k) => k.label().to_string(),
+                    None => i.to_string(),
+                },
+                None => "not a sound".to_string(),
+            };
+            (format!("{}  ({kind})", e.name), false)
+        }));
+        self.draw_list(s, &entries, p.cursor);
+        let hint = format!(
+            "{} choose  {} use  Esc close",
+            self.keys.labels(&[Action::Up, Action::Down]),
+            self.k(Action::Enter)
+        );
+        s.put(2, s.height().saturating_sub(2), &hint, dim);
     }
 
     fn draw_plugins(&self, s: &mut Screen, p: &PluginPicker) {
@@ -15112,6 +15419,142 @@ mod tests {
         press(&mut a, 'u');
         press(&mut a, 'u');
         assert_eq!(a.project.controls, controls);
+    }
+
+    /// An editor whose sounds folder is in `dir`, and the engine's queue.
+    fn sounds_app(name: &str) -> (App, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("tinvo-app-sounds-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        (app().with_settings_file(Some(dir.join("settings.toml"))), dir)
+    }
+
+    #[test]
+    fn a_sound_is_saved_by_name_and_put_on_another_track() {
+        let (mut a, dir) = sounds_app("move");
+        let bass = a.project.tracks.iter().position(|t| t.kind == InstrumentKind::Synth).unwrap();
+        a.track = bass;
+        a.edit(Edit::SetSlot { chain: ChainId::Track(bass as u8), slot: 1, kind: Some(EffectKind::Chorus) });
+        a.edit(Edit::SetParam { track: bass as u8, index: 3, value: 1.0 });
+        // The list's first row saves under the track's name, or another.
+        keys(&mut a, &[Key::Char('$'), Key::Enter]);
+        let name = sounds::file_name(&a.project.tracks[bass].name);
+        assert_eq!(a.mode, Mode::Prompt(PromptKind::SaveSound, name));
+        a.mode = Mode::Prompt(PromptKind::SaveSound, "Fat bass".into());
+        keys(&mut a, &[Key::Enter]);
+        let file = dir.join("sounds").join("Fat bass.tvs");
+        assert!(file.exists(), "{:?}", a.status_text());
+        // The same name again asks first.
+        a.mode = Mode::Prompt(PromptKind::SaveSound, "Fat bass".into());
+        keys(&mut a, &[Key::Enter]);
+        assert_eq!(a.mode, Mode::Confirm(Confirm::SoundOver(file)));
+        keys(&mut a, &[Key::Char('n')]);
+        // Onto a kick: its notes, volume and name stay.
+        let kick = a.project.tracks.iter().position(|t| t.kind == InstrumentKind::Kick).unwrap();
+        a.track = kick;
+        a.brushes[kick].velocity = 77;
+        let before = a.project.clone();
+        keys(&mut a, &[Key::Char('$')]);
+        let mut s = Screen::new(120, 30);
+        a.draw(&mut s);
+        assert!(s.row_text(6).contains("Fat bass  (Synth)"), "{}", s.row_text(6));
+        keys(&mut a, &[Key::Enter]);
+        assert!(a.status_text().unwrap().starts_with("Loaded Fat bass onto track"), "{:?}", a.status_text());
+        let (t, b, old) = (&a.project.tracks[kick], &a.project.tracks[bass], &before.tracks[kick]);
+        assert_eq!((t.kind, &t.params, &t.chain), (b.kind, &b.params, &b.chain));
+        assert_eq!((&t.steps, &t.parts, t.gain_db, t.pan), (&old.steps, &old.parts, old.gain_db, old.pan));
+        assert_eq!(a.brushes[kick].velocity, 77);
+        let after = a.project.clone();
+        // One step, back and forth.
+        a.undo();
+        assert_eq!(a.project, before);
+        a.redo();
+        assert_eq!(a.project, after);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_sound_brings_its_samples_and_says_which_are_gone() {
+        let (mut a, dir) = sounds_app("files");
+        let wav = dir.join("sounds").join("hit.wav");
+        std::fs::create_dir_all(dir.join("sounds")).unwrap();
+        wav::write_file(&wav, &[0.5; 100], 1, 48_000, SampleFormat::Float32).unwrap();
+        keys(&mut a, &[Key::Char('a'), Key::Char('7')]);
+        let sampler = a.track;
+        a.load_sample(sampler, &wav.display().to_string()).unwrap();
+        let saved = dir.join("sounds").join("Hit.tvs");
+        a.save_sound(&saved);
+        let text = std::fs::read_to_string(&saved).unwrap();
+        assert!(text.contains("\nsample hit.wav\n"), "beside it, so the folder can move: {text}");
+        // In another session, onto a drum.
+        let mut b = app();
+        (b.track, b.focus) = (0, Focus::Grid);
+        b.load_sound(&saved);
+        let path = b.project.tracks[0].sample.clone().unwrap();
+        assert_eq!(Path::new(&path), wav);
+        assert_eq!(b.bank[&path].frames(), 100);
+        // Without its file the sound still loads, and says so.
+        std::fs::remove_file(&wav).unwrap();
+        let mut c = app();
+        c.track = 0;
+        c.load_sound(&saved);
+        assert_eq!(c.project.tracks[0].kind, InstrumentKind::Sampler);
+        assert!(c.status_text().unwrap().contains("hit.wav"), "{:?}", c.status_text());
+        // What is not a sound changes nothing.
+        let before = c.project.clone();
+        let song = dir.join("song.tvo");
+        before.save(&song).unwrap();
+        c.load_sound(&song);
+        assert!(c.status_text().unwrap().contains("not a sound"), "{:?}", c.status_text());
+        c.load_sound(&dir.join("none.tvs"));
+        assert!(c.status_text().unwrap().starts_with("Not loaded"), "{:?}", c.status_text());
+        assert_eq!(c.project, before);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_sound_stays_within_the_sample_budget_and_mends_other_tracks() {
+        let (mut a, dir) = sounds_app("budget");
+        let wav = |name: &str| dir.join(name).display().to_string();
+        for name in ["one.wav", "two.wav"] {
+            wav::write_file(Path::new(&wav(name)), &[0.5; 100], 1, 48_000, SampleFormat::Float32).unwrap();
+        }
+        keys(&mut a, &[Key::Char('a'), Key::Char('7')]);
+        let t = a.track;
+        a.load_sample(t, &wav("one.wav")).unwrap();
+        a.save_sound(&dir.join("One.tvs"));
+        // The file is only the history's now, but loaded.
+        a.load_sample(t, &wav("two.wav")).unwrap();
+        assert!(a.bank.contains_key(&wav("one.wav")));
+        a.track = 0;
+        let before = a.project.clone();
+        a.load_sound_within(&dir.join("One.tvs"), 199);
+        assert!(a.status_text().unwrap().contains("more than it may"), "{:?}", a.status_text());
+        assert_eq!(a.project, before);
+        a.load_sound_within(&dir.join("One.tvs"), 200);
+        assert_eq!(a.project.tracks[0].kind, InstrumentKind::Sampler, "{:?}", a.status_text());
+
+        // A track whose file was missing plays it once a sound reads it.
+        let mut p = Project::new();
+        for kind in [InstrumentKind::Sampler, InstrumentKind::Kick] {
+            p.apply(Edit::AddTrack(kind)).unwrap();
+        }
+        p.tracks[0].sample = Some(wav("one.wav"));
+        let (tx, mut rx) = spsc::channel(1024);
+        let mut b = App::new(p, None, Some(EngineLink::new(tx, Arc::new(Shared::new()))), 48_000, "test".into());
+        b.bank.clear();
+        while rx.pop().is_some() {}
+        b.track = 1;
+        b.load_sound(&dir.join("One.tvs"));
+        let mut sent = Vec::new();
+        while let Some(c) = rx.pop() {
+            if let Command::SetSamples { track, map } = c {
+                sent.push((track, map.is_some()));
+            }
+        }
+        sent.sort_unstable();
+        assert_eq!(sent, [(0, true), (1, true)]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

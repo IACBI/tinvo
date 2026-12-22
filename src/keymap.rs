@@ -148,6 +148,7 @@ actions! {
     Preview "preview" Track [c('p')] "preview the track's note";
     LoadSample "load_sample" Track [c('o')] "load a WAV file or an SFZ instrument into a sampler track, or a WAV wavetable into a synth track";
     Slice "slice" Track [c('%')] "slice the sampler track's sample into zones, a key each from C2: at its transients or into equal parts";
+    Sounds "sounds" Track [c('$')] "sounds: save the track's instrument, strip and inserts to a file, or put a saved sound on the track";
     Automate "automate" Track [c('A')] "in the panel: give the parameter a lane; in the grid: show the lanes";
     PianoRoll "piano_roll" Track [c('v')] "piano roll for a melodic track / back to the grid";
     TrackGroup "track_group" Track [c('i')] "send the track to the next group, or from the last back to the master";
@@ -269,6 +270,7 @@ const LATE: &[Action] = &[
     Action::ClipTune,
     Action::Metronome,
     Action::MidiLearn,
+    Action::Sounds,
 ];
 
 /// Whether `a` and `b` are active at the same time somewhere, so cannot
