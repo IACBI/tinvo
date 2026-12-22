@@ -12,6 +12,10 @@ Author: 𝓐.𝓒.𝓑
 ### Changed
 - The README links to the guide, gives the Windows download's size as about 4 MB, and links to the documents the downloads do not include on GitHub, so its links work in an unpacked download too. Its Turkish section addresses the reader one way throughout.
 
+### Fixed
+- A stretched tone that starts suddenly, as a bass note or a piano key, starts on time: it came up to 50 ms early at 400 %, and was heard faintly before its time.
+- A stretch keeps each hit as loud as it was: a hit came out up to 3.5 dB louder when made longer, and up to 3 dB quieter when made shorter.
+
 ## [0.31.0] - 2026-12-08
 
 Phase 16: recordings fitted to the song's tempo, key and tuning, and programs to download. The project format is unchanged (22).
