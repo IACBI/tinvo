@@ -21,6 +21,7 @@ Author: 𝓐.𝓒.𝓑
 - Saving a project, its autosave, the settings, a MIDI export or the plugin list through a symbolic link writes the file the link leads to and keeps the link, where it replaced the link with a file and left the one it led to as it was. On Linux and macOS a file written again keeps its permissions.
 - On Linux, on a drive that ignores case (or through a hard link), an export or render named like a sample, clip, take or the project but for case (`Kick.wav` for `kick.wav`) is refused, where it could replace that file.
 - A project made on another system keeps its absolute paths: on Windows, a sample, zone, clip or take at `/home/u/kick.wav` was looked for inside the project's folder and saved back as `home/u/kick.wav`; on Linux and macOS, `C:\Users\...` and `\\server\...` were looked for there too.
+- `tinvo demo` takes only a name ending in `.tvo`, so it no longer writes over a WAV file or any other file that is not a project, and `tinvo demo --help` is refused as an unknown option instead of making a file named `--help`.
 
 ## [0.31.0] - 2026-12-08
 

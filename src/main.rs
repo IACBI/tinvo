@@ -550,7 +550,14 @@ fn cmd_rework(args: &[String], name: &str, work: impl Fn(&[String]) -> Result<Wo
 }
 
 fn cmd_demo(args: &[String]) -> Result<(), String> {
-    let [out] = args else { return Err("demo needs exactly one output path".into()) };
+    let [out] = args else { return Err(format!("demo needs exactly one OUT.tvo{SEE_HELP}")) };
+    if out.starts_with('-') {
+        return Err(format!("unknown option '{}'{SEE_HELP}", shown(out)));
+    }
+    // Only a project's name: never a WAV file or another file's.
+    if !std::path::Path::new(out).extension().is_some_and(|e| e.eq_ignore_ascii_case("tvo")) {
+        return Err(format!("{}: give a name ending in .tvo", shown(out)));
+    }
     // Not over a project a session has open: its next save would bring the
     // old one back, or this would replace what it is about to save.
     let path = std::path::Path::new(out);
