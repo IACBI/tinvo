@@ -33,6 +33,8 @@ It plays five short sweeps, finds them in what comes back, and saves the round t
 
 The sustain pedal holds notes, the pitch wheel bends synths and samplers, and the mod wheel moves the synth's cutoff (or what its `Mod wheel` parameter says). `H` gives a track a MIDI channel of its own, so one keyboard split into channels can play several tracks at once.
 
+**Knobs and faders.** Select a parameter in the panel (`Tab`), press `*` and move a knob, fader or button of your controller: from then on it moves that parameter, whichever track is selected. A `•` marks the parameters that have one. If the knob stands somewhere else than the parameter, turn it past the parameter's value to pick it up; the bottom line says which way. `*` twice takes the knob off. The project keeps all of this, and `u` undoes a sweep of a knob in one step. The sustain pedal and the mod wheel keep their own jobs, and an endless knob has to be set to send absolute values.
+
 **MIDI out.** `Z` chooses a MIDI output, and `V` sends the selected track's notes there instead of sounding it, to play a hardware synth or another program in time with TINVO. On Linux, the ALSA sequencer's Midi Through cannot be both the input and the output: it sends back what it is sent, so the notes would go round for ever. With `midi_clock = on` in the settings, the output also gets MIDI clock, so a drum machine follows TINVO's tempo.
 
 ## Audio tracks and clips

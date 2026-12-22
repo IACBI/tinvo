@@ -54,6 +54,7 @@ TINVO playing [`examples/showcase.tvo`](examples/showcase.tvo). The sound is tha
 - Mouse support: click steps, tracks, notes and parameters, drag to fill steps or stretch a note, turn the wheel over a value to change it.
 - WAV export at 16 or 24 bit (dithered) or 32-bit float: the song, one pattern, the loop region or the part between two markers. `tinvo render --stems` also writes stems: one per heard track outside a group, and one per group a heard track plays into, each without the master's inserts and limiter. Each export reports the mix's loudness (LUFS, BS.1770), true peak and any clipping, and each stem's peak.
 - Standard MIDI Files: export the song, a pattern or the loop region as notes for another program, and open a MIDI file as a new project.
+- MIDI controllers: turn a knob or move a fader to give it to any parameter a lane can automate. It picks the parameter up where it stands, without a jump, and the project remembers it.
 - MIDI output: any track that plays notes can play an external synth or another program instead of sounding, in time with the audio, and MIDI clock keeps other gear on TINVO's tempo.
 - A metronome that clicks the beats of what plays, in each pattern's time signature and along tempo changes: always, or only while recording. It is heard past the master, so it touches no meter and no limiter, and no export has it.
 
@@ -168,6 +169,7 @@ The main keys in the editor, as they are by default (press `?` for the full list
 | `Enter` | on the inserts page: the parameters of the plugin in the slot |
 | `c` | in the panel: open or close the plugin's own window (on a plugin track's instrument page, a plugin's page, or its slot on the inserts page) |
 | `A` | automate the selected parameter (panel) / show the automation lanes (grid) |
+| `*` | in the panel: give the selected parameter the next knob or fader moved on the MIDI controller; `*` again takes it off |
 | in the automation view | `↑` `↓` lane, `Enter`/`x` add or remove a point, `[` `]` `{` `}` its value, `/` hold or ramp, `-` free the lane |
 | `a` `D` `r` `m` `s` | add (`1`-`7` built-in, `8` a CLAP plugin, `9` the FM synth, `0` an audio track), delete, rename, mute, solo a track |
 | `i` `d` | send the track to the next group (from the last, back to the master); a new group for it |
@@ -268,6 +270,7 @@ TINVO, [`examples/showcase.tvo`](examples/showcase.tvo) projesini çalıyor. Ses
 - Fare desteği: adımlara, kanallara, notalara ve parametrelere tıkla; sürükleyerek adımları doldur ya da bir notayı uzat; bir değerin üstünde tekerleği çevirerek onu değiştir.
 - 16 veya 24 bit (dither'lı) ya da 32-bit float WAV dışa aktarma: şarkının tamamı, tek bir pattern, döngü bölgesi ya da iki marker arası. `tinvo render --stems` ayrıca stem de yazar: duyulan ve gruba girmeyen her kanal ayrı dosyaya, duyulan bir kanalın girdiği her grup da tek dosyaya; stem'lerde master'ın insert'leri ve limiter'ı yoktur. Her dışa aktarmada miksin loudness'ı (LUFS, BS.1770), true peak'i ve varsa clipping, her stem'in de tepe seviyesi raporlanır.
 - Standard MIDI File: şarkı, bir pattern ya da döngü bölgesi başka bir programa nota olarak aktarılabilir; bir MIDI dosyası da yeni bir proje olarak açılabilir.
+- MIDI kontrol cihazları: otomasyona bağlanabilen her parametreye bir knob ya da fader atanır; atamak için onu çevirmek yeterlidir. Parametreyi bulunduğu değerden devralır, ses sıçramaz; hangi knob'un neyi değiştirdiği projede saklanır.
 - MIDI çıkışı: nota çalan her kanal kendi sesi yerine harici bir synth'i ya da başka bir programı, sesle aynı zamanda çalabilir; MIDI clock da diğer cihazları TINVO'nun temposunda tutar.
 - Çalan şeyin vuruşlarını veren metronom: her pattern'in kendi ölçüsüne ve tempo değişimlerine uyar, sürekli ya da yalnızca kayıt sırasında çalar. Master'dan sonra eklenir; ne göstergeleri ne limiter'ı etkiler, dışa aktarılan dosyalara da girmez.
 
@@ -382,6 +385,7 @@ Editördeki temel tuşlar, varsayılan halleriyle (tam liste için `?`; orada se
 | `Enter` | insert sayfasında: slottaki eklentinin parametreleri |
 | `c` | panelde: eklentinin kendi penceresini açar ya da kapatır (eklenti çalan kanalın enstrüman sayfasında, eklentinin sayfasında ya da insert sayfasında slotunda) |
 | `A` | seçili parametreyi otomasyona al (panel) / otomasyon şeritlerini göster (ızgara) |
+| `*` | panelde: MIDI kontrol cihazında oynatılan ilk knob ya da fader'ı seçili parametreye ata; tekrar `*` atamayı kaldırır |
 | otomasyon görünümünde | `↑` `↓` şerit, `Enter`/`x` nokta ekle ya da sil, `[` `]` `{` `}` değeri, `/` sabit ya da kayan, `-` şeridi boşalt |
 | `a` `D` `r` `m` `s` | kanal ekle (`1`-`7` hazır enstrümanlar, `8` bir CLAP eklentisi, `9` FM synth, `0` ses kanalı), sil, yeniden adlandır, mute, solo |
 | `i` `d` | kanalı sıradaki gruba gönder (sonuncudan sonra master'a döner); kanal için yeni grup aç |

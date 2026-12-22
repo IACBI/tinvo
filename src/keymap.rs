@@ -229,6 +229,7 @@ actions! {
     RemoveEffect "remove_effect" Params [c('-')] "inserts page: empty the slot";
     InsertChain "insert_chain" Params [c(';')] "inserts page: the track's chain, its group's or the master's";
     PluginWindow "plugin_window" Params [c('c')] "the plugin's own window, from a plugin track's instrument page, a plugin's page or its slot on the inserts page; again closes it";
+    MidiLearn "midi_learn" Params [c('*')] "give the parameter a knob or fader of the MIDI controller: the next one moved; again takes it off";
 }
 
 impl Action {
@@ -267,6 +268,7 @@ const LATE: &[Action] = &[
     Action::ClipTranspose,
     Action::ClipTune,
     Action::Metronome,
+    Action::MidiLearn,
 ];
 
 /// Whether `a` and `b` are active at the same time somewhere, so cannot

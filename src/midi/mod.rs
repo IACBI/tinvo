@@ -30,6 +30,22 @@ pub const ALL_SOUND_OFF: u8 = 120;
 /// mode messages after it (omni and mono/poly, 124 to 127) do the same.
 pub const ALL_NOTES_OFF: u8 = 123;
 
+/// Whether controller `controller` can move a parameter: not the pedal, the
+/// mod wheel and the mode messages, which TINVO plays, nor those that pick
+/// a registered parameter (98 to 101), which keyboards send on their own.
+pub fn moves_parameters(controller: u8) -> bool {
+    !matches!(controller, SUSTAIN | MOD_WHEEL | 98..=101 | ALL_SOUND_OFF..)
+}
+
+/// A controller's value as a place in a parameter's range, from 0 to 1. 64
+/// is the middle exactly, as controllers have it (a pan's, say).
+pub fn unit(value: u8) -> f32 {
+    match value.min(127) {
+        v @ ..=64 => f32::from(v) / 128.0,
+        v => 0.5 + f32::from(v - 64) / 126.0,
+    }
+}
+
 /// A decoded channel message TINVO uses. Everything else (program changes,
 /// aftertouch, system messages) is skipped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,7 +55,7 @@ pub enum Message {
     /// A key released (including note-on with velocity 0).
     NoteOff { channel: u8, note: u8 },
     /// A controller moved to `value` (0–127): [`SUSTAIN`], [`MOD_WHEEL`]
-    /// and the others, which TINVO ignores.
+    /// and the others, which move the parameters they are given.
     Control { channel: u8, controller: u8, value: u8 },
     /// The pitch bend wheel, −8192 (down) to 8191 (up); 0 at rest.
     Bend { channel: u8, value: i16 },
@@ -422,6 +438,13 @@ mod platform {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_controller_reaches_both_ends_and_the_middle_of_a_range() {
+        assert_eq!([0, 64, 127, 255].map(unit), [0.0, 0.5, 1.0, 1.0]);
+        assert!((0..127).all(|v| unit(v) < unit(v + 1)));
+        assert_eq!((0..=255).filter(|&c| !moves_parameters(c)).count(), 2 + 4 + 136);
+    }
 
     #[test]
     fn only_midi_through_as_input_and_output_echoes() {

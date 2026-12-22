@@ -487,7 +487,8 @@ fn mutate_bytes(rng: &mut Rng, b: &mut Vec<u8>, corpus: &[Vec<u8>]) {
 
 // ---------------------------------------------------------------- projects
 
-const PROJECT_KEYS: [&str; 31] = [
+const PROJECT_KEYS: [&str; 32] = [
+    "control",
     "tinvo",
     "master_insert",
     "master_insert_param",
@@ -760,6 +761,7 @@ fn project_seeds() -> Vec<Vec<u8>> {
             // seen: the ids a run takes are never given back.
             "tinvo 21\nsong A B\n\ntrack audio\nclip 0 0 0 48000 0 0 0 a.wav\nclip 1 6 100 9 -6 1 2 b c.wav\nend\n",
             "tinvo 22\nsong A B\nloop 1 1\n\ntrack audio\nclip 1 0 10 100 0 0 0 t.wav\ntake 1 0 10 100 t.wav\ntake 1 0 0 90 u v.wav\nend\n",
+            "tinvo 23\nmaster_insert 1 eq\n\ngroup G\ninsert 2 drive\nend\n\ncontrol 1 20 reverb_decay\ncontrol 1 21 master.insert1.bypass\ncontrol 2 20 group1.volume\ncontrol 16 119 group1.insert2.bypass\n\ntrack synth\ninsert 0 chorus\ncontrol 1 74 cutoff\ncontrol 1 7 volume\ncontrol 1 71 insert0.bypass\nlane 0 cutoff ramp\nend\n",
             "tinvo 16\nmaster_insert 0 plugin org.tinvo.fuzz.fx\n\ngroup G\ninsert 7 plugin org.tinvo.fuzz.fx\nend\n\ntrack plugin org.tinvo.fuzz.synth\ngroup 1\nparam send_reverb -12\ninsert 1 plugin org.tinvo.fuzz.fx\ninsert_param 1 bypass 1\nstep 0 60 100 1 100 1 0 -\nend\n",
         ]
         .map(String::from),
@@ -815,6 +817,7 @@ fn check_project_invariants(p: &Project, render: bool) -> Result<(), String> {
     check_markers(p)?;
     check_parts(p)?;
     check_clips(p)?;
+    check_controls(p)?;
     let saved = p.to_text();
     let back = Project::from_text(&saved).map_err(|e| format!("the saved project does not load: {e}\n{saved}"))?;
     if back != *p {
@@ -894,8 +897,23 @@ fn check_markers(p: &Project) -> Result<(), String> {
     Ok(())
 }
 
+/// Every controller moves one parameter there is, and every parameter has at
+/// most one.
+fn check_controls(p: &Project) -> Result<(), String> {
+    for (i, c) in p.controls.iter().enumerate() {
+        p.check_control(c).map_err(|e| format!("{c:?}: {e}"))?;
+        if i > 0 && (p.controls[i - 1].channel, p.controls[i - 1].controller) >= (c.channel, c.controller) {
+            return Err(format!("controllers out of order: {:?}", p.controls));
+        }
+        if p.controls[..i].iter().any(|o| (o.track, o.target) == (c.track, c.target)) {
+            return Err(format!("two controllers move {:?}", c.target));
+        }
+    }
+    Ok(())
+}
+
 /// The project without what edits do not carry: track names, samples,
-/// clips and markers.
+/// clips, markers and controllers.
 fn without_meta(p: &Project) -> Project {
     let mut p = p.clone();
     for t in &mut p.tracks {
@@ -909,6 +927,7 @@ fn without_meta(p: &Project) -> Project {
         g.name.clear();
     }
     p.markers.clear();
+    p.controls.clear();
     p
 }
 
@@ -1865,6 +1884,7 @@ fn check_edits(input: &[u8], render: bool) -> Result<Outcome, String> {
                         }
                         check_markers(&p)?;
                         check_parts(&p)?;
+                        check_controls(&p)?;
                     }
                     (Err(_), Err(_)) => {
                         if p != before {

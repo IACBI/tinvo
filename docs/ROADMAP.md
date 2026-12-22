@@ -787,6 +787,15 @@ It comes in three parts, each merged on its own.
 
 Known limits: the click adds to a mix already at full level, so the two can clip at the output while it is on; and recording into a sampler track plays nothing, so it has no beats to click.
 
+#### 17b: Knobs and faders ✅
+
+- `*` on a panel parameter waits for the next controller moved. Kept in the project (format 23) by channel, controller and lane target, so whatever a lane can automate can have one.
+- A knob picks a continuous parameter up where it stands; stepped ones and switches follow at once. 64 is the exact middle of a range.
+- Each sweep is one undo step, also with several knobs turned together.
+- Tests: pickup, switches, undo and redo, one knob to one parameter, a flood of moves next to a note, following tracks, groups and slots through edits, and each way a `control` line can be wrong; the fuzzer reads projects with them.
+
+Known limits: endless knobs that send relative values are not understood, nor are 14-bit controllers beyond their coarse half. The tempo and the master's volume, which no lane can automate, cannot have a controller. Moves are taken once a screen frame (16 ms, up to 50 ms when nothing has moved for a while) and are not recorded into lanes.
+
 ## Known limitations of the foundation
 
 - Linux and macOS backends have run only on virtual devices (a JACK server, PipeWire, BlackHole and the macOS runner's devices), not on real audio hardware.
