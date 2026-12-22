@@ -30,7 +30,7 @@ It plays five short sweeps, finds them in what comes back, and saves the round t
 
 The sustain pedal holds notes, the pitch wheel bends synths and samplers, and the mod wheel moves the synth's cutoff (or what its `Mod wheel` parameter says). `H` gives a track a MIDI channel of its own, so one keyboard split into channels can play several tracks at once.
 
-**MIDI out.** `Z` chooses a MIDI output, and `V` sends the selected track's notes there instead of sounding it, to play a hardware synth or another program in time with TINVO. With `midi_clock = on` in the settings, the output also gets MIDI clock, so a drum machine follows TINVO's tempo.
+**MIDI out.** `Z` chooses a MIDI output, and `V` sends the selected track's notes there instead of sounding it, to play a hardware synth or another program in time with TINVO. On Linux, the ALSA sequencer's Midi Through cannot be both the input and the output: it sends back what it is sent, so the notes would go round for ever. With `midi_clock = on` in the settings, the output also gets MIDI clock, so a drum machine follows TINVO's tempo.
 
 ## Audio tracks and clips
 

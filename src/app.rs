@@ -9712,6 +9712,9 @@ impl Output {
     }
 }
 
+/// Why a port cannot be both the MIDI input and the output.
+const ECHOES: &str = "and sends back what it is sent: notes played on a MIDI-out track would go round for ever";
+
 /// The MIDI input for the session. Its handler, on the backend's thread,
 /// pushes each note to the engine (to sound at once) and to the UI (for
 /// step entry); both mailboxes outlive inputs and engines.
@@ -9743,6 +9746,11 @@ impl MidiSession {
 
     /// Opens the input with `id` (`None`: closes MIDI). Returns a status.
     fn open(&mut self, app: &mut App, id: Option<String>) -> String {
+        if let (Some(id), Some((output, name))) = (&id, &app.midi_output) {
+            if midi::echoes(id, output) {
+                return format!("MIDI input not changed: {name} is the MIDI output, {ECHOES}");
+            }
+        }
         // Close first: a port can be open only once. The keys held on it
         // will never send their releases.
         self.release |= self.input.take().is_some();
@@ -9842,6 +9850,11 @@ impl MidiOutSession {
 
     /// Opens the output with `id` (`None`: closes it). Returns a status.
     fn open(&mut self, app: &mut App, id: Option<String>) -> String {
+        if let (Some(id), Some((input, name))) = (&id, &app.midi_input) {
+            if midi::echoes(input, id) {
+                return format!("MIDI output not changed: {name} is the MIDI input, {ECHOES}");
+            }
+        }
         // Closing it lets go of every note it sent.
         self.thread = None;
         app.midi_output = None;

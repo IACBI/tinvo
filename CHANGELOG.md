@@ -17,6 +17,7 @@ Author: 𝓐.𝓒.𝓑
 - A plugin that could not restart lost its changes since the last save: the next save wrote its old settings and said the project was saved. Its settings are now kept, and the project is marked unsaved.
 - On Linux, an X error on a plugin's own connection to the display could end TINVO at once, leaving the terminal unusable and the unsaved edits not autosaved. It is now ignored, unless the plugin set a handler of its own for it.
 - On Linux, plain `tinvo` listened to the ALSA sequencer's Midi Through port, which comes first, rather than the keyboard plugged in. It now opens a device's input first; `M` still lists Midi Through.
+- On Linux, choosing the ALSA sequencer's Midi Through as both the MIDI input and the MIDI output made notes played on a MIDI-out track come back and go out again for ever. That choice is now refused, and the status line says why.
 - After the audio output dropped out for a moment (between about 70 and 290 ms), a MIDI-out track and the MIDI clock could fall silent for minutes, every note judged too late to send. The MIDI output now follows the output's new timing within a few callbacks.
 
 ## [0.31.0] - 2026-12-08

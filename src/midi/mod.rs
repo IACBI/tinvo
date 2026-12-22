@@ -176,6 +176,16 @@ pub fn first_input() -> Option<Port> {
     inputs().ok()?.into_iter().next()
 }
 
+/// Whether the input `input` and the output `output` (port ids) are one
+/// port that sends back what it is sent, so notes played on a MIDI-out
+/// track would come back as played, and go out again, for ever.
+pub fn echoes(input: &str, output: &str) -> bool {
+    // A device's input and output are often one port too (or, on Windows,
+    // one name), which sends nothing back: only the ALSA sequencer's Midi
+    // Through, a client the kernel names, is known to.
+    input == output && input.starts_with("seq:Midi Through:")
+}
+
 /// Picks the input port `query` names: an exact id, else the one port whose
 /// name contains `query` (ignoring case).
 pub fn find_port<'a>(ports: &'a [Port], query: &str) -> Result<&'a Port, String> {
@@ -412,6 +422,18 @@ mod platform {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_midi_through_as_input_and_output_echoes() {
+        let through = "seq:Midi Through:Midi Through Port-0";
+        assert!(echoes(through, through));
+        assert!(!echoes(through, "seq:Midi Through:Midi Through Port-1"), "another port");
+        // A device's input and output share a port (or, on Windows, a name)
+        // and do not send back what they are sent.
+        let device = "seq:USB MIDI Interface:USB MIDI Interface MIDI 1";
+        assert!(!echoes(device, device));
+        assert!(!echoes("USB MIDI Interface", "USB MIDI Interface"));
+    }
 
     #[test]
     fn the_input_listened_to_by_default_is_a_device_not_midi_through() {
