@@ -1021,7 +1021,12 @@ const TAKE_TAIL: Duration = Duration::from_secs(2);
 
 pub struct App {
     pub project: Project,
+    /// Where the project is saved, absolute: the working folder may change
+    /// under the session (a plugin's file dialog changes it).
     pub path: Option<PathBuf>,
+    /// The working folder the session started in: an untitled session's
+    /// audio files go there, and paths in it are named from it.
+    home: PathBuf,
     pub dirty: bool,
     /// Counts edits; the autosave writes when it moves.
     pub revision: u64,
@@ -1339,9 +1344,11 @@ impl App {
             })
             .collect();
         let saved_files = files_of(&project);
+        let home = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         Self {
             project,
-            path,
+            path: path.map(|p| std::path::absolute(&p).unwrap_or(p)),
+            home,
             dirty: false,
             revision: 0,
             autosave: Autosave::default(),
@@ -1643,12 +1650,17 @@ impl App {
     }
 
     /// Where the audio files the editor makes go: beside the project, or
-    /// in the working folder.
+    /// in the working folder the session started in.
     fn audio_folder(&self) -> PathBuf {
         match self.path.as_ref().and_then(|p| p.parent()) {
             Some(d) if !d.as_os_str().is_empty() => d.to_path_buf(),
-            _ => std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+            _ => self.home.clone(),
         }
+    }
+
+    /// `path` as a status names it ([`shown_from`] the session's start).
+    fn shown(&self, path: &Path) -> String {
+        shown_from(&self.home, path)
     }
 
     /// Whether a path leads where a file the project, its saved file or its
@@ -4706,8 +4718,9 @@ impl App {
                 }
                 match kind {
                     PromptKind::SaveAs => {
-                        let path = with_extension(&text, FILE_EXTENSION);
-                        let tvo = path.extension().is_some_and(|e| e.eq_ignore_ascii_case(FILE_EXTENSION));
+                        let typed = with_extension(&text, FILE_EXTENSION);
+                        let tvo = typed.extension().is_some_and(|e| e.eq_ignore_ascii_case(FILE_EXTENSION));
+                        let path = sample_mod::absolute(&typed.to_string_lossy());
                         // A project opened under another name may be saved
                         // there again; a new name is a .tvo file.
                         let ours = self.path.as_deref() == Some(path.as_path())
@@ -4724,11 +4737,11 @@ impl App {
                                 self.save_to(path);
                             }
                         } else {
-                            self.set_status(format!("Not saved: {} is not a .{FILE_EXTENSION} file", path.display()));
+                            self.set_status(format!("Not saved: {} is not a .{FILE_EXTENSION} file", typed.display()));
                         }
                     }
                     PromptKind::Export => {
-                        let path = with_extension(&text, "wav");
+                        let path = sample_mod::absolute(&with_extension(&text, "wav").to_string_lossy());
                         // What would be refused anyway is not asked about.
                         // A MIDI file has a limit of its own, not a WAV file's.
                         let too_long = if crate::smf::is_midi_path(&path) {
@@ -6016,7 +6029,7 @@ impl App {
                 None => self.mode = Mode::Prompt(PromptKind::SaveAs, "untitled.tvo".into()),
             },
             Action::SaveAs => {
-                let current = self.path.as_ref().map_or("untitled.tvo".into(), |p| p.display().to_string());
+                let current = self.path.as_ref().map_or("untitled.tvo".into(), |p| self.shown(p));
                 self.mode = Mode::Prompt(PromptKind::SaveAs, current);
             }
             Action::Export => {
@@ -7480,6 +7493,7 @@ impl App {
             Ok(taken) => taken,
             Err(e) => return self.set_status(format!("Not saved: {e}")),
         };
+        let shown = self.shown(&path);
         let failed = self.sync_for_save();
         match self.project.save(&path) {
             Ok(()) => {
@@ -7495,12 +7509,11 @@ impl App {
                     self.autosave.saved(&path, self.revision);
                 }
                 self.set_status(match (unlocked, failed.first()) {
-                    (_, Some(f)) => format!("Saved {}, but {f}; its last saved state was kept", path.display()),
-                    (Some(why), None) => format!(
-                        "Saved {}, but {why}; another session could open it too, and it is not autosaved",
-                        path.display()
-                    ),
-                    (None, None) => format!("Saved {}", path.display()),
+                    (_, Some(f)) => format!("Saved {shown}, but {f}; its last saved state was kept"),
+                    (Some(why), None) => {
+                        format!("Saved {shown}, but {why}; another session could open it too, and it is not autosaved")
+                    }
+                    (None, None) => format!("Saved {shown}"),
                 });
                 self.saved_files = files_of(&self.project);
                 self.path = Some(path);
@@ -7510,7 +7523,7 @@ impl App {
                     self.lock = lock;
                 }
             }
-            Err(e) => self.set_status(format!("Save failed: {}: {e}", path.display())),
+            Err(e) => self.set_status(format!("Save failed: {shown}: {e}")),
         }
     }
 
@@ -7550,7 +7563,7 @@ impl App {
     fn save_check(&self, path: &Path, moving: bool) -> Result<(Option<Lock>, Option<String>), String> {
         let kept = self.kept_files();
         render::check_overwrite_keeping(&self.project, None, path, kept.iter().map(String::as_str))
-            .map_err(|e| format!("{} {e}", path.display()))?;
+            .map_err(|e| format!("{} {e}", self.shown(path)))?;
         if !moving {
             return Ok((None, None));
         }
@@ -7615,7 +7628,7 @@ impl App {
     fn export(&mut self, path: &Path, replace: bool) {
         let failed = self.sync_states();
         if let Err(e) = self.check_destination(path) {
-            return self.set_status(format!("Not exported: {} {e}", path.display()));
+            return self.set_status(format!("Not exported: {} {e}", self.shown(path)));
         }
         if crate::smf::is_midi_path(path) {
             let loops = self.export_loops;
@@ -7628,7 +7641,7 @@ impl App {
                 Ok(()) => {
                     let what = self.export_source_label();
                     let passes = if loops == 1 { String::new() } else { format!(" ×{loops}") };
-                    self.set_status(format!("Exported {what}{passes} as a MIDI file to {}", path.display()));
+                    self.set_status(format!("Exported {what}{passes} as a MIDI file to {}", self.shown(path)));
                 }
                 Err(e) => self.set_status(format!("Export failed: {e}")),
             }
@@ -7727,7 +7740,7 @@ impl App {
                     "Exported {:.1} s {} to {} in {:.2} s ({}{clip}){stale}",
                     secs,
                     self.export_format.label(),
-                    to.display(),
+                    self.shown(&to),
                     started.elapsed().as_secs_f32(),
                     meter.finish().summary(),
                 ));
@@ -9453,6 +9466,15 @@ fn with_extension(text: &str, ext: &str) -> PathBuf {
     if p.extension().is_some() { p } else { p.with_extension(ext) }
 }
 
+/// `path` as a status names it: from the working folder `home`, as it was
+/// typed there, or else whole.
+fn shown_from(home: &Path, path: &Path) -> String {
+    match path.strip_prefix(home) {
+        Ok(rest) if !rest.as_os_str().is_empty() => rest.display().to_string(),
+        _ => path.display().to_string(),
+    }
+}
+
 /// Starts the audio engine for `project`. Returns the stream and UI link, or
 /// the reason audio is unavailable.
 pub fn start_audio(
@@ -9853,6 +9875,11 @@ pub unsafe fn run(
     // session's: a running session's autosave is not one to recover.
     // A MIDI file is read into a new project, which is saved apart from it.
     let midi = path.as_deref().is_some_and(crate::smf::is_midi_path);
+    // Absolute before anything is opened, locked or autosaved by it: the
+    // working folder may change under the session.
+    let home = std::env::current_dir().unwrap_or_default();
+    let path = path.map(|p| std::path::absolute(&p).unwrap_or(p));
+    let shown = |p: &Path| shown_from(&home, p);
     let project_path = path.as_deref().filter(|_| !midi);
     let (base, lock, lock_notice) = session_lock(project_path, autosave::state_dir().as_deref())?;
     // Why the project file could not be read, when it could not.
@@ -9860,14 +9887,14 @@ pub unsafe fn run(
     let (project, path, mut message) = match path {
         Some(p) if midi => {
             let imported = crate::smf::load(&p)?;
-            let msg = format!("Imported {}: {}; save it to keep it as a project.", p.display(), imported.summary());
+            let msg = format!("Imported {}: {}; save it to keep it as a project.", shown(&p), imported.summary());
             (imported.project, None, msg)
         }
         // Something at the name, even a link to nothing, is not a new
         // project: its autosave must not be discarded as one's would be.
         Some(p) if std::fs::symlink_metadata(&p).is_ok() => match Project::load(&p) {
             Ok(proj) => {
-                let msg = format!("Opened {}", p.display());
+                let msg = format!("Opened {}", shown(&p));
                 (proj, Some(p), msg)
             }
             // Its autosave may still be good; asked about below.
@@ -9877,7 +9904,7 @@ pub unsafe fn run(
             }
         },
         Some(p) => {
-            let msg = format!("New project; it will be saved to {}", p.display());
+            let msg = format!("New project; it will be saved to {}", shown(&p));
             (Project::starter(), Some(p), msg)
         }
         None => (Project::demo(), None, format!("Demo beat loaded. {play} plays, {help} shows all keys.")),

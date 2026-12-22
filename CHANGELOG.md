@@ -13,6 +13,7 @@ Author: 𝓐.𝓒.𝓑
 - The README links to the guide, gives the Windows download's size as about 4 MB, and links to the documents the downloads do not include on GitHub, so its links work in an unpacked download too. Its Turkish section addresses the reader one way throughout.
 
 ### Fixed
+- A project opened by a relative path (`tinvo song.tvo`) is saved, autosaved and locked where it was opened, and its takes go beside it, also when the working folder changes meanwhile (a plugin's file dialog changes it on Windows); a save could write over another `song.tvo` in the new folder. A name typed for Save As or an export is taken from the folder it was typed in, and an untitled session's takes stay in the folder TINVO started in.
 - A settings file or project saved as "UTF-8 with BOM" (as Notepad and Windows PowerShell 5.1 can) loads, where TINVO refused to start or said the project had no `tinvo` header.
 - A MIDI file cut short in the middle of an event is imported as far as it goes, and said to be incomplete, as one cut between events already was; it was refused.
 - A WAV file with a broken chunk after its audio (one that claims to run past the end of the file) loads; it was refused.
