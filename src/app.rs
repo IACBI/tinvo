@@ -934,6 +934,9 @@ struct SongTake {
     sent: bool,
     /// The user stopped it (or it reached its longest).
     stopping: bool,
+    /// The recorder holds as much as a recording can: the input after that
+    /// is not in the file.
+    full: bool,
     /// The output frame the song's first frame was heard on, as the engine
     /// reported it.
     start: Option<u64>,
@@ -1712,6 +1715,7 @@ impl App {
             entry,
             sent: false,
             stopping: false,
+            full: false,
             start: None,
             end: None,
             deadline: None,
@@ -1894,6 +1898,9 @@ impl App {
             return Err("the song's start came back before the input started".into());
         }
         let (start, end) = (from as u64, to.round().max(0.0) as u64);
+        // A full recorder stopped the take: what it holds is placed.
+        let cut = s.full && end > rec.frames;
+        let end = if cut { rec.frames } else { end };
         if end > rec.frames {
             return Err("the input stopped before the song's end came back".into());
         }
@@ -1904,7 +1911,8 @@ impl App {
             return Err(why.into());
         }
         let clip = ClipData { start, ..ClipData::new(key.clone(), anchor, 0, len) };
-        let secs = out_frames as f64 / f64::from(s.out_rate);
+        let secs =
+            if cut { len as f64 / f64::from(rec.sample_rate) } else { out_frames as f64 / f64::from(s.out_rate) };
         // A punch that ran to its last entry's end ends there exactly: the
         // frames the engine rounded it to say no more than that.
         let a_secs = tl.seconds(usize::from(anchor), 0.0);
@@ -1972,8 +1980,9 @@ impl App {
             us => format!("{} ms round trip", settings_mod::round_trip_text(us)),
         };
         let gave = if replaced > 0 { format!(", in place of {replaced} clip(s)") } else { String::new() };
+        let cut = if cut { " · the take stopped at the longest a recording can be" } else { "" };
         Ok(format!(
-            "Recorded take {count}: {} onto {}, entry {}{gave} · {trip}",
+            "Recorded take {count}: {} onto {}, entry {}{gave}{cut} · {trip}",
             clipview::describe(&clip, Some(&audio)),
             self.project.tracks[t].name,
             anchor + 1
@@ -2035,7 +2044,12 @@ impl App {
         let song = take.song.is_some();
         match take.recorder.drain() {
             Ok(false) => {}
-            Ok(true) if song => self.stop_song_take(),
+            Ok(true) if song => {
+                if let Some(s) = &mut take.song {
+                    s.full = true;
+                }
+                self.stop_song_take();
+            }
             Ok(true) => return self.finish_take(true, Some("longest sample reached".into())),
             Err(e) => return self.finish_take(true, Some(e)),
         }
@@ -7044,14 +7058,17 @@ impl App {
         };
         let text = match kind {
             // As long as it is, to be changed.
-            PromptKind::ClipStretch => {
-                let beats = format!("{:.3}", rework::beats(&self.clip_timeline(), &c, &audio));
-                beats.trim_end_matches('0').trim_end_matches('.').to_string()
-            }
+            PromptKind::ClipStretch => self.length_text(&c, &audio),
             PromptKind::ClipTune => self.tune_text.clone(),
             _ => String::new(),
         };
         self.mode = Mode::Prompt(kind, text);
+    }
+
+    /// Clip `c`'s length in beats as the stretch prompt offers it.
+    fn length_text(&self, c: &ClipData, audio: &crate::clip::ClipAudio) -> String {
+        let beats = format!("{:.3}", rework::beats(&self.clip_timeline(), c, audio));
+        beats.trim_end_matches('0').trim_end_matches('.').to_string()
     }
 
     /// Starts reworking the clip under the clip view's cursor as `text`,
@@ -7063,7 +7080,9 @@ impl App {
         let work = match kind {
             PromptKind::ClipStretch => {
                 let ratio = rework::Length::parse(text)?.ratio(&self.clip_timeline(), &clip, &audio)?;
-                if (ratio * len as f64).round().max(1.0) as u64 == len {
+                // The length offered, or one within what it is rounded to.
+                let offered = text.trim() == self.length_text(&clip, &audio);
+                if offered || (ratio - 1.0).abs() <= 1e-3 || (ratio * len as f64).round().max(1.0) as u64 == len {
                     return Err("the clip is that long already".into());
                 }
                 Work::Stretch(ratio)
@@ -15642,6 +15661,19 @@ mod tests {
         during: impl FnOnce(&mut App),
         rate: f64,
     ) -> (App, u64) {
+        room_take_limited(name, ready, when, during, rate, sample_mod::MAX_FRAMES as u64)
+    }
+
+    /// [`room_take_drifting`], the recorder full once it holds `limit`
+    /// frames.
+    fn room_take_limited(
+        name: &str,
+        ready: impl FnOnce(&mut App),
+        when: u64,
+        during: impl FnOnce(&mut App),
+        rate: f64,
+        limit: u64,
+    ) -> (App, u64) {
         let mut p = Project::new();
         p.song = vec![0, 0];
         p.apply(Edit::AddTrack(InstrumentKind::Audio)).unwrap();
@@ -15660,7 +15692,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let (r, mut frames_tx, mut times_tx) = Recorder::fed(&dir.join("take.wav"), 44_100, 1);
-        a.begin_song_take(r);
+        a.begin_song_take(r.limited(limit));
         let t0 = Instant::now();
         let at = |s: f64| t0 + Duration::from_secs_f64(s);
         let (mut delivered, mut during) = (0u64, Some(during));
@@ -15722,6 +15754,24 @@ mod tests {
         keys(&mut a, &[Key::Char('u')]);
         assert_eq!(a.project.tracks[0].clips.len(), 1, "one undo step");
         assert_eq!(a.project.tracks[0].clips[0].path, "gone.wav");
+    }
+
+    #[test]
+    fn a_take_that_fills_the_recorder_is_placed_as_far_as_it_went() {
+        // Full after 1.5 s of the song's 4.
+        let (a, start) = room_take_limited("full", |_| {}, 10_000, |_| {}, 44_100.0, 70_000);
+        assert!(a.take.is_none(), "{:?}", a.status_text());
+        let heard = |out: u64| (out as f64 / 48_000.0 + 0.0075 - 0.003) * 44_100.0;
+        // The clip at 2.25 s is past where it stopped, and stays.
+        let clips = a.project.tracks[0].clips.to_vec();
+        let at: Vec<_> = clips.iter().map(|c| (c.at(), c.path.ends_with("take.wav"))).collect();
+        assert_eq!(at, [((0, 0), true), ((1, 12), false)], "{:?}", a.status_text());
+        let c = &clips[0];
+        assert_eq!(c.start, heard(start).round() as u64);
+        assert_eq!(c.start + c.len, 70_000);
+        let status = a.status_text().unwrap_or_default();
+        assert!(status.starts_with("Recorded take 1: take.wav · "), "{status}");
+        assert!(status.contains("the take stopped at the longest a recording can be"), "{status}");
     }
 
     #[test]
@@ -16185,6 +16235,21 @@ mod tests {
         ask(&mut a, '*', "60bpm");
         until_reworked(&mut a);
         assert_eq!(a.project.tracks[0].clips[0].len, 72_000, "{:?}", a.status_text());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_length_offered_taken_as_it_is_stretches_nothing() {
+        let (mut a, dir) = rework_app("offered");
+        // 3.9996 beats, offered as 4; 0.1004, as 0.1, 0.4 % less.
+        for (len, offered) in [(95_990, "4"), (2410, "0.1")] {
+            a.project.tracks[0].clips = vec![ClipData { len, ..a.project.tracks[0].clips[0].clone() }].into();
+            keys(&mut a, &[Key::Char('*')]);
+            assert_eq!(a.mode, Mode::Prompt(PromptKind::ClipStretch, offered.into()));
+            keys(&mut a, &[Key::Enter]);
+            assert!(a.reworking.is_none(), "{len}");
+            assert_eq!(a.status_text(), Some("Cannot do that: the clip is that long already"));
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -17,6 +17,8 @@ Author: 𝓐.𝓒.𝓑
 - A stretch keeps each hit as loud as it was: a hit came out up to 3.5 dB louder when made longer, and up to 3 dB quieter when made shorter.
 - Tuning and voice transposing follow notes down to 40 Hz (bass E1), and leave a lower one alone down to a five-string bass's low B: a note below 60 Hz was taken for a much higher one and moved out of tune.
 - Tuning and voice transposing follow notes up to 2000 Hz. A higher note was taken for the octave below and came out with a faint note an octave down.
+- A take onto an audio track that runs into the longest a recording can be is placed, as far as it went, and the message says so. It was kept, but not placed.
+- Stretching a clip to the length the prompt offers changes nothing, where it made a new file a hair longer or shorter.
 
 ## [0.31.0] - 2026-12-08
 
