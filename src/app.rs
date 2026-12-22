@@ -941,6 +941,9 @@ struct SongTake {
     sent: bool,
     /// The user stopped it (or it reached its longest).
     stopping: bool,
+    /// The recorder holds as much as a recording can: the input after that
+    /// is not in the file.
+    full: bool,
     /// The output frame the song's first frame was heard on, as the engine
     /// reported it.
     start: Option<u64>,
@@ -1742,6 +1745,7 @@ impl App {
             entry,
             sent: false,
             stopping: false,
+            full: false,
             start: None,
             end: None,
             deadline: None,
@@ -1924,6 +1928,9 @@ impl App {
             return Err("the song's start came back before the input started".into());
         }
         let (start, end) = (from as u64, to.round().max(0.0) as u64);
+        // A full recorder stopped the take: what it holds is placed.
+        let cut = s.full && end > rec.frames;
+        let end = if cut { rec.frames } else { end };
         if end > rec.frames {
             return Err("the input stopped before the song's end came back".into());
         }
@@ -1934,7 +1941,8 @@ impl App {
             return Err(why.into());
         }
         let clip = ClipData { start, ..ClipData::new(key.clone(), anchor, 0, len) };
-        let secs = out_frames as f64 / f64::from(s.out_rate);
+        let secs =
+            if cut { len as f64 / f64::from(rec.sample_rate) } else { out_frames as f64 / f64::from(s.out_rate) };
         // A punch that ran to its last entry's end ends there exactly: the
         // frames the engine rounded it to say no more than that.
         let a_secs = tl.seconds(usize::from(anchor), 0.0);
@@ -2002,8 +2010,9 @@ impl App {
             us => format!("{} ms round trip", settings_mod::round_trip_text(us)),
         };
         let gave = if replaced > 0 { format!(", in place of {replaced} clip(s)") } else { String::new() };
+        let cut = if cut { " · the take stopped at the longest a recording can be" } else { "" };
         Ok(format!(
-            "Recorded take {count}: {} onto {}, entry {}{gave} · {trip}",
+            "Recorded take {count}: {} onto {}, entry {}{gave}{cut} · {trip}",
             clipview::describe(&clip, Some(&audio)),
             self.project.tracks[t].name,
             anchor + 1
@@ -2065,7 +2074,12 @@ impl App {
         let song = take.song.is_some();
         match take.recorder.drain() {
             Ok(false) => {}
-            Ok(true) if song => self.stop_song_take(),
+            Ok(true) if song => {
+                if let Some(s) = &mut take.song {
+                    s.full = true;
+                }
+                self.stop_song_take();
+            }
             Ok(true) => return self.finish_take(true, Some("longest sample reached".into())),
             Err(e) => return self.finish_take(true, Some(e)),
         }
@@ -3632,6 +3646,13 @@ impl App {
             Ok(()) => format!("; the unsaved edits were autosaved to {}", path.display()),
             Err(e) => format!("; the unsaved edits could not be autosaved to {}: {e}", path.display()),
         }
+    }
+
+    /// Serves what the plugins run on the main thread between the
+    /// terminal's waits (see [`Plugins::serve_main_thread`]).
+    pub fn serve_main_thread(&mut self, ready: &[(i32, u32)], round: u64) {
+        self.bring_home();
+        self.plugins.serve_main_thread(ready, round);
     }
 
     pub fn tick(&mut self) {
@@ -5431,6 +5452,7 @@ impl App {
             }
             _ => {}
         }
+        self.bring_home();
         let requests = self.plugins.poll();
         self.serve_plugins(requests);
         let live = &self.live;
@@ -5473,6 +5495,34 @@ impl App {
         let dirty = self.live.iter().filter(|l| l.saves).fold(false, |d, l| l.handle.take_state_dirty() | d);
         if dirty {
             self.touch();
+        }
+    }
+
+    /// Saves the state of `instance`, about to be destroyed here, into the
+    /// project for the place it plays: a change the project lacks is an
+    /// unsaved one. One that cannot save keeps the state it had.
+    fn keep_state_of(&mut self, instance: &Instance) {
+        let token = instance.token();
+        let Some(place) = self.live.iter().find(|l| l.saves && l.handle.token() == token).map(|l| l.place) else {
+            return;
+        };
+        let Ok(state) = instance.save_state() else { return };
+        if state.as_deref() != self.project.plugin_state(place).map(|s| &s[..]) {
+            self.project.set_plugin_state(place, state.map(Into::into));
+            self.trim_states();
+            self.touch();
+        }
+    }
+
+    /// Destroys the instances that came home from an engine dropped on
+    /// another thread, once the states of those still playing for a place
+    /// are saved: the device thread drops its engine before the editor
+    /// learns that the device is lost ([`App::audio_failed`]).
+    fn bring_home(&mut self) {
+        let home = self.plugins.take_home();
+        if !home.is_empty() {
+            self.keep_leaving_changes();
+            self.sync_states();
         }
     }
 
@@ -5642,6 +5692,7 @@ impl App {
                     let token = instance.token();
                     let name =
                         self.plugins.plugin_of(token).map_or_else(|| "A plugin".to_string(), |r| self.plugins.name(r));
+                    self.keep_state_of(&instance);
                     // Destroyed here, with its slot left empty.
                     drop(instance);
                     self.plugins.forget(token);
@@ -7080,14 +7131,17 @@ impl App {
         };
         let text = match kind {
             // As long as it is, to be changed.
-            PromptKind::ClipStretch => {
-                let beats = format!("{:.3}", rework::beats(&self.clip_timeline(), &c, &audio));
-                beats.trim_end_matches('0').trim_end_matches('.').to_string()
-            }
+            PromptKind::ClipStretch => self.length_text(&c, &audio),
             PromptKind::ClipTune => self.tune_text.clone(),
             _ => String::new(),
         };
         self.mode = Mode::Prompt(kind, text);
+    }
+
+    /// Clip `c`'s length in beats as the stretch prompt offers it.
+    fn length_text(&self, c: &ClipData, audio: &crate::clip::ClipAudio) -> String {
+        let beats = format!("{:.3}", rework::beats(&self.clip_timeline(), c, audio));
+        beats.trim_end_matches('0').trim_end_matches('.').to_string()
     }
 
     /// Starts reworking the clip under the clip view's cursor as `text`,
@@ -7099,7 +7153,9 @@ impl App {
         let work = match kind {
             PromptKind::ClipStretch => {
                 let ratio = rework::Length::parse(text)?.ratio(&self.clip_timeline(), &clip, &audio)?;
-                if (ratio * len as f64).round().max(1.0) as u64 == len {
+                // The length offered, or one within what it is rounded to.
+                let offered = text.trim() == self.length_text(&clip, &audio);
+                if offered || (ratio - 1.0).abs() <= 1e-3 || (ratio * len as f64).round().max(1.0) as u64 == len {
                     return Err("the clip is that long already".into());
                 }
                 Work::Stretch(ratio)
@@ -7747,6 +7803,7 @@ impl App {
                 if replace { (file.finish()?, path.to_path_buf()) } else { file.finish_new_except(named)? };
             Ok((frames, stats, to))
         });
+        self.bring_home();
         self.serve_plugins(asked);
         match result {
             Ok((frames, stats, to)) => {
@@ -9732,6 +9789,9 @@ impl Output {
     }
 }
 
+/// Why a port cannot be both the MIDI input and the output.
+const ECHOES: &str = "and sends back what it is sent: notes played on a MIDI-out track would go round for ever";
+
 /// The MIDI input for the session. Its handler, on the backend's thread,
 /// pushes each note to the engine (to sound at once) and to the UI (for
 /// step entry); both mailboxes outlive inputs and engines.
@@ -9763,6 +9823,11 @@ impl MidiSession {
 
     /// Opens the input with `id` (`None`: closes MIDI). Returns a status.
     fn open(&mut self, app: &mut App, id: Option<String>) -> String {
+        if let (Some(id), Some((output, name))) = (&id, &app.midi_output) {
+            if midi::echoes(id, output) {
+                return format!("MIDI input not changed: {name} is the MIDI output, {ECHOES}");
+            }
+        }
         // Close first: a port can be open only once. The keys held on it
         // will never send their releases.
         self.release |= self.input.take().is_some();
@@ -9862,6 +9927,11 @@ impl MidiOutSession {
 
     /// Opens the output with `id` (`None`: closes it). Returns a status.
     fn open(&mut self, app: &mut App, id: Option<String>) -> String {
+        if let (Some(id), Some((input, name))) = (&id, &app.midi_input) {
+            if midi::echoes(input, id) {
+                return format!("MIDI output not changed: {name} is the MIDI input, {ECHOES}");
+            }
+        }
         // Closing it lets go of every note it sent.
         self.thread = None;
         app.midi_output = None;
@@ -10041,7 +10111,7 @@ pub unsafe fn run(
     let midi_id = match midi_start {
         MidiStart::Off => None,
         MidiStart::Port(id) => Some(id),
-        MidiStart::First => midi::inputs().ok().and_then(|ports| ports.into_iter().next()).map(|p| p.id),
+        MidiStart::First => midi::first_input().map(|p| p.id),
     };
     if midi_id.is_some() {
         let status = midi.open(&mut app, midi_id);
@@ -10145,7 +10215,7 @@ pub unsafe fn run(
                 return Err("ended by a signal".into());
             }
             term.check_wake(&mut wake).map_err(|e| e.to_string())?;
-            app.plugins.serve_main_thread(&std::mem::take(&mut wake.ready), round);
+            app.serve_main_thread(&std::mem::take(&mut wake.ready), round);
             output.poll(&mut app);
             midi.poll(&mut app);
             midi_out.poll(&mut app);
@@ -15741,6 +15811,19 @@ mod tests {
         during: impl FnOnce(&mut App),
         rate: f64,
     ) -> (App, u64) {
+        room_take_limited(name, ready, when, during, rate, sample_mod::MAX_FRAMES as u64)
+    }
+
+    /// [`room_take_drifting`], the recorder full once it holds `limit`
+    /// frames.
+    fn room_take_limited(
+        name: &str,
+        ready: impl FnOnce(&mut App),
+        when: u64,
+        during: impl FnOnce(&mut App),
+        rate: f64,
+        limit: u64,
+    ) -> (App, u64) {
         let mut p = Project::new();
         p.song = vec![0, 0];
         p.apply(Edit::AddTrack(InstrumentKind::Audio)).unwrap();
@@ -15759,7 +15842,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let (r, mut frames_tx, mut times_tx) = Recorder::fed(&dir.join("take.wav"), 44_100, 1);
-        a.begin_song_take(r);
+        a.begin_song_take(r.limited(limit));
         let t0 = Instant::now();
         let at = |s: f64| t0 + Duration::from_secs_f64(s);
         let (mut delivered, mut during) = (0u64, Some(during));
@@ -15821,6 +15904,24 @@ mod tests {
         keys(&mut a, &[Key::Char('u')]);
         assert_eq!(a.project.tracks[0].clips.len(), 1, "one undo step");
         assert_eq!(a.project.tracks[0].clips[0].path, "gone.wav");
+    }
+
+    #[test]
+    fn a_take_that_fills_the_recorder_is_placed_as_far_as_it_went() {
+        // Full after 1.5 s of the song's 4.
+        let (a, start) = room_take_limited("full", |_| {}, 10_000, |_| {}, 44_100.0, 70_000);
+        assert!(a.take.is_none(), "{:?}", a.status_text());
+        let heard = |out: u64| (out as f64 / 48_000.0 + 0.0075 - 0.003) * 44_100.0;
+        // The clip at 2.25 s is past where it stopped, and stays.
+        let clips = a.project.tracks[0].clips.to_vec();
+        let at: Vec<_> = clips.iter().map(|c| (c.at(), c.path.ends_with("take.wav"))).collect();
+        assert_eq!(at, [((0, 0), true), ((1, 12), false)], "{:?}", a.status_text());
+        let c = &clips[0];
+        assert_eq!(c.start, heard(start).round() as u64);
+        assert_eq!(c.start + c.len, 70_000);
+        let status = a.status_text().unwrap_or_default();
+        assert!(status.starts_with("Recorded take 1: take.wav · "), "{status}");
+        assert!(status.contains("the take stopped at the longest a recording can be"), "{status}");
     }
 
     #[test]
@@ -16284,6 +16385,21 @@ mod tests {
         ask(&mut a, '*', "60bpm");
         until_reworked(&mut a);
         assert_eq!(a.project.tracks[0].clips[0].len, 72_000, "{:?}", a.status_text());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_length_offered_taken_as_it_is_stretches_nothing() {
+        let (mut a, dir) = rework_app("offered");
+        // 3.9996 beats, offered as 4; 0.1004, as 0.1, 0.4 % less.
+        for (len, offered) in [(95_990, "4"), (2410, "0.1")] {
+            a.project.tracks[0].clips = vec![ClipData { len, ..a.project.tracks[0].clips[0].clone() }].into();
+            keys(&mut a, &[Key::Char('*')]);
+            assert_eq!(a.mode, Mode::Prompt(PromptKind::ClipStretch, offered.into()));
+            keys(&mut a, &[Key::Enter]);
+            assert!(a.reworking.is_none(), "{len}");
+            assert_eq!(a.status_text(), Some("Cannot do that: the clip is that long already"));
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

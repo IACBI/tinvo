@@ -38,7 +38,8 @@
 //! - `hardrt`: needs real time (`clap.render`); `offlinerefuse`: refuses
 //!   to render offline;
 //! - `restart` (and `leak`): asks for a restart and a main-thread callback
-//!   in its first process call;
+//!   in its first process call; `restart` fails to activate while a file
+//!   named `refuse` is beside it;
 //! - `incomplete`: creates plugins without a `process`;
 //! - `initfail`: its plugins' `init` fails;
 //! - `nomain`: port 0 each way is not flagged main;
@@ -1196,6 +1197,9 @@ unsafe extern "C" fn plugin_activate(p: *const ClapPlugin, sample_rate: f64, min
     me.on_main();
     me.require(!me.active.load(Ordering::Relaxed) && min >= 1 && min <= max && sample_rate > 0.0);
     if mode() == Mode::NoActivate {
+        return false;
+    }
+    if mode() == Mode::Restart && PATH.lock().unwrap().as_ref().is_some_and(|p| p.with_file_name("refuse").exists()) {
         return false;
     }
     // SAFETY: activate, not active, so no audio-thread call.

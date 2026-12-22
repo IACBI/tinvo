@@ -148,6 +148,44 @@ pub fn inputs() -> Result<Vec<Port>, String> {
     platform::inputs()
 }
 
+/// The ALSA sequencer's client for its Midi Through ports (`snd-seq-dummy`),
+/// a fixed number.
+#[cfg(any(target_os = "linux", test))]
+const SEQ_THROUGH: i32 = 14;
+/// `SND_SEQ_PORT_TYPE_HARDWARE`: a port of a device's driver.
+#[cfg(any(target_os = "linux", test))]
+const SEQ_HARDWARE: u32 = 1 << 16;
+
+/// Which of the ALSA sequencer's input `ports`, as (client, port type),
+/// to listen to when none is named: the first of a device, else the first
+/// not a Midi Through port (which only echoes what other programs send it,
+/// and sorts first), else the first.
+#[cfg(any(target_os = "linux", test))]
+fn first_seq_input(ports: &[(i32, u32)]) -> usize {
+    let device = ports.iter().position(|&(client, kind)| client != SEQ_THROUGH && kind & SEQ_HARDWARE != 0);
+    device.or_else(|| ports.iter().position(|&(client, _)| client != SEQ_THROUGH)).unwrap_or(0)
+}
+
+/// The input port to listen to when none is named: the first, but on
+/// Linux a device's rather than the sequencer's Midi Through.
+pub fn first_input() -> Option<Port> {
+    #[cfg(target_os = "linux")]
+    if let Ok(port) = alsaseq::first_input() {
+        return port;
+    }
+    inputs().ok()?.into_iter().next()
+}
+
+/// Whether the input `input` and the output `output` (port ids) are one
+/// port that sends back what it is sent, so notes played on a MIDI-out
+/// track would come back as played, and go out again, for ever.
+pub fn echoes(input: &str, output: &str) -> bool {
+    // A device's input and output are often one port too (or, on Windows,
+    // one name), which sends nothing back: only the ALSA sequencer's Midi
+    // Through, a client the kernel names, is known to.
+    input == output && input.starts_with("seq:Midi Through:")
+}
+
 /// Picks the input port `query` names: an exact id, else the one port whose
 /// name contains `query` (ignoring case).
 pub fn find_port<'a>(ports: &'a [Port], query: &str) -> Result<&'a Port, String> {
@@ -384,6 +422,32 @@ mod platform {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_midi_through_as_input_and_output_echoes() {
+        let through = "seq:Midi Through:Midi Through Port-0";
+        assert!(echoes(through, through));
+        assert!(!echoes(through, "seq:Midi Through:Midi Through Port-1"), "another port");
+        // A device's input and output share a port (or, on Windows, a name)
+        // and do not send back what they are sent.
+        let device = "seq:USB MIDI Interface:USB MIDI Interface MIDI 1";
+        assert!(!echoes(device, device));
+        assert!(!echoes("USB MIDI Interface", "USB MIDI Interface"));
+    }
+
+    #[test]
+    fn the_input_listened_to_by_default_is_a_device_not_midi_through() {
+        const GENERIC: u32 = 1 << 1;
+        const SOFTWARE: u32 = 1 << 17;
+        let through = (SEQ_THROUGH, GENERIC | SOFTWARE);
+        let keyboard = (24, GENERIC | SEQ_HARDWARE);
+        let app = (128, GENERIC | SOFTWARE | (1 << 20));
+        assert_eq!(first_seq_input(&[through, app, keyboard]), 2, "a device first");
+        assert_eq!(first_seq_input(&[through, app]), 1, "then anything but Midi Through");
+        assert_eq!(first_seq_input(&[through, (SEQ_THROUGH, GENERIC)]), 0, "then the first");
+        assert_eq!(first_seq_input(&[keyboard, (25, GENERIC | SEQ_HARDWARE)]), 0);
+        assert_eq!(first_seq_input(&[]), 0);
+    }
 
     #[test]
     fn a_message_the_output_took_part_of_ends_before_the_next_starts() {

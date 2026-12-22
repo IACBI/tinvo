@@ -492,6 +492,22 @@ mod tests {
     }
 
     #[test]
+    fn a_high_voice_moved_gains_no_octave_below() {
+        for hz in [1200.0, 1500.0f64] {
+            let y = &moved(&[voice(48_000, 1.0, |_| hz)], Shift::By(2.0))[0];
+            let n = 32_768;
+            let p = crate::dsp::fft::power_spectrum(&y[4000..4000 + n]);
+            let around = |f: f64| {
+                let bin = (f * n as f64 / 48_000.0).round() as usize;
+                p[bin - 8..=bin + 8].iter().sum::<f64>()
+            };
+            let f = hz * (2.0f64 / 12.0).exp2();
+            let below = 10.0 * (around(f / 2.0) / around(f)).log10();
+            assert!(below < -40.0, "{hz}: {below} dB");
+        }
+    }
+
+    #[test]
     fn what_has_no_pitch_is_left_alone_and_channels_stay_together() {
         let mut seed = 7u32;
         let mut noise = || {

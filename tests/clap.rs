@@ -3979,6 +3979,36 @@ fn a_change_a_plugin_made_just_before_its_engine_went_is_unsaved() {
 }
 
 #[test]
+fn a_lost_device_keeps_states_even_when_its_instances_came_home_first() {
+    let dir = temp_dir("editor-home-first");
+    let mut p = Project::new();
+    p.apply(Edit::AddTrack(InstrumentKind::Plugin(sine_ref()))).unwrap();
+    // The device thread drops the engine, and the editor's next pass serves
+    // the plugins (its tick, or their timers and descriptors) before it
+    // learns that the device is lost.
+    for timers in [false, true] {
+        let mut ed = Editor::new(&dir, if timers { "homefirsttimers" } else { "homefirst" }, p.clone());
+        ed.pump();
+        assert!(probe(&ed, 0).poke(11, 20, 500), "a knob turned in its window");
+        render(&mut ed.engine, 256, 64);
+        let old = std::mem::replace(&mut ed.engine, Editor::engine(&ed.app).0);
+        std::thread::spawn(move || drop(old)).join().unwrap();
+        if timers {
+            ed.app.serve_main_thread(&[], 0);
+        } else {
+            ed.app.tick();
+        }
+        ed.app.audio_failed("unplugged".into());
+        assert!(ed.app.dirty, "timers: {timers}");
+        ed.reconnect();
+        ed.pump();
+        ed.key(Key::Tab);
+        assert_eq!(shown(&ed.app, "Level").as_deref(), Some("50.0 %"), "timers: {timers}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_plugin_s_window_closes_when_the_editor_gives_up_on_it() {
     // Where a test can open windows (see the test above).
     if cfg!(target_os = "macos") || cfg!(target_os = "linux") && std::env::var_os("TINVO_REQUIRE_X11").is_none() {
@@ -4329,6 +4359,39 @@ fn a_value_the_plugin_had_yet_to_get_reaches_a_new_engine() {
     assert!(!ed.app.dirty);
     let slot = PluginPlace::Slot(ChainId::Track(0), 0);
     assert_eq!(gain_in(&mut host, &file, Project::load(&song).unwrap().plugin_state(slot).unwrap()), Some(0.51));
+    drop(ed);
+    drop(host);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_plugin_that_cannot_restart_keeps_its_state() {
+    let dir = temp_dir("editor-cannot-restart");
+    let mut host = PluginHost::new();
+    let file = install(&dir, "own");
+    let mut p = Project::new();
+    p.apply(Edit::AddTrack(InstrumentKind::Synth)).unwrap();
+    p.apply(Edit::SetSlot { chain: ChainId::Track(0), slot: 0, kind: Some(EffectKind::Plugin(gain_ref())) }).unwrap();
+    let mut ed = Editor::new(&dir, "restart", p);
+    assert_eq!(ed.pump(), ["set_slot_plugin"]);
+    // A change the editor did not make (as in the plugin's window), then
+    // a restart asked for, which activating again refuses.
+    let place = PluginPlace::Slot(ChainId::Track(0), 0);
+    ed.engine.handle(EngineCommand::SetPluginParam { place, plugin: gain_ref(), id: 10, value: 0.75, serial: 1 });
+    render(&mut ed.engine, 256, 64);
+    std::fs::write(dir.join("restart").join("refuse"), "").unwrap();
+    for _ in 0..4 {
+        ed.app.tick();
+        ed.pump();
+        render(&mut ed.engine, 256, 64);
+    }
+    let problems = ed.app.plugin_problems();
+    assert!(problems.iter().any(|p| p.contains("could not restart")), "{problems:?}");
+    let song = dir.join("song.tvo");
+    ed.app.save_to(song.clone());
+    assert!(!ed.app.dirty);
+    let saved = Project::load(&song).unwrap().plugin_state(place).cloned();
+    assert_eq!(saved.and_then(|s| gain_in(&mut host, &file, &s)), Some(0.75));
     drop(ed);
     drop(host);
     let _ = std::fs::remove_dir_all(&dir);
