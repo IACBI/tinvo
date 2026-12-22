@@ -145,10 +145,40 @@ fn copy_new(from: &Path, to: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Replaces `path` with `bytes` atomically.
+/// Where the symbolic links at `path` lead, one to the next; `path`
+/// itself if it is no link. A link's target is found from its folder.
+fn link_target(path: &Path) -> io::Result<PathBuf> {
+    let mut at = path.to_path_buf();
+    // As many as Linux follows.
+    for _ in 0..40 {
+        match std::fs::symlink_metadata(&at) {
+            Ok(m) if m.file_type().is_symlink() => {
+                let to = std::fs::read_link(&at)?;
+                at = match at.parent() {
+                    Some(dir) => dir.join(to),
+                    None => to,
+                };
+            }
+            _ => return Ok(at),
+        }
+    }
+    Err(io::Error::other(format!("{}: too many levels of symbolic links", shown(path))))
+}
+
+/// Replaces `path` with `bytes` atomically. Through a symbolic link, the
+/// file it leads to is replaced and the link stays; on Unix the file keeps
+/// its permissions.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let path = &link_target(path)?;
     let (mut file, tmp) = create_temp_beside(path)?;
-    let result = file.write_all(bytes).and_then(|()| file.sync_all());
+    #[cfg(unix)]
+    let kept = match std::fs::metadata(path) {
+        Ok(old) => file.set_permissions(old.permissions()),
+        Err(_) => Ok(()),
+    };
+    #[cfg(not(unix))]
+    let kept = Ok(());
+    let result = kept.and_then(|()| file.write_all(bytes)).and_then(|()| file.sync_all());
     drop(file);
     let result = result.and_then(|()| std::fs::rename(&tmp, path));
     if result.is_err() {
@@ -327,6 +357,65 @@ mod tests {
         std::fs::create_dir(&sub).unwrap();
         assert!(write_atomic(&sub, b"x").is_err());
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Makes `link` a symbolic link to the file `to`, or says why it cannot
+    /// (Windows allows it only in developer mode or to an administrator).
+    fn symlink_file(to: &Path, link: &Path) -> io::Result<()> {
+        #[cfg(unix)]
+        return std::os::unix::fs::symlink(to, link);
+        #[cfg(windows)]
+        return std::os::windows::fs::symlink_file(to, link);
+        #[cfg(not(any(unix, windows)))]
+        return Err(io::Error::other("no symbolic links"));
+    }
+
+    #[test]
+    fn writing_through_a_symbolic_link_writes_the_file_it_leads_to() {
+        let dir = std::env::temp_dir().join(format!("tinvo-fsutil-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("real")).unwrap();
+        let real = dir.join("real").join("song.tvo");
+        std::fs::write(&real, "old").unwrap();
+        // A link to a link, each relative to its folder.
+        let (link, outer) = (dir.join("link.tvo"), dir.join("outer.tvo"));
+        if let Err(e) = symlink_file(Path::new("real/song.tvo"), &link) {
+            eprintln!("skipped: no symbolic links here ({e})");
+            std::fs::remove_dir_all(&dir).unwrap();
+            return;
+        }
+        symlink_file(Path::new("link.tvo"), &outer).unwrap();
+        write_atomic(&outer, b"new").unwrap();
+        assert_eq!(std::fs::read(&real).unwrap(), b"new");
+        for l in [&link, &outer] {
+            assert!(std::fs::symlink_metadata(l).unwrap().file_type().is_symlink(), "{}", l.display());
+        }
+        // A link to a file not there yet makes it.
+        std::fs::remove_file(&real).unwrap();
+        write_atomic(&link, b"again").unwrap();
+        assert_eq!(std::fs::read(&real).unwrap(), b"again");
+        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        // Nothing is left beside the link or the file.
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 3);
+        assert_eq!(std::fs::read_dir(dir.join("real")).unwrap().count(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_written_again_keeps_its_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("tinvo-fsutil-mode-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.conf");
+        std::fs::write(&path, "old").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::os::unix::fs::symlink(&path, dir.join("link")).unwrap();
+        write_atomic(&dir.join("link"), b"new").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"new");
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
