@@ -374,8 +374,9 @@ struct Meta {
 struct Turned {
     /// Its place, from 0 to 1.
     at: f32,
-    /// The parameter it set last and the place it set it to.
-    set: Option<(Option<u8>, LaneTarget, f32)>,
+    /// The place it last set its parameter to. A parameter still there is
+    /// held, wherever its track has moved meanwhile.
+    set: Option<f32>,
 }
 
 /// The parameter waiting for the next controller moved.
@@ -7792,7 +7793,7 @@ impl App {
     /// being where the controller was. One that stands elsewhere, as after a
     /// change made here, is left until the controller passes it, so it never
     /// jumps; a choice or a switch follows at once. Returns what it set.
-    fn turn(&mut self, c: &Control, at: f32, before: Option<Turned>) -> Option<(Option<u8>, LaneTarget, f32)> {
+    fn turn(&mut self, c: &Control, at: f32, before: Option<Turned>) -> Option<f32> {
         // One step of a controller.
         const NEAR: f32 = 1.0 / 126.0;
         let (track, target) = (c.track.unwrap_or(0), c.target);
@@ -7803,8 +7804,7 @@ impl App {
         let now = value(self)?;
         let knob = self.knob_on(c.track, target)?;
         let (is, label) = (knob.to_unit(now), knob.label());
-        let held =
-            before.and_then(|b| b.set).is_some_and(|(t, x, v)| (t, x) == (c.track, target) && (v - is).abs() < 0.002);
+        let held = before.and_then(|b| b.set).is_some_and(|v| (v - is).abs() < 0.002);
         let passed = before.is_some_and(|b| (b.at.min(at)..=b.at.max(at)).contains(&is));
         if !(held || passed || knob.is_stepped() || (at - is).abs() <= NEAR) {
             let way = if at < is { "up" } else { "down" };
@@ -7833,7 +7833,7 @@ impl App {
         let on = on.map_or(String::new(), |t| format!("{}: ", t.name));
         let (is, status) = (knob.to_unit(now), format!("{on}{label} {}", knob.format(now)));
         self.set_status(status);
-        Some((c.track, target, is))
+        Some(is)
     }
 
     pub fn save_to(&mut self, path: PathBuf) {
@@ -10072,9 +10072,6 @@ impl Output {
 /// Why a port cannot be both the MIDI input and the output.
 const ECHOES: &str = "and sends back what it is sent: notes played on a MIDI-out track would go round for ever";
 
-/// The MIDI input for the session. Its handler, on the backend's thread,
-/// pushes each note to the engine (to sound at once) and to the UI (for
-/// step entry); both mailboxes outlive inputs and engines.
 /// Where the controllers that move parameters were last put, since the UI
 /// last looked. Only the last place counts, so a flood of moves neither
 /// fills a mailbox nor costs an edit each.
@@ -10111,6 +10108,9 @@ impl Knobs {
     }
 }
 
+/// The MIDI input for the session. Its handler, on the backend's thread,
+/// pushes each note to the engine (to sound at once) and to the UI (for
+/// step entry); both mailboxes outlive inputs and engines.
 struct MidiSession {
     input: Option<midi::Input>,
     live: Arc<Mailbox<Message>>,
@@ -14978,6 +14978,29 @@ mod tests {
         for (value, pan) in [(127, 1.0), (0, -1.0), (64, 0.0)] {
             a.midi_control(3, 10, value);
             assert_eq!(a.project.tracks[bass].pan, pan);
+        }
+    }
+
+    #[test]
+    fn a_knob_keeps_its_parameter_as_tracks_move() {
+        let (mut a, bass) = knobs_app();
+        let params = a.project.tracks[bass].params.len() as u8;
+        // Every parameter, from every place: a value set and read back
+        // need not be to the bit where the knob is.
+        for (index, value) in (0..2 + params).flat_map(|i| [3, 29, 77, 126].map(|v| (i, v))) {
+            let c = Control { channel: 0, controller: 21, track: Some(bass as u8), target: LaneTarget::Track(index) };
+            a.project.set_control(c).unwrap();
+            a.turned.clear();
+            a.midi_control(0, 21, 0);
+            a.midi_control(0, 21, 127);
+            a.midi_control(0, 21, value);
+            a.edit(Edit::InsertTrack { index: 0, kind: InstrumentKind::Kick });
+            let to = if value < 64 { 127 } else { 0 };
+            a.midi_control(0, 21, to);
+            let spec = c.target.spec(InstrumentKind::Synth).unwrap();
+            let end = spec.from_unit(midi::unit(to));
+            assert_eq!(a.project.value_of(bass as u8 + 1, c.target), Some(end), "{} from {value}", spec.id);
+            a.edit(Edit::RemoveTrack(0));
         }
     }
 
