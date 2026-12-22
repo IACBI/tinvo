@@ -1663,6 +1663,17 @@ impl App {
         shown_from(&self.home, path)
     }
 
+    /// A path typed in a prompt, made absolute from the folder the session
+    /// started in, whatever the working folder is now: as statuses and
+    /// prompts name paths from there, `song.tvo` is the project's own.
+    fn typed_path(&self, text: &str) -> PathBuf {
+        if Path::new(text).has_root() {
+            sample_mod::absolute(text)
+        } else {
+            sample_mod::absolute(&self.home.join(text).to_string_lossy())
+        }
+    }
+
     /// Whether a path leads where a file the project, its saved file or its
     /// history names is, or was: a recording put there would play in its
     /// place once undo brings it back, or the project is opened again.
@@ -2863,7 +2874,7 @@ impl App {
     fn load_sample(&mut self, track: usize, text: &str) -> Result<(), String> {
         let synth = self.project.tracks[track].kind == InstrumentKind::Synth;
         let noun = if synth { "wavetable" } else { "sample" };
-        let path = sample_mod::absolute(text);
+        let path = self.typed_path(text);
         let key = path.to_string_lossy().into_owned();
         if let Some(why) = sample_mod::unstorable(&key) {
             return Err(why.into());
@@ -2933,7 +2944,7 @@ impl App {
     /// already loaded is used as it is; a region whose file does not load
     /// is left out and named.
     fn import_sfz(&mut self, track: usize, text: &str) -> Result<(), String> {
-        let path = sample_mod::absolute(text);
+        let path = self.typed_path(text);
         let name = path.file_name().map_or_else(|| text.to_string(), |n| n.to_string_lossy().into_owned());
         if let Some(lane) = self.trim_lane(track) {
             return Err(format!("Cannot import {name}: the {lane} lane would trim every zone; clear its points first"));
@@ -4720,7 +4731,7 @@ impl App {
                     PromptKind::SaveAs => {
                         let typed = with_extension(&text, FILE_EXTENSION);
                         let tvo = typed.extension().is_some_and(|e| e.eq_ignore_ascii_case(FILE_EXTENSION));
-                        let path = sample_mod::absolute(&typed.to_string_lossy());
+                        let path = self.typed_path(&typed.to_string_lossy());
                         // A project opened under another name may be saved
                         // there again; a new name is a .tvo file.
                         let ours = self.path.as_deref() == Some(path.as_path())
@@ -4741,7 +4752,7 @@ impl App {
                         }
                     }
                     PromptKind::Export => {
-                        let path = sample_mod::absolute(&with_extension(&text, "wav").to_string_lossy());
+                        let path = self.typed_path(&with_extension(&text, "wav").to_string_lossy());
                         // What would be refused anyway is not asked about.
                         // A MIDI file has a limit of its own, not a WAV file's.
                         let too_long = if crate::smf::is_midi_path(&path) {
@@ -7238,7 +7249,7 @@ impl App {
             return Err("Cannot place a clip: the song is empty".into());
         }
         let (e, p) = self.clip_cursor(&tl);
-        let path = sample_mod::absolute(text);
+        let path = self.typed_path(text);
         let key = path.to_string_lossy().into_owned();
         if let Some(why) = sample_mod::unstorable(&key) {
             return Err(why.into());

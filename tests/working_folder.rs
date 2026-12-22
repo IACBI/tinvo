@@ -23,7 +23,13 @@ fn a_project_opened_by_a_relative_path_is_saved_where_it_was_opened() {
     app.handle_key(Key::Char('x'));
     app.handle_key(Key::Ctrl('s'));
     let status = app.status_text().map(str::to_string);
-    // Typed in a prompt, a name is the working folder's at that moment.
+    // Save As offers the project's own name, which saves it again.
+    app.handle_key(Key::Char('x'));
+    app.handle_key(Key::Char('W'));
+    app.handle_key(Key::Enter);
+    let again = app.status_text().map(str::to_string);
+    let edited_twice = app.project.clone();
+    // A name typed in a prompt is the start folder's, as statuses name it.
     app.handle_key(Key::Char('W'));
     for _ in 0..40 {
         app.handle_key(Key::Backspace);
@@ -37,8 +43,11 @@ fn a_project_opened_by_a_relative_path_is_saved_where_it_was_opened() {
 
     assert_eq!(std::fs::read_to_string(b.join("song.tvo")).unwrap(), "theirs");
     assert_eq!(status.as_deref(), Some("Saved song.tvo"), "named as it was given");
-    assert_ne!(Project::load(&a.join("song.tvo")).unwrap(), Project::demo(), "the edit is saved");
-    assert!(Project::load(&b.join("other.tvo")).is_ok(), "{other:?}");
+    assert_eq!(again.as_deref(), Some("Saved song.tvo"));
+    assert_eq!(Project::load(&a.join("song.tvo")).unwrap(), edited_twice, "both edits are saved");
+    assert_eq!(other.as_deref(), Some("Saved other.tvo"));
+    assert_eq!(Project::load(&a.join("other.tvo")).unwrap(), edited_twice);
+    assert!(!b.join("other.tvo").exists());
     drop(app);
     std::fs::remove_dir_all(&root).unwrap();
 }
