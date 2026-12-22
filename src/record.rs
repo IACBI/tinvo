@@ -104,18 +104,21 @@ pub struct Sink {
     /// Reused between drains.
     buf: Vec<f32>,
     frames: u64,
+    /// The most frames it writes: [`MAX_FRAMES`], but in tests.
+    limit: u64,
 }
 
 impl Sink {
     pub fn new(rx: Consumer<[f32; 2]>, writer: FileWriter, channels: u16) -> Self {
-        Self { rx, writer, channels: usize::from(channels.clamp(1, 2)), buf: Vec::new(), frames: 0 }
+        let channels = usize::from(channels.clamp(1, 2));
+        Self { rx, writer, channels, buf: Vec::new(), frames: 0, limit: MAX_FRAMES as u64 }
     }
 
     /// Writes everything queued, up to the longest sample TINVO loads.
     /// Returns whether that limit has been reached.
     pub fn drain(&mut self) -> Result<bool, String> {
         self.buf.clear();
-        while self.frames < MAX_FRAMES as u64 {
+        while self.frames < self.limit {
             let Some(f) = self.rx.pop() else { break };
             self.buf.extend_from_slice(&f[..self.channels]);
             self.frames += 1;
@@ -123,7 +126,7 @@ impl Sink {
         if !self.buf.is_empty() {
             self.writer.write(&self.buf).map_err(|e| self.writer.kept_error(&e))?;
         }
-        Ok(self.frames >= MAX_FRAMES as u64)
+        Ok(self.frames >= self.limit)
     }
 
     pub fn frames(&self) -> u64 {
@@ -284,6 +287,13 @@ impl Recorder {
             channels,
         };
         (r, tx, times_tx)
+    }
+
+    /// This recorder, full once it holds `frames`.
+    #[cfg(test)]
+    pub(crate) fn limited(mut self, frames: u64) -> Self {
+        self.sink.limit = frames;
+        self
     }
 
     /// The input's peak since the last call.

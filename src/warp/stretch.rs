@@ -21,8 +21,14 @@ pub const RATIOS: std::ops::RangeInclusive<f64> = 0.25..=4.0;
 /// The most a pitch may be moved, in semitones.
 pub const MAX_SEMITONES: f64 = 24.0;
 
-/// Seconds of audio before and after an attack that keep their speed.
-const ATTACK: (f64, f64) = (0.004, 0.030);
+/// Seconds of audio after an attack that keep their speed. Before it, it is
+/// half a frame of the vocoder ([`FRAME`]): the frames whose windows hold the
+/// attack are not stretched, so it is not heard before its time.
+const ATTACK: f64 = 0.030;
+/// The phase vocoder's frame, in frames at 48 kHz.
+const FRAME: usize = 4096;
+/// The frame the audio is parted into harmonic and percussive in, likewise.
+const PARTING: usize = 1024;
 /// Seconds before a frame within which an attack counts as on it.
 const SNAP: f64 = 0.005;
 /// The squared Hann windows of four overlapping frames sum to this.
@@ -70,7 +76,7 @@ fn lengthen(
     let harmonic = harmonic(x, rate, &part.part(0.0, 0.5))?;
     let percussive: Vec<Vec<f32>> =
         x.iter().zip(&harmonic).map(|(x, h)| x.iter().zip(h).map(|(x, h)| x - h).collect()).collect();
-    let map = Map::around(&attacks(&percussive, rate), exact, rate, ratio);
+    let map = Map::around(&attacks(x, &percussive, rate), exact, rate, ratio);
     let mut y = vocode(&harmonic, rate, &map, out, &part.part(0.5, 0.95))?;
     drop(harmonic);
     for (y, x) in y.iter_mut().zip(percussive) {
@@ -82,16 +88,20 @@ fn lengthen(
     Ok(y)
 }
 
-/// Brings `y` to the level of the part of `x` each place in it came from:
-/// noise loses a decibel or two where windows of it that differ overlap.
+/// Brings `y` to the level `x` has played along `map`: noise loses a
+/// decibel or two where windows of it that differ overlap. What the map
+/// plays at its own speed, as an attack, counts once, and what it stretches
+/// as many times as it is stretched.
 fn level(x: &[Vec<f32>], rate: u32, map: &Map, y: &mut [Vec<f32>]) {
-    // A fifth of a second around every fiftieth.
-    let (hop, reach) = ((rate as usize / 50).max(1), f64::from(rate) / 10.0);
-    // The power up to each fiftieth.
+    // A fifth of a second around every fiftieth, the power counted in
+    // thousandths.
+    let (hop, fine) = ((rate as usize / 50).max(1), (rate as usize / 1000).max(1));
+    let reach = 5 * hop;
+    // The power up to each thousandth.
     let sums = |x: &[Vec<f32>]| -> Vec<f64> {
-        let mut sums = vec![0.0f64; x[0].len().div_ceil(hop) + 1];
+        let mut sums = vec![0.0f64; x[0].len().div_ceil(fine) + 1];
         for x in x {
-            for (k, x) in x.chunks(hop).enumerate() {
+            for (k, x) in x.chunks(fine).enumerate() {
                 sums[k + 1] += x.iter().map(|&v| f64::from(v).powi(2)).sum::<f64>();
             }
         }
@@ -100,20 +110,26 @@ fn level(x: &[Vec<f32>], rate: u32, map: &Map, y: &mut [Vec<f32>]) {
         }
         sums
     };
-    let mean = |sums: &[f64], len: usize, from: f64, to: f64| {
-        let (from, to) = (from.clamp(0.0, len as f64), to.clamp(0.0, len as f64));
-        let up_to = |t: f64| {
-            let k = (t / hop as f64) as usize;
-            let next = sums[(k + 1).min(sums.len() - 1)];
-            sums[k] + (next - sums[k]) * (t / hop as f64 - k as f64)
-        };
-        if to > from { (up_to(to) - up_to(from)) / (to - from) } else { 0.0 }
-    };
     let (xs, ys) = (sums(x), sums(y));
     let (was, is) = (x[0].len(), y[0].len());
+    let up_to = |t: f64| {
+        let t = t.clamp(0.0, was as f64) / fine as f64;
+        let k = t as usize;
+        let next = xs[(k + 1).min(xs.len() - 1)];
+        xs[k] + (next - xs[k]) * (t - k as f64)
+    };
+    // What `y` would hold up to each thousandth, were it `x` played along
+    // the map.
+    let mut want = vec![0.0f64; ys.len()];
+    for k in 1..want.len() {
+        let (a, b) = (((k - 1) * fine) as f64, (k * fine).min(is) as f64);
+        let (from, to) = (map.at(a), map.at(b));
+        let power = if to > from { (up_to(to) - up_to(from)) / (to - from) } else { 0.0 };
+        want[k] = want[k - 1] + power * (b - a);
+    }
     let gain = |k: usize| {
-        let (a, b) = ((k * hop) as f64 - reach, (k * hop) as f64 + reach);
-        let (was, is) = (mean(&xs, was, map.at(a), map.at(b)), mean(&ys, is, a, b));
+        let (a, b) = ((k * hop).saturating_sub(reach) / fine, ((k * hop + reach) / fine).min(ys.len() - 1));
+        let (was, is) = (want[b] - want[a], ys[b] - ys[a]);
         if is > 1e-12 { (was / is).sqrt().clamp(0.7, 1.5) as f32 } else { 1.0 }
     };
     let gains: Vec<f32> = (0..is / hop + 2).map(gain).collect();
@@ -162,7 +178,8 @@ impl Map {
             let room = |other: f64| 0.4 * (other - here).abs() * ratio.min(1.0);
             let before = room(if i > 0 { fixed[i - 1].0 as f64 } else { 0.0 });
             let after = fixed.get(i + 1).map_or(f64::INFINITY, |f| room(f.0 as f64));
-            let (a, b) = ((ATTACK.0 * rate).min(before), (ATTACK.1 * rate).min(after));
+            let half = (size(rate as u32, FRAME) / 2) as f64;
+            let (a, b) = (half.min(before), (ATTACK * rate).min(after));
             if a > 0.0 {
                 points.push((here * ratio - a, here - a));
             }
@@ -201,7 +218,7 @@ fn both(x: &[Vec<f32>], i: i64) -> (f32, f32) {
 
 /// What of `x` is steady in time rather than in frequency.
 fn harmonic(x: &[Vec<f32>], rate: u32, part: &Part) -> Result<Vec<Vec<f32>>, Stopped> {
-    let n = size(rate, 1024);
+    let n = size(rate, PARTING);
     let hop = n / 4;
     // A tenth of a second, and 250 Hz, on each side.
     let times = ((0.1 * f64::from(rate) / hop as f64).round() as usize).max(1);
@@ -285,20 +302,44 @@ fn add(out: &mut [f32], start: i64, y: &[f32], window: &[f32], scale: f32) {
     }
 }
 
-/// Where `x`, the percussive part of some audio, has attacks: rises of 9 dB
-/// or more over the 20 ms before, at least 30 ms apart.
-fn attacks(x: &[Vec<f32>], rate: u32) -> Vec<usize> {
-    let hop = (rate as usize / 400).max(1);
-    let energy: Vec<f64> = (0..x[0].len() / hop)
+/// The energy of `x` in blocks of `hop` frames.
+fn energies(x: &[Vec<f32>], hop: usize) -> Vec<f64> {
+    (0..x[0].len() / hop)
         .map(|k| x.iter().flat_map(|x| &x[k * hop..(k + 1) * hop]).map(|&v| f64::from(v).powi(2)).sum())
-        .collect();
+        .collect()
+}
+
+/// Where audio `x` has attacks, as `percussive`, its percussive part, has
+/// them: rises of 9 dB or more over the 20 ms before, at least 30 ms apart.
+fn attacks(x: &[Vec<f32>], percussive: &[Vec<f32>], rate: u32) -> Vec<usize> {
+    let rate = rate as usize;
+    let (hop, fine) = ((rate / 400).max(1), (rate / 1000).max(1));
+    let energy = energies(percussive, hop);
     let floor = energy.iter().fold(0.0f64, |m, &e| m.max(e)) * 1e-4;
+    // The percussive part of a tone rises up to a frame of the parting
+    // early, as the frame smears the tone: where it starts is found in `x`,
+    // to a millisecond, as its steepest rise from a little before to that
+    // frame after.
+    let near = energies(x, fine);
+    let near_floor = near.iter().fold(0.0f64, |m, &e| m.max(e)) * 1e-4;
+    let (back, ahead) = (20 * rate / 1000 / fine, size(rate as u32, PARTING));
+    let steepest = |at: usize| {
+        let window = at.saturating_sub(5 * rate / 1000) / fine..((at + ahead) / fine + 1).min(near.len());
+        let rise = |j: usize| {
+            let before = near[j.saturating_sub(back)..j].iter().fold(0.0f64, |m, &e| m.max(e));
+            (near[j] > near_floor && near[j] > 8.0 * before).then(|| near[j] / before.max(near_floor))
+        };
+        let best = window.filter_map(|j| Some((j, rise(j)?))).max_by(|a, b| a.1.total_cmp(&b.1));
+        best.map_or(at, |(j, _)| j * fine)
+    };
     let mut found: Vec<usize> = Vec::new();
     for (k, &e) in energy.iter().enumerate() {
         let before = energy[k.saturating_sub(8)..k].iter().fold(0.0f64, |m, &e| m.max(e));
-        let apart = found.last().is_none_or(|&l| k * hop - l >= 12 * hop);
-        if e > floor && e > 8.0 * before && apart {
-            found.push(k * hop);
+        if e > floor && e > 8.0 * before {
+            let at = steepest(k * hop);
+            if found.last().is_none_or(|&l| at >= l + 12 * hop) {
+                found.push(at);
+            }
         }
     }
     found
@@ -306,7 +347,7 @@ fn attacks(x: &[Vec<f32>], rate: u32) -> Vec<usize> {
 
 /// `x` through a phase vocoder along `map`.
 fn vocode(x: &[Vec<f32>], rate: u32, map: &Map, out: usize, part: &Part) -> Result<Vec<Vec<f32>>, Stopped> {
-    let n = size(rate, 4096);
+    let n = size(rate, FRAME);
     let hop = (n / 4) as i64;
     let window = hann(n);
     let mut plan = Plan::new(n);
@@ -360,7 +401,10 @@ fn vocode(x: &[Vec<f32>], rate: u32, map: &Map, out: usize, part: &Part) -> Resu
                 let (l, b) = ((last[c].re[k], last[c].im[k]), (before[c].re[k], before[c].im[k]));
                 let (re, im) = (l.0 * b.0 + l.1 * b.1, l.1 * b.0 - l.0 * b.1);
                 let size = re.hypot(im);
-                if size > f32::MIN_POSITIVE {
+                // A peak that starts here has no phase out to go on from:
+                // it keeps its own, so its attack is not smeared.
+                let starts = last[c].power(k) < 1e-3 * now[c].power(k);
+                if size > f32::MIN_POSITIVE && !starts {
                     let (re, im) = (re / size, im / size);
                     for s in &mut now {
                         for k in from..to {
@@ -494,6 +538,67 @@ mod tests {
                 let hit = rms(&y[want..want + 480]);
                 assert!(hit > 0.2, "ratio {ratio}, hit {k}: {hit}");
                 assert!(ahead < 0.06 * hit, "ratio {ratio}, hit {k}: {ahead} before {hit}");
+            }
+        }
+    }
+
+    /// Low tones struck every half second from 12 000 frames on, dying away,
+    /// and where they start.
+    fn tonal_hits(n: usize) -> (Vec<f32>, Vec<usize>) {
+        let onsets: Vec<usize> = (12_000..n - 9600).step_by(24_000).collect();
+        let mut x = vec![0.0f32; n];
+        for &o in &onsets {
+            for (i, x) in x[o..o + 9600].iter_mut().enumerate() {
+                let t = i as f64 / 48_000.0;
+                *x = (0.8 * (std::f64::consts::TAU * 80.0 * t).sin() * (-t / 0.1).exp()) as f32;
+            }
+        }
+        (x, onsets)
+    }
+
+    #[test]
+    fn tonal_attacks_are_found_where_they_start() {
+        let (x, onsets) = tonal_hits(96_000);
+        let h = harmonic(std::slice::from_ref(&x), 48_000, &Progress::new().whole()).unwrap();
+        let p: Vec<f32> = x.iter().zip(&h[0]).map(|(x, h)| x - h).collect();
+        let found = attacks(&[x], &[p], 48_000);
+        for o in onsets {
+            assert!(found.iter().any(|&a| a.abs_diff(o) <= 144), "{o} in {found:?}");
+        }
+    }
+
+    #[test]
+    fn tonal_attacks_stay_in_time() {
+        let (x, onsets) = tonal_hits(96_000);
+        for ratio in [2.0, 4.0] {
+            let y = &run(std::slice::from_ref(&x), ratio, 0.0)[0];
+            for &o in &onsets {
+                let want = (o as f64 * ratio) as usize;
+                let first = (want - 4800..want + 4800).find(|&i| y[i].abs() > 0.2);
+                assert!(first.is_some_and(|i| i.abs_diff(want) <= 144), "ratio {ratio}: {first:?} for {want}");
+            }
+        }
+    }
+
+    #[test]
+    fn hits_keep_their_peak_level() {
+        // Clicks of noise every quarter second, from an eighth on.
+        let mut seed = 11u32;
+        let x: Vec<f32> = (0..96_000)
+            .map(|i| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let noise = (seed >> 16) as f32 / 32_768.0 - 1.0;
+                let t = (i.max(6000) - 6000) % 12_000;
+                if i < 6000 { 0.0 } else { noise * (-(t as f32) / 48_000.0 / 0.008).exp() * 0.8 }
+            })
+            .collect();
+        let peak = |y: &[f32], at: usize| y[at - 240..at + 960].iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        for ratio in [0.25, 0.5, 2.0, 4.0] {
+            let y = &run(std::slice::from_ref(&x), ratio, 0.0)[0];
+            for k in 1..7 {
+                let onset = 6000 + 12_000 * k;
+                let level = 20.0 * (peak(y, (onset as f64 * ratio) as usize) / peak(&x, onset)).log10();
+                assert!(level.abs() < 1.0, "ratio {ratio}, hit {k}: {level} dB");
             }
         }
     }

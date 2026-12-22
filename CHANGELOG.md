@@ -19,6 +19,12 @@ Author: 𝓐.𝓒.𝓑
 - The song view's bottom line shows the song view's keys, not the grid's, and `Tab` no longer selects the panel while the song or clip view takes the keys.
 - On Windows, a letter pressed with `Alt` does nothing, as on Linux and macOS; it ran the letter's own command. `AltGr` still types.
 - `tinvo` commands end normally when what reads their output stops early, as in `tinvo devices | head -1`. They ended with a panic.
+- A stretched tone that starts suddenly, as a bass note or a piano key, starts on time: it came up to 50 ms early at 400 %, and was heard faintly before its time.
+- A stretch keeps each hit as loud as it was: a hit came out up to 3.5 dB louder when made longer, and up to 3 dB quieter when made shorter.
+- Tuning and voice transposing follow notes down to 40 Hz (bass E1), and leave a lower one alone down to a five-string bass's low B: a note below 60 Hz was taken for a much higher one and moved out of tune.
+- Tuning and voice transposing follow notes up to 2000 Hz. A higher note was taken for the octave below and came out with a faint note an octave down.
+- A take onto an audio track that runs into the longest a recording can be is placed, as far as it went, and the message says so. It was kept, but not placed.
+- Stretching a clip to the length the prompt offers changes nothing, where it made a new file a hair longer or shorter.
 - A plugin's changes since the last save, such as a knob turned in its window, could be lost when the audio device was lost: the plugin came back with its old settings, and a save wrote them. They are now kept whichever the editor notices first, the device or the plugins coming back from it.
 - A plugin that could not restart lost its changes since the last save: the next save wrote its old settings and said the project was saved. Its settings are now kept, and the project is marked unsaved.
 - On Linux, an X error on a plugin's own connection to the display could end TINVO at once, leaving the terminal unusable and the unsaved edits not autosaved. It is now ignored, unless the plugin set a handler of its own for it.
