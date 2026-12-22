@@ -27,6 +27,9 @@ It plays five short sweeps, finds them in what comes back, and saves the round t
 | `record_mode` | `overdub`, `replace` | add to what is there, or keep only what the last pass played |
 | `record_timing` | `keep`, `quantize` | keep how early or late you played each note, or put it on the step |
 | `count_in` | `off`, `1`, `2` | bars of clicks before recording starts |
+| `metronome` | `off`, `record`, `on` | a click on each beat: only while recording, or whenever something plays |
+
+`!` turns the metronome on at any time, and off again; the setting is what a session starts with. It clicks the beats of the pattern's time signature, higher on the first of a bar, and is never in an export.
 
 The sustain pedal holds notes, the pitch wheel bends synths and samplers, and the mod wheel moves the synth's cutoff (or what its `Mod wheel` parameter says). `H` gives a track a MIDI channel of its own, so one keyboard split into channels can play several tracks at once.
 
@@ -76,6 +79,8 @@ On an audio track, `I` records. It needs an audio output and a song. The song pl
 To record over only part of a song, set a **loop region** in the song view (`[` on its first entry, `]` on its last). `I` then punches in: the song starts one entry before the region so you can hear your way in, and only the region is recorded over. A clip still playing at the region's end plays on after it.
 
 **Comping.** Every take placed on a track is kept, up to 256. To build one performance from the best parts of several, split the clip where you want to change (`|`), then `;` and `:` play that part from the next or previous take instead. The parts crossfade where they meet.
+
+**Without drums to play to,** set `metronome` to `record` (or press `!`). Wear headphones: a microphone hears the click from speakers too, and then it is in the take.
 
 A sampler track records too: `I` on it records the input until you press `I` again, then loads the take as its sample. `tinvo record take.wav 10` records ten seconds from the command line.
 

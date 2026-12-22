@@ -138,6 +138,7 @@ actions! {
     StepEntry "step_entry" Global [c('R')] "step entry: MIDI notes write the step at the cursor (held together: a chord)";
     Record "record" Global [c('I')] "record into the sampler track, or onto the audio track while the song plays; again stops and loads or places the take";
     RecordNotes "record_notes" Global [c('C')] "record notes played on the MIDI keyboard into the track while it plays (settings: overdub or replace, timing, count-in); again stops";
+    Metronome "metronome" Global [c('!')] "metronome: a click on each beat while something plays, on or off for this session (settings: what a session starts with)";
     DeleteTrack "delete_track" Track [c('D')] "delete the track";
     RenameTrack "rename_track" Track [c('r')] "rename the track";
     Mute "mute" Track [c('m')] "mute the track";
@@ -265,6 +266,7 @@ const LATE: &[Action] = &[
     Action::ClipStretch,
     Action::ClipTranspose,
     Action::ClipTune,
+    Action::Metronome,
 ];
 
 /// Whether `a` and `b` are active at the same time somewhere, so cannot

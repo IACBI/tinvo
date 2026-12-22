@@ -6,6 +6,12 @@ Author: 𝓐.𝓒.𝓑
 
 ## [Unreleased]
 
+### Added
+- A metronome: a click on each beat of what plays, higher on a bar's first, in each pattern's time signature and along tempo points and ramps. `!` turns it on and off for the session; the `metronome` setting starts a session with it `off`, `on`, or clicking only while notes or a take onto an audio track are recorded (`record`). Until now only the count-in clicked, and a take after it had nothing to keep time to but the song.
+
+### Changed
+- The count-in's click no longer passes the master's effects and limiter, or shows in its meters. Its volume still follows the master's fader.
+
 ## [0.31.1] - 2026-12-22
 
 A guide for users, and fixes from a review of the whole project after 0.31.0. The project format is unchanged (22).

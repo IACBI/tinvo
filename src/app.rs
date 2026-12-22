@@ -17,7 +17,7 @@ use crate::dsp::loudness::ExportMeter;
 use crate::dsp::wavetable::{self, Wavetable};
 use crate::engine::{
     ChainId, Command, Division, Edit, Engine, HELD_FOR_GOOD, LIVE_QUEUE, LaneTarget, MAX_CHORD, MAX_LANES, MAX_OFFSET,
-    MAX_PATTERNS, MAX_RATCHET, MAX_STEPS, MAX_TRACKS, MIDI_OUT_QUEUE, Meter, Part, PlayPosition, PluginAt,
+    MAX_PATTERNS, MAX_RATCHET, MAX_STEPS, MAX_TRACKS, MIDI_OUT_QUEUE, Meter, Metronome, Part, PlayPosition, PluginAt,
     RETIRE_QUEUE, Retired, Shared, Step, TAKE_QUEUE, Take as TakeEvent, part_position, unpack_take,
 };
 use crate::group::{MAX_GROUPS, group_param};
@@ -1145,6 +1145,10 @@ pub struct App {
     midi_out_request: Option<Option<String>>,
     /// What else goes to the MIDI output (settings).
     pub midi_out: MidiOut,
+    /// When the metronome clicks in this session.
+    metronome: Metronome,
+    /// What the settings have it start a session with.
+    metronome_option: Metronome,
     /// The track the engine plays live notes on, as last sent.
     live_track_sent: Option<usize>,
     /// When the last MIDI note arrived, for the header's activity light.
@@ -1416,6 +1420,8 @@ impl App {
             midi_output: None,
             midi_out_request: None,
             midi_out: MidiOut::default(),
+            metronome: Metronome::default(),
+            metronome_option: Metronome::default(),
             live_track_sent: None,
             midi_seen: None,
             step_entry: false,
@@ -1510,6 +1516,7 @@ impl App {
         self.mouse = settings.mouse;
         self.recording = settings.recording;
         self.midi_out = settings.midi_out;
+        (self.metronome, self.metronome_option) = (settings.metronome, settings.metronome);
         self
     }
 
@@ -1527,6 +1534,7 @@ impl App {
             theme: self.theme.clone(),
             mouse: self.mouse,
             recording: self.recording,
+            metronome: self.metronome_option,
             midi_out: self.midi_out,
         }
     }
@@ -1579,6 +1587,7 @@ impl App {
         self.keep_leaving_changes();
         self.link = Some(link);
         self.send(Command::SetMidiClock(self.midi_out.clock));
+        self.send(Command::SetMetronome(self.metronome));
         self.count_in = None;
         self.live_track_sent = None;
         self.sample_rate = sample_rate;
@@ -5141,8 +5150,38 @@ impl App {
             self.midi_out = s.midi_out;
             self.settings_changed = true;
         }
+        if s.metronome != self.metronome_option {
+            self.metronome_option = s.metronome;
+            self.settings_changed = true;
+        }
         let (name, values, _) = OPTIONS[i];
+        if name == "metronome" {
+            // Also over what the key set for this session.
+            self.set_metronome(s.metronome);
+        }
         self.set_status(format!("{name} = {}", values[s.option(i)]));
+    }
+
+    /// Has the metronome click when `when` says, for this session.
+    fn set_metronome(&mut self, when: Metronome) {
+        self.metronome = when;
+        self.send(Command::SetMetronome(when));
+    }
+
+    /// Turns the metronome on, or back to what the settings say (off, when
+    /// they have it on).
+    fn toggle_metronome(&mut self) {
+        let when = match (self.metronome, self.metronome_option) {
+            (Metronome::On, Metronome::On) => Metronome::Off,
+            (Metronome::On, option) => option,
+            _ => Metronome::On,
+        };
+        self.set_metronome(when);
+        self.set_status(match when {
+            Metronome::Off => "Metronome off",
+            Metronome::Recording => "Metronome only while recording",
+            Metronome::On => "Metronome on",
+        });
     }
 
     fn set_mouse(&mut self, on: bool) {
@@ -5202,6 +5241,10 @@ impl App {
         }
         if merged.midi_out.clock != self.midi_out.clock {
             self.send(Command::SetMidiClock(merged.midi_out.clock));
+        }
+        if merged.metronome != self.metronome_option {
+            self.metronome_option = merged.metronome;
+            self.set_metronome(merged.metronome);
         }
         self.settings_saved = merged.clone();
         (self.keys, self.theme, self.theme_base, self.mouse) = (merged.keys, merged.theme, merged.base, merged.mouse);
@@ -6042,6 +6085,7 @@ impl App {
                 Ok(ports) => self.open_midi_out_picker(ports),
                 Err(e) => self.set_status(format!("Cannot list MIDI outputs: {e}")),
             },
+            Action::Metronome => self.toggle_metronome(),
             Action::StepEntry => {
                 self.step_entry = !self.step_entry;
                 self.entry_held.clear();
@@ -7979,6 +8023,7 @@ impl App {
             (Some(_), Some(t)) if t.elapsed() < Duration::from_millis(150) => "MIDI●  ",
             (Some(_), _) => "MIDI○  ",
         };
+        let midi = if self.metronome == Metronome::On { format!("CLICK  {midi}") } else { midi.to_string() };
         let cpu = format!("CPU {:4.1}%  ", self.cpu * 100.0);
         let meter_w = 10u16;
         let room = w.saturating_sub(controls);
@@ -14402,6 +14447,47 @@ mod tests {
         a.open_midi_out_picker(Vec::new());
         keys(&mut a, &[Key::Char('Z')]);
         assert_eq!(a.mode, Mode::Normal);
+    }
+
+    #[test]
+    fn the_metronome_key_is_for_the_session_and_the_setting_for_the_next() {
+        let (tx, mut rx) = spsc::channel(256);
+        let link = EngineLink::new(tx, Arc::new(Shared::new()));
+        let mut a = App::new(Project::demo(), None, Some(link), 48_000, "t".into());
+        let mut sent = move || {
+            let mut v = Vec::new();
+            while let Some(c) = rx.pop() {
+                if let Command::SetMetronome(m) = c {
+                    v.push(m);
+                }
+            }
+            v
+        };
+        let header = |a: &App| frame(a).row_text(0);
+        assert!(!header(&a).contains("CLICK"));
+        keys(&mut a, &[Key::Char('!')]);
+        assert_eq!((sent(), a.status_text()), (vec![Metronome::On], Some("Metronome on")));
+        assert!(header(&a).contains("CLICK"), "{}", header(&a));
+        assert!(!a.settings_changed && a.settings().metronome == Metronome::Off, "the settings stay");
+        keys(&mut a, &[Key::Char('!')]);
+        assert_eq!((sent(), a.status_text()), (vec![Metronome::Off], Some("Metronome off")));
+        // From a session that clicks while recording, on and back.
+        let option = OPTIONS.iter().position(|o| o.0 == "metronome").unwrap();
+        a.set_option(option, 1);
+        assert_eq!((sent(), a.status_text()), (vec![Metronome::Recording], Some("metronome = record")));
+        assert!(a.settings_changed && a.settings().metronome == Metronome::Recording);
+        keys(&mut a, &[Key::Char('!'), Key::Char('!')]);
+        assert_eq!(sent(), [Metronome::On, Metronome::Recording]);
+        // The setting on, the key turns it off; a new engine is told so.
+        a.set_option(option, 2);
+        keys(&mut a, &[Key::Char('!')]);
+        assert_eq!(sent(), [Metronome::On, Metronome::Off]);
+        let (tx, mut rx) = spsc::channel(256);
+        a.reconnect(EngineLink::new(tx, Arc::new(Shared::new())), 48_000, "t".into());
+        assert!(std::iter::from_fn(|| rx.pop()).any(|c| c == Command::SetMetronome(Metronome::Off)));
+        // A session starts with what the settings say.
+        let b = app().with_settings(a.settings());
+        assert_eq!(b.metronome, Metronome::On);
     }
 
     #[test]
