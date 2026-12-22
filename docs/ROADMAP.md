@@ -494,6 +494,24 @@ Known limits (left as they are):
 - Upsampling a clip reads a few frames of its file past its trim, as the file has them.
 - With more than two dozen streamed clips sounding at once, one that starts last can wait for a buffer; streamed files only the undo history plays stay open.
 
+## Review: the whole project after 0.31.0 ✅ (0.31.1)
+
+A review of all of 0.31.0 from eight sides (time-stretching and tuning, clips and takes, the engine, files, the editor and the command line, audio and MIDI on each platform, CLAP hosting, and the documents), each by an independent reviewer. Each finding was checked against the code, and each fix a test can show has one that fails without it:
+- Stretching and tuning: tones that start suddenly out of silence start on time and hits keep their level; pitch is followed up to 2000 Hz, not 1100.
+- The engine: a driven track no longer computes with subnormals in silence, and a pasted pattern no longer plans every track's latency again for each of its steps.
+- MIDI: the output follows a dropout of the audio instead of holding notes back for minutes, and on Linux a device is the default input, not Midi Through.
+- CLAP: plugin states are kept when the device is lost and when a plugin cannot restart, and an X error of a plugin's own does not end TINVO.
+- Files: a session's files stay where they were opened when the working folder changes; a project opened through a symbolic link is the one it leads to, for saves, its lock and its samples; `tinvo demo` writes only a new file; absolute paths of another system are kept; a byte order mark, a cut MIDI file and junk after a WAV file's audio are read past.
+- The editor: moving an effect is an undo step, and the song view shows its own keys.
+- Documents: a guide for users (`docs/guide`), its key presses and screens played by a test.
+
+Known limits (left as they are):
+- Clip work whose track is deleted while it runs is dropped, also when the deletion is undone.
+- A WAV file whose audio claims more than the file holds (cut short, or written to a pipe) is refused.
+- Of loopback MIDI ports, only Midi Through is refused as both input and output: others (loopMIDI, IAC) cannot be told from a device whose input and output share a name, and notes on a MIDI-out track go round through them for ever.
+- On macOS, a MIDI device plugged in after the start may not be listed until TINVO is started again (read in the code, not seen on a Mac).
+- Not run on real hardware: a device unplugged with plugin windows open, the ALSA sequencer's port types, and X errors on a plugin's connection. Their logic is unit-tested.
+
 ## More kinds of music
 
 TINVO is at home with pattern-based electronic music: techno, house, electro, synthwave, lo-fi and boom bap, ambient loops. Phase 9 added triplet and 32nd-note grids, time signatures and tempo changes, and Phase 10 live-played parts: recording, the pedal and wheels, MIDI files and MIDI output. The phases below take it further, toward larger arrangements, plugins, sampled instruments and recorded vocals and instruments. All of them, Phases 11 to 16, have shipped. They are ordered so that each builds on the ones before. Like every phase so far, each ends with a usable, tested program and adds no dependency. Sizes are relative.
@@ -745,6 +763,9 @@ Known limits:
 - The quality is measured on known signals (pitch, level, attacks, stereo image), not judged by ear.
 - A clip to rework, or what comes of it, is at most 2^25 frames (11 min 39 s at 48 kHz); one transposed up by N semitones 2^(N/12) times less, unless as a voice.
 - A voice moved far down (an octave or more) sounds grainy, and no pitch is looked for in a file below 8 kHz.
+- Pitch is followed from 60 to 2000 Hz. A higher note is taken for one an octave or more below; a lower one, as a bass guitar's lowest string, is left as it is or taken for a much higher one. Following lower notes needs a longer stretch of audio, over which a low voice with vibrato no longer fits itself.
+- What is near each hit keeps its own speed, so the rest is stretched further to make up for it: steady tones under hits every 83 to 250 ms measured 0 to 3 dB less clean for it, and up to 5 dB at 400 %.
+- A hit over a tone that goes on can still start early, by about 37 ms at 400 %.
 - Stopping a session stops the work; nothing of it is kept.
 - A project saved to another folder while the work goes on finds the new file in the old one.
 

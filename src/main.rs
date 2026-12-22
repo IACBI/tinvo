@@ -80,7 +80,7 @@ USAGE:
     tinvo tune IN.wav OUT.wav KEY [SCALE] [STRENGTH%] [SPEEDms]
                                         tune one voice to a scale: A minor, F#m, or
                                         chromatic with no key (# on a clip)
-    tinvo demo OUT.tvo                  write the demo project to a file
+    tinvo demo OUT.tvo                  write the demo project to a new file
     tinvo devices                       list the audio output devices
     tinvo midi                          list the MIDI inputs and outputs
     tinvo inputs                        list the audio input devices
