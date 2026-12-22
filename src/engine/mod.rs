@@ -1016,9 +1016,10 @@ impl Click {
 }
 
 /// Work one audio callback spends on commands, in units of a simple edit.
-/// Measured in a release build: 4096 step or parameter edits take about
-/// 0.05-0.25 ms, and adding, inserting or removing a track (which moves
-/// whole track slots) about 30 us each.
+/// Measured with 32 tracks and a song of 256 entries: 4096 step, automation
+/// or parameter edits take 0.2-1.1 ms, an edit that retimes the song 1-4 us,
+/// and adding, inserting or removing a track (which moves whole track slots)
+/// about 30 us.
 const COMMAND_BUDGET: u32 = 4096;
 
 /// Cost of a command in [`COMMAND_BUDGET`] units.
@@ -1035,8 +1036,44 @@ fn command_cost(cmd: &Command) -> u32 {
         Command::PlaySong { .. } | Command::RecordAudio { .. } => 512,
         // A walk through every audio track's clips.
         Command::Edit(Edit::InsertSongEntry { .. } | Edit::RemoveSongEntry(_)) => 512,
+        // The song retimed, or every track lined up with it again.
+        Command::Edit(
+            Edit::SetTempo(_)
+            | Edit::SetTempoPoint { .. }
+            | Edit::SetTempoRamp(_)
+            | Edit::SetSwing(_)
+            | Edit::SetPatternLength { .. }
+            | Edit::SetPatternDivision { .. }
+            | Edit::SetPatternMeter { .. }
+            | Edit::SetSongEntry { .. }
+            | Edit::SetPart { .. },
+        ) => 16,
         _ => 1,
     }
+}
+
+/// Whether an edit leaves alone how late every path is and which channels
+/// play which track. A pasted pattern is thousands of these, and working
+/// both out again for each would take longer than a callback has.
+fn is_local(e: &Edit) -> bool {
+    matches!(
+        e,
+        Edit::SetStep { .. }
+            | Edit::SetPoint { .. }
+            | Edit::SetLaneBase { .. }
+            | Edit::SetParam { .. }
+            | Edit::SetGain { .. }
+            | Edit::SetPan { .. }
+            | Edit::SetTempo(_)
+            | Edit::SetTempoPoint { .. }
+            | Edit::SetTempoRamp(_)
+            | Edit::SetSwing(_)
+            | Edit::SetPatternLength { .. }
+            | Edit::SetPatternDivision { .. }
+            | Edit::SetPatternMeter { .. }
+            | Edit::SetSongEntry { .. }
+            | Edit::SetPart { .. }
+    )
 }
 
 /// What the engine hands back to the UI thread to free. Plugin instances
@@ -1920,6 +1957,9 @@ pub struct Engine {
     /// Whether some path is later than its aligner makes up for
     /// ([`Shared::latency_over`]).
     latency_over: bool,
+    /// Whether anything since the last [`Engine::plan_latency`] may have
+    /// changed what it plans.
+    replan: bool,
     /// The count-in's click, delayed as the tracks are.
     click_align: Align,
     /// A track's signal in stereo, for its insert chain.
@@ -2063,6 +2103,7 @@ impl Engine {
             master_chain: Chain::default(),
             compensation: 0,
             latency_over: false,
+            replan: true,
             click_align: Align::new(align::longest(sample_rate), sample_rate),
             stereo_buf: [0.0; 2 * BLOCK],
             loudness: LiveLoudness::new(sample_rate),
@@ -2145,6 +2186,7 @@ impl Engine {
     /// a group as late as the group's slowest track, and every group and
     /// track that goes to the master as late as the slowest of those.
     fn plan_latency(&mut self) {
+        self.replan = false;
         let (n, gn) = (self.track_count, self.group_count);
         let retired = &mut self.retired;
         let mut give_back = |x| retire_insert(retired, x);
@@ -2624,7 +2666,10 @@ impl Engine {
     pub fn handle(&mut self, cmd: Command) {
         // An earlier command may have switched the limiter or changed a
         // chain; what this one sends goes out as late as the sound.
-        self.plan_latency();
+        if self.replan {
+            self.plan_latency();
+        }
+        self.replan |= !matches!(cmd, Command::Edit(_));
         self.midi.latency = self.latency() as u64;
         match cmd {
             // A new effect comes built, as `Command::SetSlot`: building it
@@ -4035,8 +4080,10 @@ impl Engine {
     /// clamped exactly as `Project::apply` clamps them.
     pub fn apply(&mut self, edit: Edit) {
         self.apply_edit(edit);
-        // Any edit can change which channels play which track.
-        self.sync_controllers();
+        if !is_local(&edit) {
+            self.replan = true;
+            self.sync_controllers();
+        }
     }
 
     fn apply_edit(&mut self, edit: Edit) {
@@ -4410,6 +4457,7 @@ impl Engine {
                     // What played on in the slot is cut short.
                     let retired = &mut self.retired;
                     self.groups[count - 1].chain.clear(&mut |b| retire_insert(retired, b));
+                    self.groups[count - 1].reset();
                     self.groups[r].hold_on();
                     self.group_count -= 1;
                     // The group plays on from a slot of its own until the
@@ -4706,6 +4754,8 @@ impl Engine {
         for chunk in out.chunks_mut(BLOCK * 2) {
             self.render_block(chunk);
         }
+        // The frames rendered may have made a chain change due.
+        self.replan = true;
         self.settle_audio_take();
         // What a clip that faded out played from goes back.
         for t in self.tracks.iter_mut().chain(self.fading.iter_mut().map(|f| &mut f.track)) {
@@ -5539,6 +5589,33 @@ mod tests {
 
     fn first_sound(buf: &[f32]) -> Option<usize> {
         buf.iter().position(|x| x.abs() > 1e-9).map(|i| i / 2)
+    }
+
+    #[test]
+    fn edits_that_move_no_path_plan_no_latency_again() {
+        let mut e = engine(&[Edit::AddTrack(InstrumentKind::Synth)]);
+        run(&mut e, 64);
+        assert!(e.replan, "the frames played may have made a change due");
+        e.handle(Command::Edit(Edit::SetStep { track: 0, pattern: 0, step: 0, value: step(60) }));
+        assert!(!e.replan);
+        e.handle(Command::Edit(Edit::SetMixParam { index: 0, value: 1.0 }));
+        assert!(e.replan, "a mix parameter may switch the limiter");
+        e.handle(Command::Edit(Edit::SetTempo(90.0)));
+        assert!(!e.replan);
+        e.handle(Command::Play);
+        assert!(e.replan, "only edits are known to move no path");
+    }
+
+    #[test]
+    fn a_group_slot_given_up_holds_nothing() {
+        let mut e = engine(&[Edit::AddTrack(InstrumentKind::Kick)]);
+        // One more than there are slots to ring out in, all removed at once.
+        for _ in 0..=MAX_GROUPS {
+            e.handle(Command::Edit(Edit::InsertGroup(0)));
+            e.handle(Command::Edit(Edit::RemoveGroup(0)));
+        }
+        assert!(e.groups[MAX_GROUPS..].iter().all(Group::is_live));
+        assert!(!e.groups[..MAX_GROUPS].iter().any(Group::is_live), "nothing would ever count its hold down");
     }
 
     #[test]
