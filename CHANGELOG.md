@@ -12,6 +12,10 @@ Author: 𝓐.𝓒.𝓑
 ### Changed
 - The README links to the guide, gives the Windows download's size as about 4 MB, and links to the documents the downloads do not include on GitHub, so its links work in an unpacked download too. Its Turkish section addresses the reader one way throughout.
 
+### Fixed
+- A track or group with its drive turned up no longer uses more CPU once it falls silent than while it plays. The drive went on computing with numbers too small to hear, which processors do slowly.
+- Pasting, clearing or undoing a full pattern in a large project no longer risks a dropout: each of its steps made the engine work out the latency of every track again.
+
 ## [0.31.0] - 2026-12-08
 
 Phase 16: recordings fitted to the song's tempo, key and tuning, and programs to download. The project format is unchanged (22).
