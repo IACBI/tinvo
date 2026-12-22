@@ -534,6 +534,8 @@ impl Import {
     }
 }
 
+const ENDS_INSIDE: &str = "the file ends inside an event";
+
 struct Reader<'a> {
     b: &'a [u8],
     i: usize,
@@ -546,7 +548,7 @@ impl<'a> Reader<'a> {
 
     fn take(&mut self, n: usize) -> Result<&'a [u8], String> {
         if n > self.left() {
-            return Err("the file ends inside an event".into());
+            return Err(ENDS_INSIDE.into());
         }
         let s = &self.b[self.i..self.i + n];
         self.i += n;
@@ -611,69 +613,25 @@ fn text(data: &[u8]) -> String {
     String::from_utf8_lossy(data).into_owned()
 }
 
-fn read_track(data: &[u8], track: u16, out: &mut Parsed) -> Result<(), String> {
+/// Reads one track's events into `out`. Of a track `cut` short by the end
+/// of the file, what comes before the event it ends in is read.
+fn read_track(data: &[u8], track: u16, cut: bool, out: &mut Parsed) -> Result<(), String> {
     let mut r = Reader { b: data, i: 0 };
     let mut tick = 0u64;
     let mut running: Option<u8> = None;
     let mut open: HashMap<(u8, u8), VecDeque<(u64, u8)>> = HashMap::new();
     let mut held = 0usize;
     while r.left() > 0 {
-        tick += u64::from(r.vlq()?);
-        let first = r.byte()?;
-        let status = if first < 0x80 { running.ok_or("a data byte where an event should start")? } else { first };
-        match status {
-            0x80..=0xEF => {
-                running = Some(status);
-                let a = if first < 0x80 { first } else { r.byte()? };
-                let b = if matches!(status & 0xF0, 0xC0 | 0xD0) { 0 } else { r.byte()? };
-                if a >= 0x80 || b >= 0x80 {
-                    return Err("a status byte inside a channel message".into());
-                }
-                let channel = status & 0x0F;
-                match status & 0xF0 {
-                    0x90 if b > 0 => {
-                        if out.notes.len() + held >= MAX_NOTES {
-                            out.dropped += 1;
-                        } else {
-                            open.entry((channel, a)).or_default().push_back((tick, b));
-                            held += 1;
-                        }
-                    }
-                    0x80 | 0x90 => {
-                        if let Some((on, velocity)) = open.get_mut(&(channel, a)).and_then(VecDeque::pop_front) {
-                            held -= 1;
-                            out.notes.push(Played { group: (track, channel), note: a, velocity, on, off: tick });
-                        }
-                    }
-                    _ => {}
-                }
+        let before = tick;
+        match read_event(&mut r, &mut tick, &mut running, &mut open, &mut held, track, out) {
+            Ok(true) => break,
+            Ok(false) => {}
+            // The time to the event cut off never passed.
+            Err(e) if cut && e == ENDS_INSIDE => {
+                tick = before;
+                break;
             }
-            0xF0 | 0xF7 => {
-                running = None;
-                let n = r.vlq()? as usize;
-                r.take(n)?;
-            }
-            0xFF => {
-                let kind = r.byte()?;
-                let n = r.vlq()? as usize;
-                let d = r.take(n)?;
-                match kind {
-                    0x2F => break,
-                    0x51 if d.len() == 3 && out.tempos.len() < MAX_TEMPOS => {
-                        let us = u32::from_be_bytes([0, d[0], d[1], d[2]]);
-                        if us > 0 {
-                            out.tempos.push((tick, us));
-                        }
-                    }
-                    0x58 if d.len() >= 2 && out.meter.is_none() => out.meter = Some((d[0], d[1])),
-                    0x03 => {
-                        out.names.entry(track).or_insert_with(|| text(d));
-                    }
-                    0x06 if out.markers.len() < MAX_MARKERS => out.markers.push((tick, text(d))),
-                    _ => {}
-                }
-            }
-            _ => return Err(format!("system byte {status:#04X} inside a track")),
+            Err(e) => return Err(e),
         }
     }
     // Keys still down end with the track.
@@ -684,6 +642,77 @@ fn read_track(data: &[u8], track: u16, out: &mut Parsed) -> Result<(), String> {
         out.notes.push(Played { group: (track, channel), note, velocity, on, off: tick });
     }
     Ok(())
+}
+
+/// Reads one event of a track at `r`; true at the track's end.
+fn read_event(
+    r: &mut Reader<'_>,
+    tick: &mut u64,
+    running: &mut Option<u8>,
+    open: &mut HashMap<(u8, u8), VecDeque<(u64, u8)>>,
+    held: &mut usize,
+    track: u16,
+    out: &mut Parsed,
+) -> Result<bool, String> {
+    *tick += u64::from(r.vlq()?);
+    let tick = *tick;
+    let first = r.byte()?;
+    let status = if first < 0x80 { running.ok_or("a data byte where an event should start")? } else { first };
+    match status {
+        0x80..=0xEF => {
+            *running = Some(status);
+            let a = if first < 0x80 { first } else { r.byte()? };
+            let b = if matches!(status & 0xF0, 0xC0 | 0xD0) { 0 } else { r.byte()? };
+            if a >= 0x80 || b >= 0x80 {
+                return Err("a status byte inside a channel message".into());
+            }
+            let channel = status & 0x0F;
+            match status & 0xF0 {
+                0x90 if b > 0 => {
+                    if out.notes.len() + *held >= MAX_NOTES {
+                        out.dropped += 1;
+                    } else {
+                        open.entry((channel, a)).or_default().push_back((tick, b));
+                        *held += 1;
+                    }
+                }
+                0x80 | 0x90 => {
+                    if let Some((on, velocity)) = open.get_mut(&(channel, a)).and_then(VecDeque::pop_front) {
+                        *held -= 1;
+                        out.notes.push(Played { group: (track, channel), note: a, velocity, on, off: tick });
+                    }
+                }
+                _ => {}
+            }
+        }
+        0xF0 | 0xF7 => {
+            *running = None;
+            let n = r.vlq()? as usize;
+            r.take(n)?;
+        }
+        0xFF => {
+            let kind = r.byte()?;
+            let n = r.vlq()? as usize;
+            let d = r.take(n)?;
+            match kind {
+                0x2F => return Ok(true),
+                0x51 if d.len() == 3 && out.tempos.len() < MAX_TEMPOS => {
+                    let us = u32::from_be_bytes([0, d[0], d[1], d[2]]);
+                    if us > 0 {
+                        out.tempos.push((tick, us));
+                    }
+                }
+                0x58 if d.len() >= 2 && out.meter.is_none() => out.meter = Some((d[0], d[1])),
+                0x03 => {
+                    out.names.entry(track).or_insert_with(|| text(d));
+                }
+                0x06 if out.markers.len() < MAX_MARKERS => out.markers.push((tick, text(d))),
+                _ => {}
+            }
+        }
+        _ => return Err(format!("system byte {status:#04X} inside a track")),
+    }
+    Ok(false)
 }
 
 fn parse(bytes: &[u8]) -> Result<(u16, Parsed), String> {
@@ -715,7 +744,8 @@ fn parse(bytes: &[u8]) -> Result<(u16, Parsed), String> {
         // A chunk cut short by the end of the file is read as far as it
         // goes, and said to be.
         let len = r.u32()? as usize;
-        if len > r.left() {
+        let cut = len > r.left();
+        if cut {
             parsed.incomplete = Some("the file ends inside a track".into());
         }
         let data = r.take(len.min(r.left()))?;
@@ -725,7 +755,7 @@ fn parse(bytes: &[u8]) -> Result<(u16, Parsed), String> {
             if found == u16::MAX {
                 return Err(format!("more than {} tracks", u16::MAX));
             }
-            read_track(data, track, &mut parsed)?;
+            read_track(data, track, cut, &mut parsed)?;
             found = found.saturating_add(1);
             if format == 1 {
                 track = track.saturating_add(1);
@@ -1573,6 +1603,24 @@ mod tests {
         let p = &once.project;
         assert!(p.tracks.iter().any(|t| t.kind == InstrumentKind::Kick));
         assert_eq!(Project::from_text(&p.to_text()).as_ref(), Ok(p), "a valid project");
+    }
+
+    #[test]
+    fn a_file_cut_inside_an_event_is_read_as_far_as_it_goes() {
+        let notes = [0x00, 0x90, 60, 100, 0x10, 0x80, 60, 0, 0x00, 0x90, 62, 100, 0x10, 0x80, 62, 0];
+        let whole = file(0, 96, &[&notes]);
+        // Cut inside the second note's end: the note ends with the track.
+        let cut = read(&whole[..14 + 8 + 15]).unwrap();
+        assert_eq!(cut.notes, 2);
+        assert_eq!(cut.incomplete.as_deref(), Some("the file ends inside a track"));
+        // Inside the first note's end, the first is kept.
+        assert_eq!(read(&whole[..14 + 8 + 6]).unwrap().notes, 1);
+        // Every cut of a song past its header is read.
+        let song = write(&Project::demo(), Source::Song, 1).unwrap();
+        for n in 14..song.len() {
+            let (_, parsed) = parse(&song[..n]).unwrap_or_else(|e| panic!("cut at {n}: {e}"));
+            assert!(parsed.incomplete.is_some(), "cut at {n}");
+        }
     }
 
     #[test]

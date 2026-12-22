@@ -371,15 +371,27 @@ pub fn init() {
     sinc_table();
 }
 
+/// Whether a path a project file stores is absolute on any system a
+/// project may come from: `/home/u`, `\\server\share` or `C:\Users`. Such
+/// a path is kept as written, so saving writes it back unchanged.
+pub fn stored_absolute(path: &str) -> bool {
+    let b = path.as_bytes();
+    path.starts_with('/')
+        || path.starts_with("\\\\")
+        || (b.len() > 1 && b[0].is_ascii_alphabetic() && b[1] == b':')
+        || Path::new(path).is_absolute()
+}
+
 /// Resolves a path read from a project file: relative paths are relative to
 /// the directory holding the project.
 pub fn resolve(stored: &str, project_dir: Option<&Path>) -> PathBuf {
-    let p = PathBuf::from(stored);
     match project_dir {
         // Files store `/`; rebuilding from components gives native separators,
         // so the result matches the same path typed by the user.
-        Some(dir) if p.is_relative() => dir.join(stored.split('/').filter(|c| !c.is_empty()).collect::<PathBuf>()),
-        _ => p,
+        Some(dir) if !stored_absolute(stored) => {
+            dir.join(stored.split('/').filter(|c| !c.is_empty()).collect::<PathBuf>())
+        }
+        _ => PathBuf::from(stored),
     }
 }
 
@@ -393,8 +405,9 @@ pub fn relativize(path: &str, project_dir: Option<&Path>) -> String {
         Ok(rel) if rel.components().all(|c| matches!(c, Component::Normal(_))) => {
             let parts: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
             let rel = parts.join("/");
-            // A line is trimmed: a path starting with whitespace stays whole.
-            if rel.trim_start() == rel { rel } else { path.to_string() }
+            // A line is trimmed: a path starting with whitespace stays whole,
+            // as does one that would read as absolute (`c:x.wav` on Linux).
+            if rel.trim_start() == rel && !stored_absolute(&rel) { rel } else { path.to_string() }
         }
         _ => path.to_string(),
     }
@@ -585,6 +598,23 @@ mod tests {
         assert_eq!(relativize(&outside, Some(&dir)), outside);
         assert_eq!(resolve(&outside, Some(&dir)), PathBuf::from(&outside));
         assert_eq!(relativize("x.wav", None), "x.wav");
+    }
+
+    #[test]
+    fn absolute_paths_of_every_system_stay_as_written() {
+        let dir = absolute("songs");
+        for path in ["/home/u/kick.wav", r"C:\Users\u\kick.wav", "c:/kick.wav", r"\\server\share\kick.wav"] {
+            assert!(stored_absolute(path), "{path}");
+            assert_eq!(resolve(path, Some(&dir)), PathBuf::from(path));
+            assert_eq!(relativize(path, Some(&dir)), path);
+        }
+        for path in ["kick.wav", "kits/kick.wav", "./kick.wav", "k"] {
+            assert!(!stored_absolute(path), "{path}");
+        }
+        // A file in the project's folder whose name would read as one
+        // (Linux allows `k:ick.wav`) is written whole.
+        let odd = dir.join("k:ick.wav").to_string_lossy().into_owned();
+        assert_eq!(relativize(&odd, Some(&dir)), odd);
     }
 
     #[test]

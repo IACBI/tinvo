@@ -485,7 +485,6 @@ A review of all of 0.30.0 from six sides (the real-time engine, files, recording
 - Documents: README, the usage text, ARCHITECTURE and the bug report template say what the code does.
 
 Known limits (left as they are):
-- A project's lock goes by its name as spelled: opened through a link, it is not seen as open under its target's name.
 - A recording onto a full disk may keep a WAV file whose header could not be finished.
 - Paths that differ only in Unicode normalization (macOS) count as different files.
 - JACK tells every client of any client's xrun, so a take may stay unplaced although its own input lost nothing.

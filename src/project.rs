@@ -1760,6 +1760,8 @@ impl Project {
     /// Parses the text format. Values are validated, not silently clamped:
     /// a file that is out of range is reported as an error.
     pub fn from_text(text: &str) -> Result<Self, ParseError> {
+        // Notepad and Windows PowerShell 5.1 may start UTF-8 with a byte order mark.
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
         let mut p = Project::new();
         let mut version: Option<u32> = None;
         let mut current: Option<TrackData> = None;
@@ -2761,9 +2763,10 @@ pub fn unicode_path(path: &Path) -> Result<(), &'static str> {
     }
 }
 
-/// The absolute directory holding a project file.
+/// The absolute directory holding a project file, not a symbolic link to it:
+/// the file's paths are relative to where it is, by whatever name it is opened.
 fn project_dir(path: &Path) -> Option<std::path::PathBuf> {
-    crate::sample::absolute(&path.to_string_lossy()).parent().map(Path::to_path_buf)
+    crate::sample::absolute(&crate::fsutil::through_links(path).to_string_lossy()).parent().map(Path::to_path_buf)
 }
 
 /// A zone's line in the file, but for its path.
@@ -3140,6 +3143,14 @@ mod tests {
 
     fn param_id(kind: EffectKind, id: &str) -> u8 {
         kind.params().iter().position(|s| s.id == id).unwrap() as u8
+    }
+
+    #[test]
+    fn a_byte_order_mark_before_a_project_is_not_part_of_it() {
+        let p = Project::demo();
+        assert_eq!(Project::from_text(&format!("\u{feff}{}", p.to_text())).unwrap(), p);
+        // Only at the start: elsewhere it is a mistake, as before.
+        assert!(Project::from_text(&format!("\u{feff}\u{feff}{}", p.to_text())).is_err());
     }
 
     #[test]
@@ -4073,6 +4084,91 @@ song A",
         p.save(&path).unwrap();
         assert!(std::fs::read_to_string(&path).unwrap().contains("\nsample kick.wav\n"));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn absolute_paths_from_another_system_are_kept_as_written() {
+        let dir = std::env::temp_dir().join(format!("tinvo-foreign-paths-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("song.tvo");
+        // A project made on Linux opened on Windows, and the other way.
+        let paths = ["/home/u/kick.wav", r"C:\Users\u\kick.wav", r"\\server\share\kick.wav", "D:/kits/kick.wav"];
+        let mut p = Project::new();
+        p.apply(Edit::AddTrack(InstrumentKind::Sampler)).unwrap();
+        p.apply(Edit::AddTrack(InstrumentKind::Audio)).unwrap();
+        p.song = vec![0];
+        let clip = |(i, path): (usize, &&str)| ClipData {
+            path: path.to_string(),
+            entry: 0,
+            pulse: i as u16,
+            start: 0,
+            len: 100,
+            gain_db: 0.0,
+            fade_in: 0,
+            fade_out: 0,
+        };
+        p.tracks[0].sample = Some(paths[0].to_string());
+        p.tracks[0].zones = paths.iter().map(|&path| ZoneData { place: Placement::WHOLE, path: path.into() }).collect();
+        p.tracks[1].clips = paths.iter().enumerate().map(clip).collect();
+        p.tracks[1].takes = paths.iter().enumerate().map(clip).collect();
+        let written = p.to_text();
+        std::fs::write(&path, &written).unwrap();
+        let loaded = Project::load(&path).unwrap();
+        assert_eq!(loaded.tracks[0].sample.as_deref(), Some(paths[0]));
+        for (i, want) in paths.iter().enumerate() {
+            let (s, a) = (&loaded.tracks[0], &loaded.tracks[1]);
+            assert_eq!([&s.zones[i].path, &a.clips[i].path, &a.takes[i].path], [want; 3]);
+        }
+        loaded.save(&path).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), written);
+        assert!(written.contains("\nsample /home/u/kick.wav\n"), "{written}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_project_opened_through_a_link_is_the_one_it_leads_to() {
+        use crate::fsutil::tests::symlink_file;
+        use crate::lock::{Error, Lock};
+        let root = std::env::temp_dir().join(format!("tinvo-project-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("a")).unwrap();
+        std::fs::create_dir_all(root.join("b")).unwrap();
+        // As the system names it: a temporary folder may itself be a link.
+        let root = if cfg!(unix) { std::fs::canonicalize(&root).unwrap() } else { root };
+        let (song, alias) = (root.join("b").join("song.tvo"), root.join("a").join("alias.tvo"));
+        Project::new().save(&song).unwrap();
+        let to = Path::new("..").join("b").join("song.tvo");
+        if let Err(e) = symlink_file(&to, &alias) {
+            eprintln!("skipped: no symbolic links here ({e})");
+            std::fs::remove_dir_all(&root).unwrap();
+            return;
+        }
+        // Samples beside the link and beside the project stay themselves.
+        let at = |d: &str| root.join(d).join("kick.wav").to_string_lossy().into_owned();
+        let mut p = Project::load(&alias).unwrap();
+        for path in [at("a"), at("b")] {
+            p.apply(Edit::AddTrack(InstrumentKind::Sampler)).unwrap();
+            p.tracks.last_mut().unwrap().sample = Some(path);
+        }
+        p.save(&alias).unwrap();
+        assert!(std::fs::read_to_string(&song).unwrap().contains("\nsample kick.wav\n"), "its own is relative");
+        for name in [&song, &alias] {
+            let read = Project::load(name).unwrap();
+            let paths: Vec<_> = read.tracks.iter().map(|t| t.sample.clone().unwrap()).collect();
+            assert_eq!(paths, [at("a"), at("b")], "{}", name.display());
+        }
+        // One lock and one autosave, by either name.
+        let held = Lock::acquire(&song).unwrap();
+        assert!(held.is_for(&alias));
+        assert!(matches!(Lock::acquire(&alias), Err(Error::Held(_))));
+        drop(held);
+        let held = Lock::acquire(&alias).unwrap();
+        assert!(matches!(Lock::acquire(&song), Err(Error::Held(_))));
+        drop(held);
+        let beside = |p: &Path| crate::fsutil::resolved(&crate::autosave::path_for(Some(p)).unwrap());
+        assert_eq!(beside(&alias), beside(&song));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

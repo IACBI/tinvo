@@ -32,8 +32,10 @@ const SUFFIX: &str = ".lock";
 /// The most a lock file holds: one line naming the version and process.
 const MAX_LOCK_BYTES: u64 = 256;
 
-/// The lock file of the project at `project`.
+/// The lock file of the project at `project`: beside the file itself, when
+/// that is a symbolic link to it, so every name of it has one lock.
 pub fn path_for(project: &Path) -> Option<PathBuf> {
+    let project = crate::fsutil::through_links(project);
     let mut name = project.file_name()?.to_owned();
     name.push(SUFFIX);
     Some(project.with_file_name(name))
