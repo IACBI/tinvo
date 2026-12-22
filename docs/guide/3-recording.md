@@ -6,7 +6,7 @@ Two kinds of recording: notes from a MIDI keyboard into the grid, and sound from
 
 **Audio.** TINVO plays on the system's default output unless told otherwise, and follows it when it changes. `O` lists the output and input devices (`←` `→` switch between the two lists, `Enter` picks one, `Tab` turns low-latency output on or off). From the command line: `tinvo devices` and `tinvo inputs` list them, and `--device` and `--input` choose them at start. On Linux, `--device jack` plays through JACK or PipeWire's JACK.
 
-**MIDI.** TINVO opens the first MIDI input it finds. `M` chooses another (`tinvo midi` lists them); `--midi none` opens none. Notes from it play the selected track.
+**MIDI.** TINVO opens the first MIDI input it finds; on Linux, a device's before the ALSA sequencer's Midi Through, which only passes on what other programs send it. `M` chooses another (`tinvo midi` lists them); `--midi none` opens none. Notes from it play the selected track.
 
 **The round trip.** Audio takes a little time to get from TINVO to your speakers, and the sound you play along takes a little time to come back in. To put takes exactly where you played them, TINVO needs to know that time for your devices. Connect an output to an input with a cable (or hold a microphone near a speaker in a quiet room) and run:
 

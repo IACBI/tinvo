@@ -10016,7 +10016,7 @@ pub unsafe fn run(
     let midi_id = match midi_start {
         MidiStart::Off => None,
         MidiStart::Port(id) => Some(id),
-        MidiStart::First => midi::inputs().ok().and_then(|ports| ports.into_iter().next()).map(|p| p.id),
+        MidiStart::First => midi::first_input().map(|p| p.id),
     };
     if midi_id.is_some() {
         let status = midi.open(&mut app, midi_id);
