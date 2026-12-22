@@ -688,6 +688,9 @@ mod sys {
             0x2E => Key::Delete,
             vk @ 0x70..=0x7B => Key::F((vk - 0x70 + 1) as u8),
             vk @ 0x41..=0x5A if ctrl && !alt => Key::Ctrl(char::from(vk as u8).to_ascii_lowercase()),
+            // Alt with a key, which TINVO does not use, is dropped as it is
+            // elsewhere; AltGr (Ctrl+Alt) still types its character.
+            _ if alt && !ctrl => return None,
             _ => {
                 let code = match (k.unicode_char, first_half) {
                     (0, _) => return None,
@@ -740,6 +743,19 @@ mod sys {
             let enter = KeyEventRecord { virtual_key_code: 0x0D, ..typed(0x0D) };
             assert_eq!(map_key(&enter, &mut high), Some(Key::Enter));
             assert_eq!(map_key(&typed(0xDFB5), &mut high), None);
+        }
+
+        #[test]
+        fn alt_with_a_character_is_dropped_and_altgr_types() {
+            let mut high = None;
+            let key = |state| KeyEventRecord { virtual_key_code: 0x51, control_key_state: state, ..typed(0x71) };
+            assert_eq!(map_key(&key(0), &mut high), Some(Key::Char('q')));
+            // Left Alt, then right Alt, on their own.
+            assert_eq!(map_key(&key(0x0002), &mut high), None);
+            assert_eq!(map_key(&key(0x0001), &mut high), None);
+            // AltGr on a Turkish keyboard: left Ctrl with right Alt.
+            let at = KeyEventRecord { unicode_char: u16::from(b'@'), ..key(0x0009) };
+            assert_eq!(map_key(&at, &mut high), Some(Key::Char('@')));
         }
 
         fn rec(x: i16, y: i16, button_state: u32, event_flags: u32) -> MouseEventRecord {

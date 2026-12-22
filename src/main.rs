@@ -20,6 +20,26 @@ use tinvo::tui::printable_line as shown;
 use tinvo::warp::tune::Tuning;
 use tinvo::wav::{self, SampleFormat};
 
+/// Writes to standard output. A reader that left early, as `head` does, has
+/// what it wanted: the command goes on and ends as it would have.
+fn say(text: std::fmt::Arguments) {
+    use std::io::{ErrorKind, Write, stdout};
+    match stdout().lock().write_fmt(text) {
+        Err(e) if e.kind() != ErrorKind::BrokenPipe => panic!("cannot write to standard output: {e}"),
+        _ => {}
+    }
+}
+
+/// The standard macro panics on a closed pipe; see [`say`].
+macro_rules! print {
+    ($($arg:tt)*) => { say(format_args!($($arg)*)) };
+}
+
+/// The standard macro panics on a closed pipe; see [`say`].
+macro_rules! println {
+    ($($arg:tt)*) => { say(format_args!("{}\n", format_args!($($arg)*))) };
+}
+
 /// Ends a usage error: the whole usage would push the error off a small
 /// terminal.
 const SEE_HELP: &str = "; tinvo --help shows the usage";
