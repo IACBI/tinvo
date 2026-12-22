@@ -558,8 +558,8 @@ fn cmd_demo(args: &[String]) -> Result<(), String> {
     if !std::path::Path::new(out).extension().is_some_and(|e| e.eq_ignore_ascii_case("tvo")) {
         return Err(format!("{}: give a name ending in .tvo", shown(out)));
     }
-    // Not over a project a session has open: its next save would bring the
-    // old one back, or this would replace what it is about to save.
+    // Not under a project a session has open, even with its file gone: its
+    // next save would replace the demo.
     let path = std::path::Path::new(out);
     // Where a lock cannot be made (a name too long for `.lock`), the demo is
     // still written, as a save is.
@@ -567,7 +567,23 @@ fn cmd_demo(args: &[String]) -> Result<(), String> {
         Err(e @ tinvo::lock::Error::Held(_)) => return Err(e.describe(path)),
         lock => lock.ok(),
     };
-    Project::demo().save(out.as_ref()).map_err(|e| format!("{}: {e}", shown(out)))?;
+    let exists = || format!("{} exists; demo writes a new project", shown(out));
+    if std::fs::symlink_metadata(path).is_ok() {
+        return Err(exists());
+    }
+    // Written beside it and given its name only if that is still free.
+    let failed = |e: std::io::Error| format!("{}: {e}", shown(out));
+    let (mut file, temp) = tinvo::fsutil::create_temp_beside(path).map_err(failed)?;
+    let written = std::io::Write::write_all(&mut file, Project::demo().to_text().as_bytes())
+        .and_then(|()| file.sync_all())
+        .and_then(|()| {
+            drop(file);
+            tinvo::fsutil::rename_new(&temp, path)
+        });
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&temp);
+        return Err(if e.kind() == std::io::ErrorKind::AlreadyExists { exists() } else { failed(e) });
+    }
     println!("Wrote demo project to {}", shown(out));
     Ok(())
 }
@@ -1460,6 +1476,10 @@ mod tests {
         assert!(e.contains("open in another TINVO session"), "{e}");
         assert_eq!(std::fs::read(&song).unwrap(), b"tinvo 22\n");
         drop(held);
+        // Let go of, it is still a project: demo writes only a new one.
+        assert_eq!(cmd_demo(&args(&[&s])).unwrap_err(), format!("{s} exists; demo writes a new project"));
+        assert_eq!(std::fs::read(&song).unwrap(), b"tinvo 22\n");
+        std::fs::remove_file(&song).unwrap();
         cmd_demo(&args(&[&s])).unwrap();
         assert!(Project::load(&song).is_ok());
         assert!(!tinvo::lock::path_for(&song).unwrap().exists(), "its lock goes with it");

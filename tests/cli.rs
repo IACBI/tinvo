@@ -35,11 +35,17 @@ fn demo_writes_only_a_project_file() {
         assert!(stderr(&out).contains(&format!("{name}: give a name ending in .tvo")), "{}", stderr(&out));
     }
     assert_eq!(std::fs::read_to_string(dir.join("kick.wav")).unwrap(), "theirs");
+    // Nor is a project no session has open.
+    std::fs::write(dir.join("song.tvo"), "tinvo 22\n").unwrap();
+    let out = tinvo(&dir, &["demo", "song.tvo"]);
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains("song.tvo exists; demo writes a new project"), "{}", stderr(&out));
+    assert_eq!(std::fs::read_to_string(dir.join("song.tvo")).unwrap(), "tinvo 22\n");
     let out = tinvo(&dir, &["demo", "demo.tvo"]);
     assert!(out.status.success(), "{}", stderr(&out));
     tinvo::project::Project::load(&dir.join("demo.tvo")).unwrap();
     let mut names: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
     names.sort();
-    assert_eq!(names, ["demo.tvo", "kick.wav"]);
+    assert_eq!(names, ["demo.tvo", "kick.wav", "song.tvo"]);
     std::fs::remove_dir_all(&dir).unwrap();
 }
