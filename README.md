@@ -22,7 +22,7 @@ TINVO is a step-sequencer DAW that runs in a terminal window. Everything is writ
 
 The audio callback never allocates or frees memory or waits: the one lock it touches, the MIDI input's mailbox, is only tried, never waited for. What a CLAP plugin does in the calls it gets from the audio thread is up to the plugin. WAV export renders the project with the same engine that plays it. Plugins render as fresh instances in offline mode, and what is played live is not part of the export.
 
-https://github.com/user-attachments/assets/c738ca76-ed53-4bf9-944e-8dab7f494fb4
+https://github.com/user-attachments/assets/7eef99be-f8d5-41d5-acb0-ad3c983d6899
 
 Making a song in TINVO, from an empty project to the finished arrangement. This is the real editor and engine: a script presses the keys and plays the MIDI notes, using sounds saved beforehand. The sound is the engine's own output, with the level evened between cuts, and repetitive steps are left out. The finished song is [`examples/showcase.tvo`](examples/showcase.tvo); to open it: `tinvo examples/showcase.tvo`. To hear it alone: [showcase.mp3](https://github.com/IACBI/tinvo/blob/main/docs/media/showcase.mp3).
 
@@ -240,7 +240,7 @@ TINVO, terminal penceresinde çalışan, adım sıralayıcı (step sequencer) ta
 
 Ses callback'i hiçbir zaman bellek ayırmaz, belleği serbest bırakmaz ve beklemez: dokunduğu tek kilit, MIDI girişinin posta kutusununki, yalnızca denenir, hiç beklenmez. Bir CLAP eklentisinin ses thread'inden aldığı çağrılarda ne yaptığı ise eklentiye kalmış. WAV dışa aktarma projeyi, onu çalan motorun aynısıyla render eder. Eklentiler offline modda çalışan yeni örneklerle işlenir, canlı çalınanlar dosyaya girmez.
 
-https://github.com/user-attachments/assets/54cd5a01-c7c0-4bca-b0e2-dadb2c996f16
+https://github.com/user-attachments/assets/d3e29a74-ecb8-4eb2-9c5f-3c9956aa35bf
 
 TINVO'da bir şarkının boş projeden bitmiş düzenlemeye kadar yapılışı. Görünen, gerçek editör ve motor: tuşlara bir script basıyor, MIDI notalarını da o çalıyor; sesler önceden kaydedilmişti. Duyulan ses motorun kendi çıkışı, yalnızca kesmeler arasında seviyesi dengelendi; tekrar eden adımlar atlandı. Bitmiş şarkı [`examples/showcase.tvo`](examples/showcase.tvo) dosyasında; açmak için: `tinvo examples/showcase.tvo`. Yalnızca sesi dinlemek için: [showcase.mp3](https://github.com/IACBI/tinvo/blob/main/docs/media/showcase.mp3).
 
