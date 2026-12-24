@@ -2,6 +2,9 @@
 //! their own, to load into any project. The file is a project of one track
 //! with nothing to play, so it reads and writes, and stays readable, as
 //! projects do ([`Project::sound`], [`Project::with_sound`]).
+//!
+//! TINVO comes with some ([`FACTORY`]), files of the same kind built into
+//! the program, so there is nothing to install or to go missing.
 
 use crate::project::Project;
 use std::io::{BufRead, BufReader, Read};
@@ -15,13 +18,102 @@ const MAX_LISTED: usize = 4096;
 /// How far into a file its track is looked for.
 const MAX_HEAD: u64 = 1 << 20;
 
-/// A sound file in the list.
+/// Where a sound in the list is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// A file of the user's.
+    File(PathBuf),
+    /// One of [`FACTORY`].
+    Factory(&'static Factory),
+}
+
+impl Source {
+    pub fn name(&self) -> String {
+        match self {
+            Source::File(path) => path.file_stem().map_or(String::new(), |n| n.to_string_lossy().into_owned()),
+            Source::Factory(f) => f.name.into(),
+        }
+    }
+
+    /// Reads it.
+    pub fn load(&self) -> Result<Project, String> {
+        match self {
+            Source::File(path) => load(path),
+            Source::Factory(f) => f.load(),
+        }
+    }
+}
+
+/// A sound in the list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
     pub name: String,
-    pub path: PathBuf,
+    pub source: Source,
     /// Its `track` line's instrument, or none if it has no track to show.
     pub instrument: Option<String>,
+}
+
+impl Entry {
+    /// What it is listed under: the user's own, or the kind of sound.
+    pub fn group(&self) -> &'static str {
+        match self.source {
+            Source::File(_) => "Yours",
+            Source::Factory(f) => f.group,
+        }
+    }
+}
+
+/// A sound that comes with TINVO.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Factory {
+    pub name: &'static str,
+    /// What it is for: the sounds of a group come one after another.
+    pub group: &'static str,
+    /// Its file.
+    text: &'static str,
+}
+
+impl Factory {
+    /// The project of one track its file holds.
+    pub fn load(&self) -> Result<Project, String> {
+        one_track(Project::from_text(self.text).map_err(|e| e.to_string())?, self.name)
+    }
+
+    fn entry(&'static self) -> Entry {
+        Entry { name: self.name.into(), source: Source::Factory(self), instrument: track_line(self.text.as_bytes()) }
+    }
+}
+
+/// The sounds named, from a folder of `sounds/` for each group.
+macro_rules! factory {
+    ($($folder:literal $group:literal [$($name:literal),+ $(,)?])+) => {
+        &[$($(Factory {
+            name: $name,
+            group: $group,
+            text: include_str!(concat!("../sounds/", $folder, "/", $name, ".tvs")),
+        },)+)+]
+    };
+}
+
+/// The sounds that come with TINVO, group by group.
+pub static FACTORY: &[Factory] = factory! {
+    "bass" "Bass" ["Round sub", "Rubber bass", "Acid line", "Two-saw bass", "Slap bass", "Wobble bass"]
+    "keys" "Keys" ["Tine piano", "Reed piano", "Tape piano", "Drawbar organ", "Clav"]
+    "bells" "Bells and mallets" ["Vibraphone", "Marimba", "Music box", "Tubular bell"]
+    "plucks" "Plucks" ["Muted pluck", "Nylon string", "Wide pluck", "Kalimba"]
+    "pads" "Pads" ["Warm pad", "Hollow pad", "Glass pad", "Moving pad"]
+    "strings" "Strings and brass" ["String section", "Short strings", "Brass section", "Soft horn"]
+    "leads" "Leads" ["Square lead", "Saw stack", "Sync lead", "Whistle"]
+    "effects" "Effects" ["Long riser", "Noise sweep", "Sub drop", "Zap"]
+    "kicks" "Kicks" ["Deep kick", "Tight kick", "Dusty kick"]
+    "snares" "Snares" ["Tight snare", "Fat snare", "Rim"]
+    "hats" "Hi-hats" ["Crisp hat", "Dark hat", "Short open hat", "Washy open hat"]
+    "claps" "Claps" ["Dry clap", "Wide clap"]
+};
+
+/// The sounds that come with TINVO, as the list shows them.
+pub fn factory() -> impl Iterator<Item = Entry> {
+    FACTORY.iter().map(Factory::entry)
 }
 
 /// The sounds in `dir`, by name whatever the case; none if there is no such
@@ -37,10 +129,9 @@ pub fn list(dir: &Path) -> std::io::Result<Vec<Entry>> {
         .map(|f| f.path())
         .filter(|p| is_sound(p) && p.is_file())
         .take(MAX_LISTED)
-        .map(|path| Entry {
-            name: path.file_stem().map_or(String::new(), |n| n.to_string_lossy().into_owned()),
-            instrument: instrument(&path),
-            path,
+        .map(|path| {
+            let (instrument, source) = (instrument(&path), Source::File(path));
+            Entry { name: source.name(), source, instrument }
         })
         .collect();
     found.sort_by_cached_key(|e| (e.name.to_lowercase(), e.name.clone()));
@@ -54,8 +145,12 @@ fn is_sound(path: &Path) -> bool {
 /// The instrument a sound file's track line names, without reading the rest,
 /// which can hold a plugin's whole state.
 fn instrument(path: &Path) -> Option<String> {
-    let head = BufReader::new(std::fs::File::open(path).ok()?.take(MAX_HEAD));
-    let line = head.lines().map_while(Result::ok).find_map(|l| l.trim().strip_prefix("track ").map(str::to_string))?;
+    track_line(BufReader::new(std::fs::File::open(path).ok()?.take(MAX_HEAD)))
+}
+
+/// What the first `track` line of a file says.
+fn track_line(text: impl BufRead) -> Option<String> {
+    let line = text.lines().map_while(Result::ok).find_map(|l| l.trim().strip_prefix("track ").map(str::to_string))?;
     Some(line.trim().to_string())
 }
 
@@ -82,10 +177,13 @@ pub fn file_name(name: &str) -> String {
 
 /// Reads a sound file.
 pub fn load(path: &Path) -> Result<Project, String> {
-    let p = Project::load(path)?;
+    one_track(Project::load(path)?, &crate::fsutil::shown(path))
+}
+
+fn one_track(p: Project, name: &str) -> Result<Project, String> {
     match p.tracks.len() {
         1 => Ok(p),
-        n => Err(format!("{}: not a sound, a project of {n} tracks", crate::fsutil::shown(path))),
+        n => Err(format!("{name}: not a sound, a project of {n} tracks")),
     }
 }
 

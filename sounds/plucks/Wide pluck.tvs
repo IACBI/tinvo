@@ -1,0 +1,36 @@
+tinvo 23
+
+track synth
+name Wide pluck
+param osc1_wave 0
+param osc2_wave 0
+param osc2_fine 0
+param osc_mix 0.35
+param osc2_semi 12
+param unison 2
+param detune 12
+param cutoff 800
+param resonance 0.15
+param env_amount 3.2
+param vel_cutoff 1
+param flt_attack 0.0005
+param flt_decay 0.6
+param flt_sustain 0
+param flt_release 0.3
+param amp_attack 0.001
+param amp_decay 1.3
+param amp_sustain 0
+param amp_release 0.35
+param hp_freq 90
+param send_delay -16
+param send_reverb -16
+param comp_threshold -20
+param comp_ratio 2.5
+param comp_makeup 7
+param comp_attack 0.003
+param comp_release 0.12
+insert 0 chorus
+insert_param 0 chorus_rate 0.5
+insert_param 0 chorus_depth 0.003
+insert_param 0 mix 0.35
+end

@@ -1,0 +1,32 @@
+tinvo 23
+
+track synth
+name Moving pad
+param osc1_wave 4
+param osc2_wave 3
+param osc2_fine 0
+param osc_mix 0.2
+param wavetable 0
+param wt_position 0.5
+param lfo_position 0.45
+param lfo_rate 0.2
+param cutoff 3200
+param resonance 0.15
+param env_amount 0.5
+param flt_attack 1
+param flt_decay 2
+param flt_sustain 0.6
+param flt_release 1.5
+param amp_attack 0.7
+param amp_decay 1
+param amp_sustain 0.85
+param amp_release 1.8
+param hp_freq 80
+param send_reverb -11
+param send_chorus -8
+param comp_threshold -18
+param comp_ratio 2
+param comp_makeup 0
+param comp_attack 0.005
+param comp_release 0.12
+end

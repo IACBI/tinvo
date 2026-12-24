@@ -12,6 +12,7 @@
 //!   render     offline rendering, sharing the exact real-time code path
 //!   project    document model, edits, persistence
 //!   smf        Standard MIDI File export and import
+//!   sounds     sound files, and the sounds that come with TINVO
 //!   engine     real-time audio graph: transport, tracks, mixer
 //!   instrument synthesizers, sampler and drum voices
 //!   sample     loaded audio samples and their interpolation

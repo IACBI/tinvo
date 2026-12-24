@@ -1,0 +1,12 @@
+tinvo 23
+
+track hat
+name Dark hat
+param tune -7
+param decay 0.08
+param tone 3500
+param eq_high_freq 9000
+param eq_high_gain -5
+param hp_freq 600
+param comp_makeup 6
+end

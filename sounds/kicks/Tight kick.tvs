@@ -1,0 +1,12 @@
+tinvo 23
+
+track kick
+name Tight kick
+param tune 2
+param decay 0.3
+param punch 0.85
+param click 0.45
+param eq_mid_freq 350
+param eq_mid_gain -3
+param drive 5
+end

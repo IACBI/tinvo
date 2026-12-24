@@ -1,6 +1,6 @@
 # 2. Sounds
 
-TINVO has its own instruments: a subtractive synth that also plays wavetables, a four-operator FM synth, five drums and a sampler. CLAP plugins add whatever else you have installed. This chapter goes through them, then shows how to make a parameter move over time with automation.
+TINVO has its own instruments: a subtractive synth that also plays wavetables, a four-operator FM synth, five drums and a sampler. It comes with sounds made with them, to start from, and CLAP plugins add whatever else you have installed. This chapter goes through all of it, then shows how to make a parameter move over time with automation.
 
 <!-- start sounds.tvo -->
 <!-- wav loop.wav drums 2 -->
@@ -29,6 +29,68 @@ TINVO has its own instruments: a subtractive synth that also plays wavetables, a
 
 A project holds up to 32 tracks. `D` deletes the selected one, `r` renames it, `m` mutes it and `s` solos it (several can be soloed at once).
 
+## Sounds to start from
+
+`$` opens the list of sounds for the selected track: basses, keys, bells, plucks, pads, strings and brass, leads, effects and drums. Here it is for the synth track:
+
+**Press:** `↓` ×3 `$`
+
+<!-- screen 100x24 -->
+```text
+
+  Sounds, for track 4 (Synth)
+  The track keeps its notes, volume and pan.
+
+    Save the sound of Synth...
+    Load a sound from another file...
+  Bass
+    Round sub          Synth
+    Rubber bass        Synth
+    Acid line          Synth
+    Two-saw bass       Synth
+    Slap bass          FM
+    Wobble bass        Synth
+  Keys
+    Tine piano         FM
+    Reed piano         FM
+    Tape piano         Synth
+    Drawbar organ      FM
+    Clav               Synth
+  Bells and mallets
+    Vibraphone         FM
+
+  ↑↓ choose  ←→ group  Enter use  Space play  Esc close
+
+```
+
+`↑` `↓` choose a sound, and `←` `→` go from group to group. `Enter` puts the sound on the track, whatever instrument the track had, and if nothing is playing you hear its first note. The list stays open to try the next one; the `●` marks the sound the track has now. `Space` plays and stops from here too, so you can go through sounds while a pattern plays.
+
+**Press:** `→` `↓` `Enter`
+
+<!-- screen 100x24 rows 11-24 -->
+```text
+  Keys
+    Tine piano         FM
+  ● Reed piano         FM
+    Tape piano         Synth
+    Drawbar organ      FM
+    Clav               Synth
+  Bells and mallets
+    Vibraphone         FM
+    Marimba            FM
+    Music box          FM
+    Tubular bell       FM
+  Loaded Reed piano onto track 4
+  ↑↓ choose  ←→ group  Enter use  Space play  Esc close
+
+```
+
+`Esc` closes the list. The track keeps its notes, volume and pan, and every sound you tried is one undo step, so `u` goes back through them. A sound sets the instrument, the channel strip and the insert effects; everything in it can be changed in the panel, which comes next.
+
+Notes stay as they are when a drum takes the place of a synth or the other way round. Drums sound as they are meant to on C4, and lower notes play them lower.
+
+**Press:** `Esc` `u`
+
 ## The panel
 
 The panel under the grid shows the selected track's parameters, a page at a time. `f` turns the page: the instrument, the channel strip (EQ, compressor, drive and sends), the track's group if it has one, the buses and master, and the insert effects. Chapter 4 covers the pages after the first.
@@ -37,7 +99,7 @@ The panel under the grid shows the selected track's parameters, a page at a time
 
 ## The synth
 
-**Press:** `↓` ×3 `Tab`
+**Press:** `Tab`
 
 <!-- screen 100x24 rows 13-24 -->
 ```text
@@ -52,7 +114,7 @@ The panel under the grid shows the selected track's parameters, a page at a time
  LFO rate          5.00 Hz   LFO>pitch           +0 st   LFO>cutoff      +0.00 oct
  LFO>level            0.00   Vel>cutoff      +0.00 oct   Pulse width          0.50
 
-New project; it will be saved to sounds.tvo
+Undid load sound
 ```
 
 The synth's parameters, top to bottom:
@@ -132,9 +194,9 @@ Plugins are read in a separate process the first time, so one that crashes while
 
 ## Keeping a sound
 
-`$` opens the list of sounds for the selected track. Its first row saves the track's instrument, channel strip and insert effects under a name; the sounds saved so are listed below, for every project. `Enter` on one puts it on the track, which keeps its notes, volume and pan, so you can try one sound after another on the same part; `u` goes back.
+The first row of the list `$` opens saves the track's instrument, channel strip and insert effects under a name. The sounds saved so come first in the list from then on, under "Yours", in every project, and go on a track as TINVO's own do.
 
-Sounds are files ending in `.tvs`, in a `sounds` folder beside the settings file (the list shows where). A name with a folder in it, such as `mine/bass`, saves somewhere else, and the list's second row loads a file from anywhere. A sampler's sound names its WAV files and does not contain them, so keep them where they are, or in the same folder as the sound if you want to move both.
+Sounds are files ending in `.tvs`, in a `sounds` folder beside the settings file (the list shows where); TINVO's own are part of the program and need no files. A name with a folder in it, such as `mine/bass`, saves somewhere else, and the list's second row loads a file from anywhere. A sampler's sound names its WAV files and does not contain them, so keep them where they are, or in the same folder as the sound if you want to move both.
 
 ## Automation
 

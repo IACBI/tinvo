@@ -1,0 +1,17 @@
+tinvo 23
+
+track synth
+name Round sub
+param osc1_wave 3
+param osc2_wave 2
+param osc2_fine 0
+param osc_mix 0.35
+param cutoff 500
+param resonance 0.05
+param env_amount 0
+param amp_attack 0.004
+param amp_decay 0.3
+param amp_sustain 0.9
+param amp_release 0.09
+param drive 4
+end

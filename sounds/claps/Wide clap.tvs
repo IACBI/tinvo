@@ -1,0 +1,15 @@
+tinvo 23
+
+track clap
+name Wide clap
+param tone 1000
+param decay 0.4
+param spread 0.016
+param hp_freq 250
+param send_reverb -10
+param comp_makeup 9
+insert 0 chorus
+insert_param 0 chorus_rate 0.4
+insert_param 0 chorus_depth 0.004
+insert_param 0 mix 0.5
+end

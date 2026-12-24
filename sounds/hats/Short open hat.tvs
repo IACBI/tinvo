@@ -1,0 +1,10 @@
+tinvo 23
+
+track openhat
+name Short open hat
+param tune 1
+param decay 0.28
+param tone 7500
+param hp_freq 1000
+param comp_makeup 4
+end

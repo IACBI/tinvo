@@ -1,0 +1,23 @@
+tinvo 23
+
+track synth
+name Zap
+param osc1_wave 0
+param osc2_wave 0
+param osc2_fine 0
+param osc_mix 0
+param cutoff 90
+param resonance 0.85
+param env_amount 6
+param flt_attack 0.0005
+param flt_decay 0.6
+param flt_sustain 0
+param flt_release 0.2
+param amp_attack 0.0005
+param amp_decay 0.8
+param amp_sustain 0
+param amp_release 0.1
+param hp_freq 60
+param send_delay -18
+param drive 8
+end
