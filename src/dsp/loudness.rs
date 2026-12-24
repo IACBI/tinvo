@@ -220,7 +220,7 @@ impl LiveLoudness {
                 n += u64::from(count);
                 sum += f64::from(count) * p;
             }
-            (n > 0).then(|| sum / n as f64)
+            (n > 0).then_some(sum / n as f64)
         };
         let gate = lufs(mean(0)?) + RELATIVE_GATE;
         // Bins whose centre lies above the relative gate.
