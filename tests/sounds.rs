@@ -129,10 +129,11 @@ fn tuning(p: &Project, note: u8) -> Tuning {
     let (mut cents, mut harmonics, mut odd) = (0.0, 0.0, 0.0);
     for h in 1..=16 {
         let f = f0 * f64::from(h);
-        for k in (f / edge / bin).ceil() as usize..=((f * edge / bin) as usize).min(N / 2) {
-            cents += spectrum[k] * 1200.0 * (k as f64 * bin / f).log2();
-            harmonics += spectrum[k];
-            odd += if h % 2 == 1 { spectrum[k] } else { 0.0 };
+        let (first, last) = ((f / edge / bin).ceil() as usize, ((f * edge / bin) as usize).min(N / 2));
+        for (k, power) in spectrum.iter().enumerate().take(last + 1).skip(first) {
+            cents += power * 1200.0 * (k as f64 * bin / f).log2();
+            harmonics += power;
+            odd += if h % 2 == 1 { *power } else { 0.0 };
         }
     }
     let all: f64 = spectrum[(20.0 / bin) as usize..].iter().sum();
