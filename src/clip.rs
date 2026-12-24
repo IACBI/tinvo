@@ -1046,8 +1046,7 @@ pub(crate) mod testing {
         rate: u32,
         streamer: &Streamer,
     ) -> (Arc<ClipAudio>, Arc<ClipAudio>) {
-        let dir = std::env::temp_dir().join(format!("tinvo-clip-stream-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::fsutil::test_dir::test_dir("clip-stream");
         let path = dir.join(name);
         let n = channels[0].len();
         let frames: Vec<f32> = (0..n).flat_map(|i| channels.iter().map(move |c| c[i])).collect();

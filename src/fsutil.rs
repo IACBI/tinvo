@@ -319,6 +319,68 @@ pub fn read_text(path: &Path, max: u64) -> io::Result<String> {
     String::from_utf8(read_bytes(path, max)?).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "not UTF-8 text"))
 }
 
+/// Temporary folders for tests, gone when the test is.
+#[cfg(test)]
+pub(crate) mod test_dir {
+    use std::cell::RefCell;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    struct Dir(String, PathBuf);
+
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.1);
+        }
+    }
+
+    thread_local! {
+        // Each test runs on a thread of its own, which drops these as it
+        // ends, after all the test held and also when it failed.
+        static DIRS: RefCell<Vec<Dir>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// This test's folder for `name`: empty the first time it asks, then
+    /// the same one.
+    pub(crate) fn test_dir(name: &str) -> PathBuf {
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        DIRS.with_borrow_mut(|dirs| {
+            if let Some(d) = dirs.iter().find(|d| d.0 == name) {
+                return d.1.clone();
+            }
+            let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!("tinvo-{name}-{}-{n}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&path);
+            std::fs::create_dir_all(&path).unwrap();
+            dirs.push(Dir(name.into(), path.clone()));
+            path
+        })
+    }
+
+    #[test]
+    fn a_folder_lasts_as_long_as_its_test_even_a_failed_one() {
+        let made = |fails: bool| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let test = std::thread::spawn(move || {
+                let d = test_dir("own");
+                std::fs::write(d.join("a"), "a").unwrap();
+                assert_eq!(test_dir("own"), d, "the same one again");
+                assert!(d.join("a").exists(), "with what it held");
+                tx.send(d).unwrap();
+                if fails {
+                    // As a failed assertion does, without its message.
+                    std::panic::resume_unwind(Box::new(()));
+                }
+            });
+            assert_eq!(test.join().is_err(), fails);
+            rx.recv().unwrap()
+        };
+        let (passed, failed) = (made(false), made(true));
+        assert_ne!(passed, failed, "each test has its own");
+        assert!(!Path::new(&passed).exists() && !Path::new(&failed).exists());
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;

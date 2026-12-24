@@ -902,8 +902,7 @@ mod tests {
 
     /// [`source`], the file at `rate`.
     fn source_at(name: &str, frames: usize, channels: u16, rate: u32, streamer: &Streamer) -> Arc<Source> {
-        let dir = std::env::temp_dir().join(format!("tinvo-stream-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::fsutil::test_dir::test_dir("stream");
         let path = dir.join(name);
         let data: Vec<f32> = (0..frames).flat_map(|i| (0..channels).map(move |c| value(c, i as i64))).collect();
         wav::write_file(&path, &data, channels, rate, wav::SampleFormat::Float32).unwrap();
@@ -1164,7 +1163,7 @@ mod tests {
         assert!(holds(d, 10, 2, 2, 3 * BLOCK as i64));
         assert_eq!(port.error(), None);
         // A file shorter than its header said when it was loaded.
-        let path = std::env::temp_dir().join(format!("tinvo-stream-{}", std::process::id())).join("short.wav");
+        let path = crate::fsutil::test_dir::test_dir("stream").join("short.wav");
         wav::write_file(&path, &[0.25; 100], 1, 48_000, wav::SampleFormat::Float32).unwrap();
         let mut file = File::open(&path).unwrap();
         let mut info = wav::read_info(&mut file).unwrap();

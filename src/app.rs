@@ -16928,9 +16928,7 @@ mod tests {
         a.recording.round_trip_us = 7_500;
         a.track = 0;
         ready(&mut a);
-        let dir = std::env::temp_dir().join(format!("tinvo-room-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::fsutil::test_dir::test_dir(&format!("room-{name}"));
         let (r, mut frames_tx, mut times_tx) = Recorder::fed(&dir.join("take.wav"), 44_100, 1);
         a.begin_song_take(r.limited(limit));
         let t0 = Instant::now();
