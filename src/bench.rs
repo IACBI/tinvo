@@ -15,6 +15,7 @@
 //!   compiler, not on the machine's load, so the budgets on it, in
 //!   `bench/instructions.txt`, catch a regression of a few percent.
 
+use crate::arp::ap;
 use crate::clip::{ClipAudio, ClipData, ClipList};
 use crate::engine::{ChainId, Command, Edit, Engine, LaneTarget, MAX_LANES, MAX_PATTERNS, MAX_TRACKS, Shared, Step};
 use crate::group::MAX_GROUPS;
@@ -23,7 +24,7 @@ use crate::instrument::{InstrumentKind, SampleMap};
 use crate::mix::send;
 use crate::project::Project;
 use crate::sample::Sample;
-use crate::strip::sp;
+use crate::strip::{first_arp_param, sp};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -53,7 +54,7 @@ struct Setup {
 }
 
 /// Every scenario, cheapest first.
-pub const SCENARIOS: [Scenario; 11] = [
+pub const SCENARIOS: [Scenario; 12] = [
     Scenario { id: "demo", label: "Demo song", budget: 0.15, build: demo },
     Scenario { id: "strip", label: "Demo song, every strip stage on, mid band swept", budget: 0.25, build: strip },
     Scenario {
@@ -99,6 +100,12 @@ pub const SCENARIOS: [Scenario; 11] = [
         label: "16 audio tracks, each playing stereo clips at 44.1 kHz resampled through sinc, cut and faded",
         budget: 0.15,
         build: audio,
+    },
+    Scenario {
+        id: "arp",
+        label: "16 synths, each arpeggiating long chords over four octaves in 1/32, gate and octaves swept",
+        budget: 0.3,
+        build: arp,
     },
 ];
 
@@ -461,6 +468,34 @@ fn audio() -> Setup {
         clips.push(Some(ClipList::build(&track, |_| Some(Arc::clone(&audio)))));
     }
     Setup { project: p, samples: Vec::new(), clips, play: Command::PlaySong { entry: 0 } }
+}
+
+/// Sixteen synth tracks whose arpeggiators run without a break at the
+/// fastest rate, over as many notes as a step's chord has in four octaves,
+/// with ramps on two of their settings for every note to read.
+fn arp() -> Setup {
+    let mut p = Project::new();
+    let first = first_arp_param(InstrumentKind::Synth).expect("a synth has an arpeggiator");
+    let index = |i: usize| (first + i) as u8;
+    for track in 0..16 {
+        ok(p.apply(Edit::AddTrack(InstrumentKind::Synth)));
+        let mode = 1.0 + f32::from(track % 5);
+        for (i, value) in [(ap::MODE, mode), (ap::RATE, 5.0), (ap::OCTAVES, 3.0)] {
+            ok(p.apply(Edit::SetParam { track, index: index(i), value }));
+        }
+        for (lane, i, from, to) in [(0, ap::GATE, 0.2, 1.0), (1, ap::OCTAVES, 3.0, 1.0)] {
+            let target = Some(LaneTarget::Track(2 + index(i)));
+            ok(p.apply(Edit::SetLane { track, lane, target, ramp: true }));
+            for (step, value) in [(0, from), (12, to)] {
+                ok(p.apply(Edit::SetPoint { track, lane, pattern: 0, step, value: Some(value) }));
+            }
+        }
+        for step in [0, 8] {
+            let chord = Step { chord: [3, 7, 10], ..Step::new(36 + track % 12, 100, 16) };
+            ok(p.apply(Edit::SetStep { track, pattern: 0, step, value: Some(chord) }));
+        }
+    }
+    Setup { project: p, samples: Vec::new(), clips: Vec::new(), play: Command::Play }
 }
 
 /// Instruction budgets: `id instructions-per-second` lines, `#` comments.

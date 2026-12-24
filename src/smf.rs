@@ -2,20 +2,23 @@
 //! format 1 file, and format 0 and 1 files read into a new project.
 //!
 //! Export follows the engine's timing in musical time: steps where swing
-//! puts them, micro-timing offsets, ratchets, note lengths, a track's own
+//! puts them, micro-timing offsets, ratchets, note lengths, arpeggios (the
+//! notes they play, by [`crate::arp`], as the engine does), a track's own
 //! pattern in a song entry, and the tempo of each entry (a ramp as one
 //! tempo per 16th note). Import puts each note on the nearest step of a
 //! 16th-note grid, keeping its offset in ticks, and cuts the file into
 //! patterns of whole bars, reusing a pattern that repeats.
 
+use crate::arp::{self, ap};
 use crate::engine::transport::{PULSES_PER_BEAT, Transport};
 use crate::engine::{
-    MAX_CHORD, MAX_OFFSET, MAX_PATTERNS, MAX_SONG, MAX_STEPS, MAX_TEMPO, MAX_TRACKS, MIN_TEMPO, Meter, Part, Step,
-    TICKS_PER_STEP,
+    Curve, LaneTarget, MAX_CHORD, MAX_OFFSET, MAX_PATTERNS, MAX_SONG, MAX_STEPS, MAX_TEMPO, MAX_TRACKS, MIN_TEMPO,
+    Meter, Part, Segment, Step, TICKS_PER_STEP, lane_points, span_frames,
 };
 use crate::instrument::InstrumentKind;
-use crate::project::{Project, TrackData, sanitize_name};
+use crate::project::{LaneData, Project, TrackData, sanitize_name};
 use crate::render::{self, Source};
+use crate::strip::first_arp_param;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::Path;
 
@@ -160,6 +163,9 @@ fn channels(project: &Project, tracks: &[usize]) -> Vec<u8> {
 struct GridStep {
     pulse: u64,
     division: crate::engine::Division,
+    /// The pattern the track plays there, and its step.
+    pattern: Option<usize>,
+    idx: usize,
     step: Option<Step>,
     /// The end of its span, in pulses, and the span's index.
     end: u64,
@@ -199,8 +205,9 @@ fn grid_steps(project: &Project, t: usize, spans: &[Span]) -> Result<Vec<GridSte
         let end = s.start + s.pulses;
         let mut k = 0;
         while s.start + k * dp < end {
-            let step = pattern.and_then(|p| track.steps[p][(k % len) as usize]);
-            out.push(GridStep { pulse: s.start + k * dp, division, step, end, span: n });
+            let idx = (k % len) as usize;
+            let step = pattern.and_then(|p| track.steps[p][idx]);
+            out.push(GridStep { pulse: s.start + k * dp, division, pattern, idx, step, end, span: n });
             k += 1;
         }
     }
@@ -235,6 +242,172 @@ fn queue_times(
     queued
 }
 
+/// The frames positions fall on, at the rate the settings a ramp gives an
+/// arpeggio are worked out: by the seconds, as playback does.
+struct Frames {
+    /// Each span's start in 16ths and in frames, its tempo and its slope.
+    spans: Vec<(f64, f64, f64, f64)>,
+}
+
+const FRAME_RATE: f32 = 48_000.0;
+
+impl Frames {
+    fn new(project: &Project, spans: &[Span]) -> Self {
+        let mut at = 0.0;
+        let spans = spans.iter().map(|s| {
+            let (bpm, slope) = match s.entry {
+                Some(i) if project.has_tempo_points() => project.entry_tempo(i),
+                _ => (f64::from(project.tempo), 0.0),
+            };
+            let start = at;
+            at += span_frames(bpm, slope, s.pulses as f64 / PULSES_PER_16TH as f64, FRAME_RATE);
+            (s.start as f64 / PULSES_PER_16TH as f64, start, bpm, slope)
+        });
+        Self { spans: spans.collect() }
+    }
+
+    fn at(&self, position: f64) -> u64 {
+        let k = self.spans.partition_point(|s| s.0 <= position).saturating_sub(1);
+        let (from, frame, bpm, slope) = self.spans[k];
+        (frame + span_frames(bpm, slope, (position - from).max(0.0), FRAME_RATE)).round() as u64
+    }
+}
+
+/// What a track's arpeggiator is set to as the export plays, its lanes
+/// included.
+struct ArpSettings<'a> {
+    values: [f32; ap::COUNT],
+    /// The lanes on them, each with the parameter it moves.
+    lanes: Vec<(usize, &'a LaneData)>,
+    /// The grid steps that fire, and where: each sets the lanes.
+    fired: Vec<(f64, GridStep)>,
+    frames: Frames,
+    pattern_lens: &'a [u8],
+}
+
+impl<'a> ArpSettings<'a> {
+    /// `None` for a track whose arpeggiator is never on.
+    fn new(
+        project: &'a Project,
+        t: usize,
+        spans: &[Span],
+        steps: &[GridStep],
+        pos: &impl Fn(&GridStep) -> f64,
+        fires: &impl Fn(&GridStep) -> bool,
+    ) -> Option<Self> {
+        let track = &project.tracks[t];
+        let first = first_arp_param(track.kind)?;
+        let mut values = [0.0; ap::COUNT];
+        values.copy_from_slice(&track.params[first..first + ap::COUNT]);
+        let lanes: Vec<(usize, &LaneData)> = track
+            .lanes
+            .iter()
+            .filter_map(|l| match l.target {
+                Some(LaneTarget::Track(x)) => {
+                    usize::from(x).checked_sub(2 + first).filter(|&i| i < ap::COUNT).map(|i| (i, l))
+                }
+                _ => None,
+            })
+            .collect();
+        if !arp::Settings::new(values).is_on() && lanes.iter().all(|&(i, _)| i != ap::MODE) {
+            return None;
+        }
+        let fired = if lanes.is_empty() { &[] } else { steps };
+        let fired = fired.iter().filter(|g| fires(g)).map(|g| (pos(g), *g)).collect();
+        Some(Self { values, lanes, fired, frames: Frames::new(project, spans), pattern_lens: &project.pattern_lens })
+    }
+
+    /// For a note at `at` (in 16ths), as `Track::arp` reads the lanes the
+    /// last step to fire has set.
+    fn at(&self, at: f64, tr: &Transport) -> arp::Settings {
+        let mut values = self.values;
+        let k = self.fired.partition_point(|s| s.0 <= at + 1e-9);
+        if let Some((g, pattern)) = k.checked_sub(1).map(|k| self.fired[k].1).and_then(|g| Some((g, g.pattern?))) {
+            let dp = u64::from(g.division.pulses());
+            let left = (g.end - g.pulse).div_ceil(dp).max(1) as usize;
+            let stop = usize::from(self.pattern_lens[pattern]).min(g.idx + left);
+            let frame = |pulse: u64| self.frames.at(tr.step_position(pulse, g.division));
+            for &(i, l) in &self.lanes {
+                let Some(((a, v0), next)) = lane_points(|j| l.points[pattern][j], g.idx, stop, l.ramp) else {
+                    continue;
+                };
+                let segment = match next {
+                    Some((b, v1)) => Segment {
+                        f0: frame(g.pulse.saturating_sub((g.idx - a) as u64 * dp)),
+                        v0,
+                        f1: frame(g.pulse + (b - g.idx) as u64 * dp),
+                        v1,
+                    },
+                    None => Segment { f0: 0, v0, f1: 0, v1: v0 },
+                };
+                values[i] = segment.value_at(Curve::Spec(&arp::PARAMS[i]), self.frames.at(at) + arp::LANE_LEAD);
+            }
+        }
+        arp::Settings::new(values)
+    }
+}
+
+/// A step's hit, one of its ratchet repeats, on a track whose arpeggiator
+/// may be on.
+struct ArpHit {
+    on: f64,
+    gate: f64,
+    pulse: u64,
+    division: crate::engine::Division,
+    step: Step,
+    repeat: u32,
+    /// How far micro-timing (and playback queuing it late) moves the step.
+    shift: f64,
+}
+
+/// The notes `hits` sound as, as (note, velocity, on, off) in 16ths before
+/// `finish`: what `Track::play_hit` and `Engine::play_step_arp` play.
+fn arpeggiated(
+    mut hits: Vec<ArpHit>,
+    settings: &ArpSettings,
+    finish: f64,
+    tr: &Transport,
+    mut add: impl FnMut(u8, u8, f64, f64) -> Result<(), String>,
+) -> Result<(), String> {
+    // Hits on one frame play in the order of their steps.
+    hits.sort_by_key(|h| ((h.on * 1e6).round() as i64, h.pulse));
+    // A step's repeats end where a later step's arpeggio has begun.
+    let mut newest = 0;
+    hits.retain(|h| {
+        let on = settings.at(h.on, tr).is_on();
+        let over = on && h.repeat > 0 && h.pulse < newest;
+        if on {
+            newest = newest.max(h.pulse);
+        }
+        !over
+    });
+    let ends: Vec<f64> = hits.iter().skip(1).map(|h| h.on).chain([finish]).collect();
+    for (h, end) in hits.iter().zip(ends) {
+        // The hit after ends the arpeggio, its last note included.
+        let cut = |off: f64| if end < finish { off.min(end) } else { off };
+        let (step, s) = (&h.step, settings.at(h.on, tr));
+        if !s.is_on() {
+            for n in step.notes() {
+                add(n, step.velocity, h.on, h.on + h.gate)?;
+            }
+        } else if step.ratchet > 1 {
+            let mut walk = arp::Walk(h.repeat);
+            if let Some(n) = s.next_of(step, &mut walk, arp::draw(h.pulse, h.repeat)).filter(|_| h.on < end - 1e-9) {
+                add(n, step.velocity, h.on, cut(h.on + h.gate * s.gate))?;
+            }
+        } else {
+            let mut run = arp::Run::new(h.pulse, h.division, step.length);
+            while let Some(on) = run.due(tr).map(|on| on + h.shift).filter(|&on| on < end - 1e-9) {
+                let (note, off) = run.play(tr, &settings.at(on, tr), step);
+                if let Some(n) = note {
+                    add(n, step.velocity, on, cut(off + h.shift))?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The notes track `t` plays over `spans` before `finish` (in 16ths), on
 /// `channel`: an error once there are more than `room`.
 fn track_hits(
@@ -254,7 +427,13 @@ fn track_hits(
     // one moved onto the end fires before the next entry starts.
     let fires = |g: &GridStep| pos(g) <= edge(g) + 1e-9;
     let queued = queue_times(&steps, &pos, &fires);
+    let arp = ArpSettings::new(project, t, spans, &steps, &pos, &fires);
+    let mut arp_hits = Vec::new();
     let mut hits = Vec::new();
+    let hit = |note: u8, velocity: u8, on: f64, off: f64| {
+        let (on, off) = (ticks(on), ticks(off));
+        Hit { channel, note, velocity: velocity.clamp(1, 127), on, off: off.max(on + 1) }
+    };
     for (g, queued) in steps.iter().zip(queued) {
         let Some(step) = g.step else { continue };
         let start = pos(g);
@@ -287,10 +466,12 @@ fn track_hits(
             if on >= finish - 1e-9 {
                 break;
             }
-            let (on, off) = (ticks(on), ticks(on + gate));
-            let mut add = |note: u8| {
-                hits.push(Hit { channel, note, velocity: step.velocity.clamp(1, 127), on, off: off.max(on + 1) })
-            };
+            if arp.is_some() {
+                let (pulse, division, shift, repeat) = (g.pulse, g.division, at - start, i as u32);
+                arp_hits.push(ArpHit { on, gate, pulse, division, step, repeat, shift });
+                continue;
+            }
+            let mut add = |note: u8| hits.push(hit(note, step.velocity, on, on + gate));
             match drum {
                 Some(n) => add(n),
                 None => step.notes().filter(|&n| n <= 127).for_each(&mut add),
@@ -299,6 +480,12 @@ fn track_hits(
         if hits.len() > room {
             return Err(too_many());
         }
+    }
+    if let Some(settings) = &arp {
+        arpeggiated(arp_hits, settings, finish, tr, |note, velocity, on, off| {
+            hits.push(hit(note, velocity, on, off));
+            if hits.len() > room { Err(too_many()) } else { Ok(()) }
+        })?;
     }
     Ok(hits)
 }
@@ -1150,6 +1337,155 @@ mod tests {
         assert_eq!((swung[1].3, swung[1].4), (420, 540));
         // Two passes of the pattern.
         assert_eq!(notes_of(&write(&p, Source::Pattern(0), 2).unwrap()).len(), 16);
+    }
+
+    /// The notes the engine sends playing track 0 of the song of `p` as a
+    /// MIDI-out track, once: (on, off, note, velocity) in frames, off
+    /// `u64::MAX` for one still sounding at the end.
+    fn notes_sent(p: &Project, frames: u64) -> Vec<(u64, u64, u8, u8)> {
+        use crate::engine::{Command, Edit, Engine, MIDI_OUT_QUEUE, Shared};
+        use crate::midi::OutEvent;
+        let mut p = p.clone();
+        p.apply(Edit::SetMidiOut { track: 0, on: true }).unwrap();
+        let shared = std::sync::Arc::new(Shared::new());
+        let mut e = Engine::with_edits(FRAME_RATE, &p.to_edits(), shared, None);
+        let (tx, mut rx) = crate::rt::spsc::channel(MIDI_OUT_QUEUE);
+        e.attach_midi_out(tx);
+        e.handle(Command::PlaySong { entry: 0 });
+        let (mut out, mut tags) = (Vec::new(), Vec::new());
+        let mut left = frames as usize;
+        while left > 0 {
+            let n = left.min(4096);
+            e.process(&mut vec![0.0; 2 * n]);
+            left -= n;
+            while let Some(ev) = rx.pop() {
+                let OutEvent::Message { frame, bytes, tag, .. } = ev else { continue };
+                if bytes[0] & 0xF0 == 0x90 {
+                    tags.push(tag);
+                    out.push((frame, u64::MAX, bytes[1], bytes[2]));
+                } else {
+                    out[tags.iter().position(|&t| t == tag).unwrap()].1 = frame;
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn an_arpeggio_is_written_as_the_engine_plays_it() {
+        use crate::dsp::noise::Rng;
+        use crate::engine::{Division, Edit};
+        let first = first_arp_param(InstrumentKind::Synth).unwrap();
+        let (mut total, mut ramps) = (0, 0);
+        for seed in 0..400 {
+            let mut rng = Rng::new(seed);
+            let mut r = |n: u64| rng.next_u64() % n;
+            let mut p = synth_project();
+            // The engine keeps the repeats of any step at the tempo it was
+            // queued in, which is no matter of the arpeggiator's: they are
+            // compared where the tempo stays.
+            let tempos = seed % 2 == 0;
+            let mut edits = vec![Edit::SetSwing(50.0 + r(26) as f32), Edit::SetTempo(60.0 + r(200) as f32)];
+            for pattern in 0..3 {
+                edits.push(Edit::SetPatternLength { pattern, len: 1 + r(20) as u8 });
+                edits.push(Edit::SetPatternDivision { pattern, division: Division::ALL[r(5) as usize] });
+                for step in 0..20 {
+                    let chord = [[0, 0, 0], [4, 7, 0], [12, 0, 0], [3, 7, 10]][r(4) as usize];
+                    let value = Step {
+                        chord,
+                        ratchet: if !tempos && r(6) == 0 { 1 + r(8) as u8 } else { 1 },
+                        offset: if r(3) == 0 { r(25) as i8 - 12 } else { 0 },
+                        ..Step::new(30 + r(90) as u8, 1 + r(127) as u8, 1 + r(24) as u8)
+                    };
+                    edits.push(Edit::SetStep { track: 0, pattern, step, value: (r(3) == 0).then_some(value) });
+                }
+            }
+            for index in 0..1 + r(4) as u16 {
+                edits.push(Edit::InsertSongEntry { index, pattern: r(3) as u8 });
+                if tempos && r(2) == 0 {
+                    edits.push(Edit::SetTempoPoint { index, bpm: Some(60.0 + r(200) as f32) });
+                }
+                let part = [Part::Follow, Part::Follow, Part::Rest, Part::Pattern(r(3) as u8)][r(4) as usize];
+                edits.push(Edit::SetPart { track: 0, index, part });
+            }
+            edits.push(Edit::SetTempoRamp(r(2) == 0));
+            // Its mode is a lane's in some, off now and then.
+            for (i, spec) in arp::PARAMS.iter().enumerate() {
+                let value = if i == ap::MODE { 1.0 + r(5) as f32 } else { spec.from_unit(r(101) as f32 / 100.0) };
+                edits.push(Edit::SetParam { track: 0, index: (first + i) as u8, value });
+                if r(4) == 0 {
+                    let (lane, ramp) = (i as u8, r(2) == 0);
+                    ramps += usize::from(ramp);
+                    let target = Some(LaneTarget::Track((2 + first + i) as u8));
+                    edits.push(Edit::SetLane { track: 0, lane, target, ramp });
+                    for _ in 0..6 {
+                        let (pattern, step, value) =
+                            (r(3) as u8, r(20) as u8, Some(spec.from_unit(r(101) as f32 / 100.0)));
+                        edits.push(Edit::SetPoint { track: 0, lane, pattern, step, value });
+                    }
+                }
+            }
+            for e in edits {
+                p.apply(e).unwrap();
+            }
+            let spans = spans(&p, Source::Song, 1);
+            let end = spans.last().map_or(0, |s| s.start + s.pulses);
+            let mut heard = spans.clone();
+            heard.push(Span { start: end, ..spans[0] });
+            let frames = Frames::new(&p, &heard);
+            let finish = end as f64 / PULSES_PER_16TH as f64;
+            let mut tr = Transport::new(p.tempo, FRAME_RATE);
+            tr.set_swing(p.swing);
+            let mut hits: Vec<(Hit, usize)> =
+                track_hits(&p, 0, 0, &heard, finish, &tr, 100_000).unwrap().into_iter().map(|h| (h, 0)).collect();
+            hits.sort_by_key(|(h, _)| (h.on, h.note));
+            let keep = resolve_overlaps(&mut hits);
+            let stop = frames.at(finish);
+            let mut sent = notes_sent(&p, stop);
+            total += sent.len();
+            // To half a tick of the file, and the frames both round to. The
+            // engine measures a step's offset, at most 240 ticks, by the
+            // tempo at the step alone, so where the tempo changes that near
+            // the two differ by as much as it changes.
+            let near = |tick: u64, frame: u64| {
+                let at = |t: f64| frames.at(t.max(0.0) / TICKS_PER_16TH) as f64;
+                let tick = tick as f64;
+                let (before, after) = (at(tick) - at(tick - 240.0), at(tick + 240.0) - at(tick));
+                let change = if tick < 240.0 { 0.0 } else { (after - before).abs() };
+                (at(tick) - frame as f64).abs() <= (at(tick + 1.0) - at(tick)) + 3.0 + change
+            };
+            for (h, _) in hits.iter().zip(&keep).filter(|(_, k)| **k).map(|(h, _)| h) {
+                let same = |n: &(u64, u64, u8, u8)| n.2 == h.note && n.3 == h.velocity && near(h.on, n.0);
+                let i =
+                    sent.iter().position(same).unwrap_or_else(|| panic!("seed {seed}: {h:?} is not played: {sent:?}"));
+                let off = sent.remove(i).1;
+                assert!(
+                    off == u64::MAX && frames.at(h.off as f64 / TICKS_PER_16TH) + 60 > stop || near(h.off, off),
+                    "seed {seed}: {h:?} ends on frame {off}, not {}",
+                    frames.at(h.off as f64 / TICKS_PER_16TH)
+                );
+            }
+            // Two hits a frame or so apart are at one place in the file, which
+            // leaves out the first.
+            sent.retain(|n| n.1.saturating_sub(n.0) > 60);
+            assert!(sent.is_empty(), "seed {seed}: not in the file: {sent:?}");
+        }
+        assert!(total > 5000 && ramps > 20, "{total} notes, {ramps} ramps");
+    }
+
+    #[test]
+    fn a_file_holds_the_arpeggio_s_notes() {
+        use crate::engine::Edit;
+        let mut p = synth_project();
+        let first = first_arp_param(InstrumentKind::Synth).unwrap();
+        let chord = Step { chord: [4, 7, 0], ..Step::new(60, 100, 4) };
+        p.apply(Edit::SetStep { track: 0, pattern: 0, step: 0, value: Some(chord) }).unwrap();
+        let notes = |p: &Project| notes_of(&write(p, Source::Auto, 1).unwrap());
+        assert_eq!(notes(&p), [60, 64, 67].map(|n| (0, n, 100, 0, 960)));
+        for (i, value) in [(ap::MODE, 1.0), (ap::RATE, 1.0), (ap::GATE, 0.25)] {
+            p.apply(Edit::SetParam { track: 0, index: (first + i) as u8, value }).unwrap();
+        }
+        assert_eq!(notes(&p), [(0, 60, 100, 0, 120), (0, 64, 100, 480, 600)]);
     }
 
     #[test]

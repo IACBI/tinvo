@@ -14,6 +14,7 @@
 //!   smf        Standard MIDI File export and import
 //!   engine     real-time audio graph: transport, tracks, mixer
 //!   instrument synthesizers, sampler and drum voices
+//!   arp        the arpeggiator: which note of a held chord comes when
 //!   sample     loaded audio samples and their interpolation
 //!   clip       audio clips on audio tracks: their audio and their player
 //!   clipview   the clip view's layout: the song in time, and where clips sound
@@ -30,6 +31,7 @@
 
 pub mod align;
 pub mod app;
+pub mod arp;
 pub mod audio;
 pub mod autosave;
 pub mod base64;

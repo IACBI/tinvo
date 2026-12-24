@@ -337,6 +337,24 @@ impl Transport {
         pulse as f64 / f64::from(PULSES_PER_16TH) + swing
     }
 
+    /// Where a point `pulses` after a step of `division` at `pulse` sounds,
+    /// in 16th notes. Swing stretches and squeezes the time inside the steps
+    /// evenly, so a point on a later step's pulse sounds exactly where that
+    /// step does. A `straight` one is just that long after the step sounds.
+    pub fn point_after(&self, pulse: u64, division: Division, pulses: u64, straight: bool) -> f64 {
+        let p = u64::from(division.pulses());
+        let at = pulse + pulses;
+        // How much of the swing's delay falls on it: all on a pair's second
+        // step, none on its first.
+        let share = if !division.swings() || pulse % p != 0 {
+            0.0
+        } else {
+            let r = if straight { pulse % (2 * p) } else { at % (2 * p) };
+            r.min(2 * p - r) as f64 / p as f64
+        };
+        at as f64 / f64::from(PULSES_PER_16TH) + share * (self.swing_delay * division.sixteenths())
+    }
+
     /// The frame of a position in 16th notes, unrounded.
     pub fn exact_frame(&self, position: f64) -> f64 {
         self.origin_frame as f64 + self.origin_frac + self.offset(position - self.origin)
@@ -373,6 +391,29 @@ mod tests {
         }
         assert_eq!(Division::default(), D16);
         assert_eq!(Division::from_name("1/4"), None);
+    }
+
+    #[test]
+    fn points_after_a_step_swing_with_the_steps() {
+        let mut t = Transport::new(120.0, 48_000.0);
+        t.set_swing(66.7);
+        for d in Division::ALL {
+            let p = u64::from(d.pulses());
+            for from in 0..4 {
+                for k in 0..8 {
+                    // To the bit, so both round to one frame.
+                    let step = t.step_position((from + k) * p, d);
+                    assert_eq!(t.point_after(from * p, d, k * p, false), step, "{} {from} {k}", d.name());
+                }
+            }
+            // A step off the pairs' grid (after an entry of another length)
+            // is not swung, nor is what follows it.
+            assert_eq!(t.point_after(1, d, 2 * p, false), t.step_position(1 + 2 * p, d));
+        }
+        // Between two steps, evenly.
+        let (a, b) = (t.step_position(6, D16), t.step_position(12, D16));
+        assert!((t.point_after(0, D16, 9, false) - (a + b) / 2.0).abs() < 1e-12);
+        assert!((t.point_after(6, D16, 8, true) - (a + 8.0 / 6.0)).abs() < 1e-12);
     }
 
     #[test]

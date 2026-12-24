@@ -17,7 +17,7 @@ A few words the guide uses throughout:
 - **Pattern**: a loop of 1 to 64 steps for every track at once, `A` to `P`. Each has its own step length and time signature.
 - **Song**: a row of up to 256 entries, each playing a pattern. In an entry, a track can play another pattern or rest. Markers name sections; a loop region repeats part of the song.
 - **Clip**: a stretch of a WAV file placed on an audio track, at a song entry and a point inside it. A **take** is a recording that became a clip.
-- **Panel**: the selected track's parameters, a page at a time (`f`): instrument, channel strip, group, buses and master, insert effects.
+- **Panel**: the selected track's parameters, a page at a time (`f`): instrument, channel strip, arpeggiator, group, buses and master, insert effects.
 - **Undo**: almost everything is one undo step (`u`), up to 1000 back, and `U` redoes.
 
 ## Reading this guide

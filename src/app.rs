@@ -5,6 +5,7 @@
 //! change goes through [`App::edit`], which records how to undo it, applies
 //! it to the project and forwards the exact applied edit to the engine.
 
+use crate::arp;
 use crate::audio::{self, AudioCallback, CallbackClock, Device, Stream, StreamConfig};
 use crate::autosave::{self, Autosave};
 use crate::clap::PluginRef;
@@ -687,6 +688,8 @@ pub enum Page {
     Instrument,
     /// Volume, pan, the channel strip and the sends.
     Strip,
+    /// Volume, pan and the arpeggiator, on a track that has one.
+    Arp,
     /// The selected track's group: its volume, pan, strip and sends.
     Group,
     /// The buses and the master, shared by all tracks.
@@ -4056,9 +4059,12 @@ impl App {
             return (first..first + 2 + crate::group::GROUP_PARAMS).collect();
         }
         let n = t.kind.params().len();
+        let arp = strip::first_arp_param(t.kind).unwrap_or(strip::track_param_count(t.kind));
         let rest = match self.page {
-            // For a track in no group, the group page is its strip's.
-            Page::Strip | Page::Group => 2 + n..2 + strip::track_param_count(t.kind),
+            Page::Arp if arp::plays(t.kind) => 2 + arp..2 + strip::track_param_count(t.kind),
+            // For a track in no group, the group page is its strip's; so is
+            // the arpeggiator's page for a track without one.
+            Page::Strip | Page::Arp | Page::Group => 2 + n..2 + arp,
             _ => 2..2 + n,
         };
         [0, 1].into_iter().chain(rest).chain(plugin()).collect()
@@ -5450,13 +5456,14 @@ impl App {
         )
     }
 
-    /// The page `f` goes to from `page`: the group's only when the
-    /// selected track has one.
+    /// The page `f` goes to from `page`: the arpeggiator's and the group's
+    /// only when the selected track has one.
     fn page_after(&self, page: Page) -> Page {
         match page {
             Page::Instrument => Page::Strip,
-            Page::Strip if self.track_group().is_some() => Page::Group,
-            Page::Strip | Page::Group => Page::Mix,
+            Page::Strip if self.project.tracks.get(self.track).is_some_and(|t| arp::plays(t.kind)) => Page::Arp,
+            Page::Strip | Page::Arp if self.track_group().is_some() => Page::Group,
+            Page::Strip | Page::Arp | Page::Group => Page::Mix,
             Page::Mix | Page::Plugin => Page::Inserts,
             Page::Inserts => Page::Instrument,
         }
@@ -5468,6 +5475,7 @@ impl App {
         let name = match self.page_after(page) {
             Page::Instrument => "instrument",
             Page::Strip => "channel strip",
+            Page::Arp => "arpeggiator",
             Page::Group => "group",
             Page::Mix => "buses and master",
             Page::Inserts => "insert effects",
@@ -6468,6 +6476,7 @@ impl App {
                 let next = self.next_page_hint(page);
                 let status = match page {
                     Page::Strip => format!("Channel strip: high-pass, EQ, compressor, drive, sends ({next})"),
+                    Page::Arp => format!("Arpeggiator: held chords as runs of single notes ({next})"),
                     Page::Group => self.group_page_status(),
                     Page::Mix => format!("Buses and master: delay, reverb, limiter ({next})"),
                     Page::Inserts | Page::Plugin => self.inserts_page_status(),
@@ -9381,10 +9390,12 @@ impl App {
                 )
             }
             (page, Some(t)) => {
-                let page = if matches!(page, Page::Strip | Page::Group) {
-                    format!(" · channel strip · comp {}", reduction_text(self.reduction[self.track]))
-                } else {
-                    String::new()
+                let page = match page {
+                    Page::Arp if arp::plays(t.kind) => " · arpeggiator".to_string(),
+                    Page::Strip | Page::Arp | Page::Group => {
+                        format!(" · channel strip · comp {}", reduction_text(self.reduction[self.track]))
+                    }
+                    _ => String::new(),
                 };
                 match t.kind {
                     InstrumentKind::Sampler | InstrumentKind::Synth if t.sample.is_some() || !t.zones.is_empty() => {
@@ -11298,18 +11309,21 @@ mod tests {
     fn each_page_names_the_page_f_opens_next() {
         let mut a = app();
         let walk = |a: &mut App| {
-            (0..6)
+            (0..7)
                 .map(|_| {
                     keys(a, &[Key::Char('f')]);
                     (a.page, a.status_text().unwrap_or_default().to_string())
                 })
                 .collect::<Vec<_>>()
         };
-        for grouped in [false, true] {
+        for (grouped, drum) in [(false, true), (true, true), (true, false), (false, false)] {
+            a.track = a.project.tracks.iter().position(|t| t.kind.is_drum() == drum).unwrap();
             if grouped {
                 keys(&mut a, &[Key::Char('d')]);
-                assert!(a.track_group().is_some());
+            } else {
+                a.edit(Edit::SetTrackGroup { track: a.track as u8, group: None });
             }
+            assert_eq!(a.track_group().is_some(), grouped);
             a.page = Page::Inserts;
             let seen = walk(&mut a);
             for pair in seen.windows(2) {
@@ -11317,6 +11331,7 @@ mod tests {
                 let next = match pair[1].0 {
                     Page::Instrument => "f: instrument)",
                     Page::Strip => "f: channel strip)",
+                    Page::Arp => "f: arpeggiator)",
                     Page::Group => "f: group)",
                     Page::Mix => "f: buses and master)",
                     Page::Inserts => "f: insert effects)",
@@ -11326,6 +11341,7 @@ mod tests {
                 assert!(status.contains(&next), "grouped {grouped}: {status} should name {next}");
             }
             assert_eq!(seen.iter().any(|(p, _)| *p == Page::Group), grouped);
+            assert_eq!(seen.iter().any(|(p, _)| *p == Page::Arp), arp::plays(a.project.tracks[a.track].kind));
             // On screen too, at the narrowest, the inserts page's included.
             a.page = Page::Mix;
             keys(&mut a, &[Key::Char('f')]);
@@ -11333,6 +11349,39 @@ mod tests {
             a.draw(&mut s);
             assert!(s.row_text(MIN_H - 1).contains("(f: instrument)"), "{}", s.row_text(MIN_H - 1));
         }
+    }
+
+    #[test]
+    fn the_arpeggiator_has_a_page_of_its_own_where_notes_are_held() {
+        let mut a = app();
+        let synth = a.project.tracks.iter().position(|t| t.kind == InstrumentKind::Synth).unwrap();
+        (a.track, a.page) = (synth, Page::Instrument);
+        keys(&mut a, &[Key::Char('f'), Key::Char('f')]);
+        assert_eq!((a.page, a.page_params().len()), (Page::Arp, 2 + arp::ap::COUNT));
+        // The mode is its first setting.
+        a.param = a.page_params()[2];
+        keys(&mut a, &[Key::Tab, Key::Right, Key::Right, Key::Right, Key::Down, Key::Left, Key::Left]);
+        let screen = |a: &App| {
+            let s = frame(a);
+            (0..s.height()).map(|y| s.row_text(y)).collect::<Vec<_>>().join("\n")
+        };
+        let text = screen(&a);
+        for want in
+            ["· arpeggiator", "Arp mode          up-down", "Arp rate              1/8", "Arp gate           50.0 %"]
+        {
+            assert!(text.contains(want), "{want} in\n{text}");
+        }
+        let first = strip::first_arp_param(InstrumentKind::Synth).unwrap();
+        assert_eq!(a.project.tracks[synth].params[first..first + 2], [3.0, 1.0]);
+        keys(&mut a, &[Key::Char('u'), Key::Char('u')]);
+        assert_eq!(a.project.tracks[synth].params[first..], [0.0, 3.0, 0.0, 0.5], "undone a parameter at a time");
+        // A lane goes on it as on any other.
+        keys(&mut a, &[Key::Char('A')]);
+        assert!(a.project.tracks[synth].lanes.iter().any(|l| l.target == Some(LaneTarget::Track((3 + first) as u8))));
+        // A drum has none: there the page is its strip's.
+        a.track = a.project.tracks.iter().position(|t| t.kind.is_drum()).unwrap();
+        a.page = Page::Arp;
+        assert!(screen(&a).contains("channel strip") && !screen(&a).contains("Arp mode"));
     }
 
     #[test]
