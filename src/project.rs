@@ -3,9 +3,10 @@
 //! A project file is UTF-8 text, line based and versioned:
 //!
 //! ```text
-//! tinvo 16
+//! tinvo 24
 //! tempo 92
 //! swing 50
+//! scale A minor              # the key and scale the notes keep to; only when set
 //! pattern_length B 32        # only patterns that are not 16 steps long
 //! pattern_division B 1/16T   # only patterns whose steps are not 16th notes
 //! pattern_meter B 6/8        # only patterns that are not in 4/4
@@ -89,7 +90,7 @@
 //! to 4 ratchets), 12 (no MIDI channels, bend ranges or mod wheel), 13
 //! (no MIDI output), 14 (no groups, up to 16 tracks), 15 (no plugins) and
 //! 16 and 17 (no zones) and 18 (zones without a random range or a mode),
-//! up to 22 (no controllers) are still read. A plugin is kept by its id whether or not it is
+//! up to 22 (no controllers) and 23 (no scale) are still read. A plugin is kept by its id whether or not it is
 //! installed, so a project that names one missing saves as it was read.
 //! Floats are written with Rust's shortest round-trip formatting, so saving
 //! and loading is lossless.
@@ -107,13 +108,14 @@ use crate::instrument::zone::{MAX_ZONES, Mode, Placement, Trigger};
 use crate::instrument::{InstrumentKind, ParamSpec, SampleMap};
 use crate::mix::{MIX_PARAMS, mix_param_since, mp, send};
 use crate::sample::Bank;
+use crate::scale::Scale;
 use crate::stream::Streamer;
 use crate::strip::{sp, track_param, track_param_count, track_param_since};
 use std::fmt::{self, Write as _};
 use std::path::Path;
 use std::sync::Arc;
 
-pub const FORMAT_VERSION: u32 = 23;
+pub const FORMAT_VERSION: u32 = 24;
 /// Oldest format version this build can read.
 pub const MIN_FORMAT_VERSION: u32 = 1;
 pub const FILE_EXTENSION: &str = "tvo";
@@ -278,6 +280,18 @@ impl TrackData {
         (!map.is_empty()).then(|| Arc::new(map))
     }
 
+    /// Whether its notes are pitches a scale has a say in. A drum's are
+    /// not, nor are those of a sampler whose zones answer one key each: a
+    /// sliced loop or a kit, where another key is another sound. Notes sent
+    /// out on channel 10 are drums, as General MIDI has them.
+    pub fn plays_pitches(&self) -> bool {
+        let kit = self.sample.is_none()
+            && !self.zones.is_empty()
+            && self.zones.iter().all(|z| z.place.keys.0 == z.place.keys.1);
+        let drums_out = self.midi_out && self.channel == Some(crate::smf::DRUM_CHANNEL);
+        self.kind.plays_notes() && !self.kind.is_drum() && !kit && !drums_out
+    }
+
     /// The files an audio track's clips play, in song order.
     pub fn clip_paths(&self) -> impl Iterator<Item = &str> {
         self.clips.iter().map(|c| c.path.as_str())
@@ -388,6 +402,9 @@ pub struct Project {
     /// on their parameters or drop those whose parameter goes; the engine
     /// never sees them.
     pub controls: Vec<Control>,
+    /// The key and scale its notes keep to, for the editor to show and move
+    /// them by; the engine never sees it.
+    pub scale: Option<Scale>,
 }
 
 /// A MIDI controller and the parameter it moves.
@@ -592,6 +609,7 @@ impl Project {
             tempo_ramp: false,
             master_chain: [const { None }; MAX_SLOTS],
             controls: Vec::new(),
+            scale: None,
         }
     }
 
@@ -1843,6 +1861,9 @@ impl Project {
         let _ = writeln!(s, "tinvo {FORMAT_VERSION}");
         let _ = writeln!(s, "tempo {}", self.tempo);
         let _ = writeln!(s, "swing {}", self.swing);
+        if let Some(k) = self.scale {
+            let _ = writeln!(s, "scale {}", k.name());
+        }
         for (p, &len) in self.pattern_lens.iter().enumerate() {
             if len != DEFAULT_PATTERN_LEN {
                 let _ = writeln!(s, "pattern_length {} {len}", pattern_name(p as u8));
@@ -2026,6 +2047,7 @@ impl Project {
         let mut clips: Vec<ClipData> = Vec::new();
         let mut takes: Vec<ClipData> = Vec::new();
         let mut clip_lines = Vec::new();
+        let mut scaled = false;
 
         for (idx, raw) in text.lines().enumerate() {
             let line_no = idx + 1;
@@ -2327,6 +2349,12 @@ impl Project {
                         return Err(err(format!("swing must be {MIN_SWING}..={MAX_SWING}")));
                     }
                     p.swing = v;
+                }
+                "scale" if ver >= 24 => {
+                    if std::mem::replace(&mut scaled, true) {
+                        return Err(err("the scale given twice".into()));
+                    }
+                    p.scale = Scale::parse(rest).map_err(err)?;
                 }
                 "pattern_length" => {
                     let (which, len) = if ver >= 5 {
@@ -5420,6 +5448,52 @@ pattern_division A 1/8
     }
 
     #[test]
+    fn a_scale_is_saved_with_the_project_from_format_24() {
+        for (line, name) in [("A minor", "A minor"), ("bb", "A# major"), ("f#m", "F# minor")] {
+            let p = Project::from_text(&format!("tinvo 24\nscale {line}\n")).unwrap();
+            assert_eq!(p.scale.map(Scale::name).as_deref(), Some(name));
+            let saved = p.to_text();
+            assert!(saved.lines().any(|l| l == format!("scale {name}")), "{saved}");
+            assert_eq!(Project::from_text(&saved).unwrap(), p);
+        }
+        // None leaves no trace, and neither do older files.
+        for text in ["tinvo 24\nscale off\n", "tinvo 24\nscale chromatic\n", "tinvo 23\n"] {
+            let p = Project::from_text(text).unwrap();
+            assert_eq!(p.scale, None);
+            assert!(!p.to_text().contains("scale"), "{text}");
+        }
+        // It is the project's, not a track's sound.
+        let mut p = Project::demo();
+        p.scale = Scale::new(9, 1);
+        assert_eq!(p.sound(0).unwrap().scale, None);
+        assert_eq!(p.with_sound(0, &TrackData::new(InstrumentKind::Snare)).unwrap().0.scale, p.scale);
+    }
+
+    #[test]
+    fn only_pitched_tracks_have_a_scale() {
+        for kind in InstrumentKind::ALL {
+            let melodic = !kind.is_drum() && kind != InstrumentKind::Audio;
+            assert_eq!(TrackData::new(kind).plays_pitches(), melodic, "{}", kind.id());
+        }
+        let zone = |keys| ZoneData { place: Placement { keys, ..Placement::WHOLE }, path: "a.wav".into() };
+        let mut t = TrackData::new(InstrumentKind::Sampler);
+        t.zones = vec![zone((36, 36)), zone((37, 37))].into();
+        assert!(!t.plays_pitches(), "a kit");
+        t.sample = Some("b.wav".into());
+        assert!(t.plays_pitches(), "a sample over the whole keyboard under it");
+        t.sample = None;
+        t.zones = vec![zone((36, 36)), zone((37, 40))].into();
+        assert!(t.plays_pitches(), "an instrument sampled every few keys");
+        let mut t = TrackData::new(InstrumentKind::Synth);
+        t.channel = Some(9);
+        assert!(t.plays_pitches());
+        t.midi_out = true;
+        assert!(!t.plays_pitches(), "General MIDI's drums");
+        t.channel = Some(8);
+        assert!(t.plays_pitches());
+    }
+
+    #[test]
     fn controllers_follow_their_parameters_through_edits() {
         let text = "tinvo 23\nmaster_insert 1 eq\n\ngroup G\ninsert 0 drive\nend\n\ngroup H\nend\n\n\
                     control 1 1 reverb_decay\ncontrol 1 2 master.insert1.bypass\ncontrol 1 3 group1.volume\n\
@@ -5744,6 +5818,16 @@ pattern_division A 1/8
             ("tinvo 1\ntrack kick\nmute yes\nend", 3, "true or false"),
             ("tinvo 1\ntrack kick\nname X", 3, "missing 'end'"),
             ("tinvo 1\nbogus 1", 2, "unknown key"),
+            ("tinvo 23\nscale A minor", 2, "unknown key 'scale'"),
+            ("tinvo 24\nscale", 2, "give a key"),
+            ("tinvo 24\nscale minor", 2, "the scale's key"),
+            ("tinvo 24\nscale H minor", 2, "H is no key"),
+            ("tinvo 24\nscale A blues", 2, "blues is no key"),
+            ("tinvo 24\nscale A minor minor", 2, "one scale"),
+            ("tinvo 24\nscale A B minor", 2, "one key"),
+            ("tinvo 24\nscale A minor\ntempo 90\nscale A minor", 4, "given twice"),
+            ("tinvo 24\nscale off\nscale A minor", 3, "given twice"),
+            ("tinvo 24\ntrack kick\nscale A minor\nend", 3, "unknown track key"),
         ];
         let long = |n: usize| format!("tinvo 4\ntrack sampler\nsample {}\nend", "a".repeat(n));
         let e = Project::from_text(&long(crate::sample::MAX_PATH_BYTES + 1)).unwrap_err();

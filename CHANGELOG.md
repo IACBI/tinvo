@@ -6,7 +6,15 @@ Author: 𝓐.𝓒.𝓑
 
 ## [Unreleased]
 
+### Added
+- 47 sounds come with TINVO: basses, keys, bells, plucks, pads, strings and brass, leads, effects and drums. `$` lists them by group after your own, and `Enter` puts one on the selected track. They are made with the built-in instruments and effects and are part of the program, so there is nothing to install.
+- A scale for the project: `h` sets its key and scale (`A minor`, `F# dorian`, `off`). The piano roll marks the rows in it, and the roll and the grid show the notes outside it. `,` and `.` then move notes and chords along the scale, and `c` offers the chords that stay in it. `fit` in the same prompt moves the notes of the selected track's pattern into the scale. Drums, kits and notes played from a keyboard are left as they are.
+- Tap tempo: `j` on the beat sets the tempo from the third tap on. A run of taps is one undo step, and two seconds' rest start over.
+
 ### Changed
+- The list of sounds stays open once a sound is on the track, so you can try one after another: you hear the track's first note if nothing is playing, `Space` plays and stops, and `←` `→` go from group to group. `$` opens it where you left it.
+- A track named after a sound takes the next sound's name. A drum put on a new synth track gets its new steps at C4 instead of two octaves too low, and the other way round.
+- The project format is now 24, for the scale. Files of formats 1–23 still load; a project saved by this version does not open in an older one.
 - The README's video shows a song being made, from an empty project to the finished arrangement, with English captions in its English section and Turkish ones in the Turkish. `examples/showcase.tvo` is now that song, "You Slept Through the Coast": E minor at 104 BPM, eight tracks and fourteen entries, with chords, a melody, an FM arpeggio, sidechained bass and a filter that opens along its automation.
 
 ## [0.32.0] - 2026-12-22

@@ -10,20 +10,8 @@
 use super::pitch::{self, Pitch};
 use super::resample::{FRACTION, fraction};
 use super::{Part, Stopped};
+use crate::scale::{self, CHROMATIC, SCALES};
 
-/// The scales a voice can be tuned to: their names and the semitones above
-/// the key they hold.
-pub const SCALES: [(&str, &[u8]); 8] = [
-    ("major", &[0, 2, 4, 5, 7, 9, 11]),
-    ("minor", &[0, 2, 3, 5, 7, 8, 10]),
-    ("harmonic", &[0, 2, 3, 5, 7, 8, 11]),
-    ("dorian", &[0, 2, 3, 5, 7, 9, 10]),
-    ("mixolydian", &[0, 2, 4, 5, 7, 9, 10]),
-    ("pentatonic", &[0, 2, 4, 7, 9]),
-    ("minor-pentatonic", &[0, 3, 5, 7, 10]),
-    ("chromatic", &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]),
-];
-const KEYS: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
 /// The slowest correction, in milliseconds.
 pub const MAX_SPEED: u16 = 1000;
 /// How much nearer another note has to be for the target to change, in
@@ -46,7 +34,7 @@ pub struct Tuning {
 
 impl Default for Tuning {
     fn default() -> Self {
-        Self { key: 0, scale: SCALES.len() as u8 - 1, strength: 100, speed: 50 }
+        Self { key: 0, scale: CHROMATIC, strength: 100, speed: 50 }
     }
 }
 
@@ -56,7 +44,7 @@ impl Tuning {
     /// strength in `%` and a speed in `ms`.
     pub fn parse(text: &str) -> Result<Self, String> {
         let mut t = Tuning::default();
-        let (mut key, mut scale) = (None, None);
+        let mut names = Vec::new();
         for word in text.split_whitespace() {
             let number = |suffix: &str, most: u16| {
                 let n = word.strip_suffix(suffix)?.parse::<u16>().ok();
@@ -66,37 +54,16 @@ impl Tuning {
                 t.strength = n? as u8;
             } else if let Some(n) = number("ms", MAX_SPEED) {
                 t.speed = n?;
-            } else if let Some(i) = SCALES.iter().position(|s| s.0.eq_ignore_ascii_case(word)) {
-                if scale.replace(i as u8).is_some() {
-                    return Err("give one scale".into());
-                }
-            } else if let Some((k, minor)) = key_named(word) {
-                if key.replace(k).is_some() {
-                    return Err("give one key".into());
-                }
-                if minor && scale.replace(1).is_some() {
-                    return Err("give one scale".into());
-                }
             } else {
-                let names: Vec<&str> = SCALES.iter().map(|s| s.0).collect();
-                return Err(format!("{word} is no key (C, F#m, Bb) or scale ({})", names.join(", ")));
+                names.push(word);
             }
         }
-        const CHROMATIC: u8 = SCALES.len() as u8 - 1;
-        (t.key, t.scale) = match (key, scale) {
-            (Some(k), s) => (k, s.unwrap_or(0)),
-            (None, Some(CHROMATIC)) => (0, CHROMATIC),
-            (None, Some(_)) => return Err("give the scale's key, as in A minor".into()),
-            (None, None) => return Err("give a key and a scale (A minor), or chromatic".into()),
-        };
+        (t.key, t.scale) = scale::named(names.into_iter())?;
         Ok(t)
     }
 
     pub fn text(&self) -> String {
-        let scale = SCALES[usize::from(self.scale).min(SCALES.len() - 1)].0;
-        let key = KEYS[usize::from(self.key % 12)];
-        let name = if scale == "chromatic" { scale.into() } else { format!("{key} {scale}") };
-        format!("{name} {}% {}ms", self.strength, self.speed)
+        format!("{} {}% {}ms", scale::name(self.key, self.scale), self.strength, self.speed)
     }
 
     /// The scale's note nearest to `note` (a MIDI note, not a whole one),
@@ -109,25 +76,6 @@ impl Tuning {
         let best = notes.min_by(|a, b| (a - note).abs().total_cmp(&(b - note).abs())).unwrap_or(near);
         held.filter(|h| (h - note).abs() <= (best - note).abs() + HOLD).unwrap_or(best)
     }
-}
-
-/// The key `word` names, in semitones above C, and whether it is a minor.
-fn key_named(word: &str) -> Option<(u8, bool)> {
-    let mut chars = word.chars();
-    let letter = chars.next()?.to_ascii_uppercase();
-    let natural = KEYS.iter().position(|k| k.len() == 1 && k.starts_with(letter))? as i8;
-    let rest = chars.as_str();
-    let (sharp, rest) = match rest.as_bytes().first() {
-        Some(b'#') => (1, &rest[1..]),
-        Some(b'b') => (-1, &rest[1..]),
-        _ => (0, rest),
-    };
-    let minor = match rest {
-        "" => false,
-        "m" => true,
-        _ => return None,
-    };
-    Some(((natural + sharp).rem_euclid(12) as u8, minor))
 }
 
 /// What a voice's pitch becomes.
