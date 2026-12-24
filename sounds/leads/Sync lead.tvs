@@ -1,0 +1,27 @@
+tinvo 23
+
+track synth
+name Sync lead
+param osc1_wave 4
+param osc2_wave 4
+param osc2_fine 7
+param osc_mix 0.25
+param wavetable 2
+param wt_position 0.1
+param env_position 0.5
+param cutoff 5000
+param resonance 0.1
+param env_amount 0
+param flt_attack 0.001
+param flt_decay 0.7
+param flt_sustain 0.25
+param flt_release 0.2
+param amp_attack 0.002
+param amp_decay 0.4
+param amp_sustain 0.85
+param amp_release 0.09
+param glide 0.03
+param hp_freq 120
+param drive 7
+param send_delay -22
+end

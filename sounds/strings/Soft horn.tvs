@@ -1,0 +1,35 @@
+tinvo 23
+
+track fm
+name Soft horn
+param algorithm 0
+param op1_ratio 1
+param op1_level 1
+param op1_vel 0.8
+param op1_attack 0.05
+param op1_decay 0.6
+param op1_sustain 0.85
+param op1_release 0.16
+param op2_ratio 1
+param op2_level 0.13
+param op2_vel 0.8
+param op2_attack 0.07
+param op2_decay 0.8
+param op2_sustain 0.6
+param op2_release 0.14
+param op3_ratio 1
+param op3_level 0.03
+param op3_vel 0.5
+param op3_attack 0.04
+param op3_decay 0.4
+param op3_sustain 0.4
+param op3_release 0.1
+param op4_ratio 1
+param op4_level 0
+param op4_vel 0
+param op4_attack 0.01
+param op4_decay 0.1
+param op4_sustain 0
+param op4_release 0.1
+param send_reverb -13
+end

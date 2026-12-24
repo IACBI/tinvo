@@ -1,0 +1,10 @@
+tinvo 23
+
+track kick
+name Sub drop
+param tune -10
+param decay 2
+param punch 1
+param click 0
+param drive 3
+end

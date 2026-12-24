@@ -1,0 +1,40 @@
+tinvo 23
+
+track fm
+name Music box
+param algorithm 6
+param op1_ratio 1
+param op1_level 0.9
+param op1_vel 1
+param op1_attack 0.0005
+param op1_decay 2.4
+param op1_sustain 0
+param op1_release 1.4
+param op2_ratio 6.25
+param op2_level 0.18
+param op2_vel 1
+param op2_attack 0.0005
+param op2_decay 0.45
+param op2_sustain 0
+param op2_release 0.4
+param op3_ratio 2
+param op3_level 0.28
+param op3_vel 1
+param op3_attack 0.0005
+param op3_decay 0.9
+param op3_sustain 0
+param op3_release 0.6
+param op4_ratio 14
+param op4_level 0.04
+param op4_vel 1
+param op4_attack 0.0005
+param op4_decay 0.06
+param op4_sustain 0
+param op4_release 0.05
+param send_reverb -14
+param comp_threshold -22
+param comp_ratio 2
+param comp_makeup 10
+param comp_attack 0.005
+param comp_release 0.12
+end

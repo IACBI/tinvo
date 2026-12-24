@@ -1,0 +1,23 @@
+tinvo 23
+
+track synth
+name Wobble bass
+param osc1_wave 4
+param osc2_wave 1
+param osc2_fine 0
+param osc_mix 0.35
+param wavetable 3
+param wt_position 0.25
+param lfo_position 0.12
+param cutoff 420
+param resonance 0.4
+param env_amount 0
+param lfo_sync 6
+param lfo_cutoff 1.8
+param amp_attack 0.003
+param amp_decay 0.3
+param amp_sustain 0.9
+param amp_release 0.06
+param hp_freq 28
+param drive 2
+end

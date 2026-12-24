@@ -1,0 +1,24 @@
+tinvo 23
+
+track synth
+name Acid line
+param osc1_wave 0
+param osc2_wave 0
+param osc2_fine 0
+param osc_mix 0
+param cutoff 260
+param resonance 0.78
+param env_amount 3.4
+param vel_cutoff 1.5
+param flt_attack 0.0005
+param flt_decay 0.9
+param flt_sustain 0.12
+param flt_release 0.1
+param amp_attack 0.001
+param amp_decay 0.6
+param amp_sustain 0.7
+param amp_release 0.05
+param glide 0.04
+param hp_freq 25
+param drive 4
+end

@@ -804,7 +804,7 @@ Known limits: endless knobs that send relative values are not understood, nor ar
 
 An independent review of the three parts together came before the release. What it found is fixed, with tests: knobs that let go of their parameter as tracks moved, sounds past the project's sample budget, a missing file that stayed silent on other tracks, and the values of plugin parameters that a lane plays.
 
-Known limits: a sound names its samples and does not hold them; it moves to another computer only with samples kept in its own folder. No sounds come with TINVO.
+Known limits: a sound names its samples and does not hold them; it moves to another computer only with samples kept in its own folder.
 
 ### Phase 18: Writing music faster (medium)
 
@@ -814,6 +814,14 @@ For getting from an empty project to something that sounds: sounds to start from
 - An arpeggiator for each track.
 
 It comes in three parts, each merged on its own, and ships whole with 0.33.0, which freezes project format 24.
+
+#### 18a: Sounds that come with TINVO ✅
+
+- 47 sounds in twelve groups, listed by `$` after the user's own. Each is a sound file in `sounds/`, built into the program, made with the built-in instruments and effects only, so none can miss a sample or a plugin.
+- They go on a track the way a file does, as one undo step. The list stays open to try the next one, plays the track's first note when nothing is playing, and plays and stops with `Space`.
+- Tests: every sound played through the engine and measured for its level at 0 dB and against its group, four notes at full velocity below -1 dBFS, tuning within 5 cents at three notes of its range, DC, clicks at a note's start and end, its tail, steadiness while held, and its difference from the others of its group; in the editor, the groups, trying one after another, undo, names, and the refusals a file gets.
+
+Known limits: the sounds were balanced by measurement, not by ear. Some send to the project's delay, reverb and chorus, and so follow its settings. A drum put on a track with low notes plays low.
 
 #### 18b: Scale and tap tempo ✅
 

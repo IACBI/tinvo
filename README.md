@@ -55,7 +55,7 @@ Making a song in TINVO, from an empty project to the finished arrangement. This 
 - WAV export at 16 or 24 bit (dithered) or 32-bit float: the song, one pattern, the loop region or the part between two markers. `tinvo render --stems` also writes stems: one per heard track outside a group, and one per group a heard track plays into, each without the master's inserts and limiter. Each export reports the mix's loudness (LUFS, BS.1770), true peak and any clipping, and each stem's peak.
 - Standard MIDI Files: export the song, a pattern or the loop region as notes for another program, and open a MIDI file as a new project.
 - MIDI controllers: turn a knob or move a fader to give it to any parameter a lane can automate. It picks the parameter up where it stands, without a jump, and the project remembers it.
-- Sounds: save a track's instrument, strip and inserts to a file and put it on a track of any project, which keeps its notes.
+- 47 sounds to start from, from basses and electric pianos to drums, all made with TINVO's own instruments. Save a track's instrument, strip and inserts as a sound of your own, and put it on a track of any project, which keeps its notes.
 - MIDI output: any track that plays notes can play an external synth or another program instead of sounding, in time with the audio, and MIDI clock keeps other gear on TINVO's tempo.
 - A metronome that clicks the beats of what plays, in each pattern's time signature and along tempo changes: always, or only while recording. It is heard past the master, so it touches no meter and no limiter, and no export has it.
 - Tap tempo: tap a key on the beat and the tempo follows.
@@ -181,7 +181,7 @@ The main keys in the editor, as they are by default (press `?` for the full list
 | `E` `Q` `F` | rename, mute or delete the track's group (its tracks go to the master) |
 | `H` | the MIDI channel (1–16) that plays the track (not an audio track) whichever is selected; empty for none |
 | `o` | load a WAV file, or import an SFZ instrument, into a sampler track (`a` `7` adds one); on a synth track, load a WAV file as its wavetable |
-| `$` | sounds: save the track's instrument, strip and inserts as a file, or put a saved one on the track |
+| `$` | sounds: put one of TINVO's or your own on the track, or save the track's instrument, strip and inserts as one |
 | `%` | slice the sampler track's sample: `t` at its transients (`t 80` finds fainter ones), or 2–64 equal parts |
 | `O` | choose the audio output and input devices (`←` `→` switch pages, `Tab` toggles low-latency output) |
 | `I` | record from the audio input into the sampler track (`I` again stops and loads the take), or onto the audio track while the song plays (`I` again stops and places it) |
@@ -277,7 +277,7 @@ TINVO'da bir şarkının boş projeden bitmiş düzenlemeye kadar yapılışı. 
 - 16 veya 24 bit (dither'lı) ya da 32-bit float WAV dışa aktarma: şarkının tamamı, tek bir pattern, döngü bölgesi ya da iki marker arası. `tinvo render --stems` ayrıca stem de yazar: duyulan ve gruba girmeyen her kanal ayrı dosyaya, duyulan bir kanalın girdiği her grup da tek dosyaya; stem'lerde master'ın insert'leri ve limiter'ı yoktur. Her dışa aktarmada miksin loudness'ı (LUFS, BS.1770), true peak'i ve varsa clipping, her stem'in de tepe seviyesi raporlanır.
 - Standard MIDI File: şarkı, bir pattern ya da döngü bölgesi başka bir programa nota olarak aktarılabilir; bir MIDI dosyası da yeni bir proje olarak açılabilir.
 - MIDI kontrol cihazları: otomasyona bağlanabilen her parametreye bir knob ya da fader atanır; atamak için onu çevirmek yeterlidir. Parametreyi bulunduğu değerden devralır, ses sıçramaz; hangi knob'un neyi değiştirdiği projede saklanır.
-- Sesler: bir kanalın enstrümanı, kanal şeridi ve insert'leri dosyaya kaydedilir ve herhangi bir projede bir kanala yüklenir; kanalın notaları yerinde kalır.
+- Bas ve elektrikli piyanodan davullara, TINVO'nun kendi enstrümanlarıyla yapılmış 47 hazır ses. Bir kanalın enstrümanını, kanal şeridini ve insert'lerini kendi sesin olarak kaydedip istediğin projede bir kanala yükleyebilirsin; kanalın notaları yerinde kalır.
 - MIDI çıkışı: nota çalan her kanal kendi sesi yerine harici bir synth'i ya da başka bir programı, sesle aynı zamanda çalabilir; MIDI clock da diğer cihazları TINVO'nun temposunda tutar.
 - Çalan şeyin vuruşlarını veren metronom: her pattern'in kendi ölçüsüne ve tempo değişimlerine uyar, sürekli ya da yalnızca kayıt sırasında çalar. Master'dan sonra eklenir; ne göstergeleri ne limiter'ı etkiler, dışa aktarılan dosyalara da girmez.
 - Tempoyu vurarak ayarlama: vuruşlarda bir tuşa basarsın, tempo sana uyar.
@@ -403,7 +403,7 @@ Editördeki temel tuşlar, varsayılan halleriyle (tam liste için `?`; orada se
 | `E` `Q` `F` | kanalın grubunu yeniden adlandır, mute et ya da sil (kanalları master'a gider) |
 | `H` | kanalı (ses kanalı hariç), seçili olmasa da çalan MIDI kanalı (1–16); boş bırakılırsa yok |
 | `o` | sampler kanalına WAV dosyası yükle ya da SFZ enstrümanı al (`a` `7` sampler kanalı ekler); synth kanalında bir WAV dosyasını wavetable olarak yükle |
-| `$` | sesler: kanalın enstrümanını, kanal şeridini ve insert'lerini dosyaya kaydet ya da kayıtlı bir sesi kanala yükle |
+| `$` | sesler: TINVO'nun ya da kendi seslerinden birini kanala yükle, ya da kanalın enstrümanını, kanal şeridini ve insert'lerini ses olarak kaydet |
 | `%` | sampler kanalının sample'ını dilimle: `t` transient'lerinden (`t 80` daha zayıflarını da bulur) ya da 2–64 eşit parçaya |
 | `O` | ses çıkış ve giriş cihazlarını seç (`←` `→` sayfa değiştirir, `Tab` düşük gecikmeli çıkışı açıp kapatır) |
 | `I` | ses girişinden sampler kanalına kayıt al (tekrar `I` durdurup kanala yükler) ya da şarkı çalarken ses kanalına kaydet (tekrar `I` durdurup klibi yerleştirir) |

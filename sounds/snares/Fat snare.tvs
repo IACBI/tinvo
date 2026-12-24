@@ -1,0 +1,14 @@
+tinvo 23
+
+track snare
+name Fat snare
+param tune -3
+param tone_decay 0.2
+param noise_decay 0.32
+param snappy 0.55
+param hp_freq 70
+param eq_mid_freq 200
+param eq_mid_gain 3
+param drive 3
+param send_reverb -16
+end

@@ -1,0 +1,21 @@
+tinvo 23
+
+track synth
+name Whistle
+param osc1_wave 3
+param osc2_wave 2
+param osc2_fine 0
+param osc_mix 0.2
+param cutoff 3000
+param resonance 0.1
+param env_amount 0
+param noise 0.015
+param amp_attack 0.03
+param amp_decay 0.3
+param amp_sustain 0.9
+param amp_release 0.12
+param glide 0.06
+param lfo_rate 5.3
+param lfo_pitch 0.15
+param send_reverb -14
+end

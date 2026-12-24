@@ -150,7 +150,7 @@ actions! {
     Preview "preview" Track [c('p')] "preview the track's note";
     LoadSample "load_sample" Track [c('o')] "load a WAV file or an SFZ instrument into a sampler track, or a WAV wavetable into a synth track";
     Slice "slice" Track [c('%')] "slice the sampler track's sample into zones, a key each from C2: at its transients or into equal parts";
-    Sounds "sounds" Track [c('$')] "sounds: save the track's instrument, strip and inserts to a file, or put a saved sound on the track";
+    Sounds "sounds" Track [c('$')] "sounds: save the track's instrument, strip and inserts to a file, or put one of yours or TINVO's on the track";
     Automate "automate" Track [c('A')] "in the panel: give the parameter a lane; in the grid: show the lanes";
     PianoRoll "piano_roll" Track [c('v')] "piano roll for a melodic track / back to the grid";
     TrackGroup "track_group" Track [c('i')] "send the track to the next group, or from the last back to the master";
@@ -158,8 +158,8 @@ actions! {
     RenameGroup "rename_group" Track [c('E')] "rename the track's group";
     MuteGroup "mute_group" Track [c('Q')] "mute the track's group, and every track in it";
     DeleteGroup "delete_group" Track [c('F')] "delete the track's group: its tracks go to the master, its lanes go";
-    Left "left" Nav [Left] "step left; in the panel: value down; in lists: other page";
-    Right "right" Nav [Right] "step right; in the panel: value up; in lists: other page";
+    Left "left" Nav [Left] "step left; in the panel: value down; in lists: other page or group";
+    Right "right" Nav [Right] "step right; in the panel: value up; in lists: other page or group";
     Up "up" Nav [Up] "track, pitch, lane or song row above; in the panel: previous parameter";
     Down "down" Nav [Down] "track, pitch, lane or song row below; in the panel: next parameter";
     First "first" Nav [Home] "first step, song entry or column";

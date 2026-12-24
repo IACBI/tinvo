@@ -912,11 +912,22 @@ pub struct PluginPicker {
     pub cursor: usize,
 }
 
-/// The list of sounds, after [`SOUND_ROWS`] of its own.
+/// The list of sounds, after [`SOUND_ROWS`] of its own: the user's, then
+/// TINVO's.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SoundPicker {
     pub sounds: Vec<sounds::Entry>,
     pub cursor: usize,
+    /// The row put on the track since the list opened.
+    pub loaded: Option<usize>,
+}
+
+/// The sound last put on a track.
+#[derive(Clone, Debug)]
+struct LastSound {
+    source: sounds::Source,
+    /// The name the track took from it, if it had none of its own.
+    named: Option<String>,
 }
 
 /// Rows before the first sound: save the track's, and name a file.
@@ -1329,6 +1340,7 @@ pub struct App {
     mouse_request: Option<bool>,
     /// The settings file the settings page writes (`None`: there is none).
     settings_path: Option<PathBuf>,
+    last_sound: Option<LastSound>,
     settings_page: SettingsPage,
     /// The settings page changed something not yet written.
     settings_changed: bool,
@@ -1588,6 +1600,7 @@ impl App {
             mouse: true,
             mouse_request: None,
             settings_path: None,
+            last_sound: None,
             settings_page: SettingsPage::default(),
             settings_changed: false,
             settings_saved: Settings::default(),
@@ -5944,15 +5957,17 @@ impl App {
     }
 
     fn open_sounds(&mut self) {
-        let list = self.sounds_dir().map_or(Ok(Vec::new()), |d| sounds::list(&d));
-        match list {
-            Ok(sounds) => {
-                // On the first sound, to try one after another.
-                let cursor = if sounds.is_empty() { 0 } else { SOUND_ROWS };
-                self.mode = Mode::Sounds(SoundPicker { sounds, cursor });
-            }
-            Err(e) => self.set_status(format!("Cannot list the sounds: {e}")),
-        }
+        // What the list says is about the sounds tried in it.
+        self.status = None;
+        let own = self.sounds_dir().map_or(Ok(Vec::new()), |d| sounds::list(&d));
+        let mut sounds = own.unwrap_or_else(|e| {
+            self.set_status(format!("Cannot list your sounds: {e}"));
+            Vec::new()
+        });
+        sounds.extend(sounds::factory());
+        // On the last one used, or the first, to go on trying from there.
+        let last = self.last_sound.as_ref().and_then(|l| sounds.iter().position(|e| e.source == l.source));
+        self.mode = Mode::Sounds(SoundPicker { cursor: SOUND_ROWS + last.unwrap_or(0), sounds, loaded: None });
     }
 
     fn key_sounds(&mut self, p: SoundPicker, key: Key) {
@@ -5960,30 +5975,46 @@ impl App {
             self.mode = Mode::Normal;
             return;
         }
+        if self.keys.is(Action::Play, key) {
+            return self.toggle_play();
+        }
         let a = self.keys.action(&[Context::Nav], key);
         self.sounds_action(p, a);
     }
 
     fn sounds_action(&mut self, mut p: SoundPicker, a: Option<Action>) {
         let last = SOUND_ROWS + p.sounds.len() - 1;
+        let starts_group = |&i: &usize| {
+            let at = |i: usize| i.checked_sub(SOUND_ROWS).map(|i| p.sounds[i].group());
+            i >= SOUND_ROWS && at(i) != at(i - 1)
+        };
         match a {
             Some(Action::Up) => p.cursor = p.cursor.saturating_sub(1),
             Some(Action::Down) => p.cursor = (p.cursor + 1).min(last),
+            Some(Action::Left) => p.cursor = (0..p.cursor).rev().find(starts_group).unwrap_or(0),
+            Some(Action::Right) => p.cursor = (p.cursor + 1..=last).find(starts_group).unwrap_or(last),
             Some(Action::First) => p.cursor = 0,
             Some(Action::Last) => p.cursor = last,
             Some(Action::Enter) => {
-                self.mode = match p.cursor {
-                    0 => {
+                if let Some(e) = p.cursor.checked_sub(SOUND_ROWS).and_then(|i| p.sounds.get(i)) {
+                    // The list stays, to try the next one.
+                    if self.put_sound(&e.source, sample_mod::PROJECT_FRAMES) {
+                        p.loaded = Some(p.cursor);
+                        // Heard at once, on the track's own notes if it has any.
+                        if !self.playing {
+                            let steps = &self.project.tracks[self.track].steps[self.pattern];
+                            self.audition(steps.iter().flatten().next().copied().unwrap_or(self.brushes[self.track]));
+                        }
+                    }
+                } else {
+                    self.mode = if p.cursor == 0 {
                         let name = &self.project.tracks[self.track].name;
                         Mode::Prompt(PromptKind::SaveSound, sounds::file_name(name))
-                    }
-                    1 => Mode::Prompt(PromptKind::LoadSound, String::new()),
-                    _ => Mode::Normal,
-                };
-                if let Some(e) = p.cursor.checked_sub(SOUND_ROWS).and_then(|i| p.sounds.get(i)) {
-                    self.load_sound(&e.path);
+                    } else {
+                        Mode::Prompt(PromptKind::LoadSound, String::new())
+                    };
+                    return;
                 }
-                return;
             }
             _ => {}
         }
@@ -6018,8 +6049,7 @@ impl App {
         });
     }
 
-    /// Puts the sound at `path` on the selected track, as one undo step. A
-    /// sample that does not load is named, and kept as a project keeps it.
+    /// Puts the sound at `path` on the selected track.
     fn load_sound(&mut self, path: &Path) {
         self.load_sound_within(path, sample_mod::PROJECT_FRAMES);
     }
@@ -6027,37 +6057,63 @@ impl App {
     /// [`App::load_sound`], the project's samples holding at most `budget`
     /// frames together.
     fn load_sound_within(&mut self, path: &Path, budget: usize) {
+        self.put_sound(&sounds::Source::File(path.to_path_buf()), budget);
+    }
+
+    /// Puts a sound on the selected track, as one undo step, and says so in
+    /// the status line: whether it did. A sample that does not load is named,
+    /// and kept as a project keeps it.
+    fn put_sound(&mut self, source: &sounds::Source, budget: usize) -> bool {
         let track = self.track;
         if self.take.is_some() || self.note_rec.is_some() || self.reworking.is_some() {
             self.set_status("A sound loads once the recording or the work on a clip is over");
-            return;
+            return false;
         }
-        let sound = match sounds::load(path) {
+        let sound = match source.load() {
             Ok(p) => p,
-            Err(e) => return self.set_status(format!("Not loaded: {e}")),
+            Err(e) => {
+                self.set_status(format!("Not loaded: {e}"));
+                return false;
+            }
         };
         let sound = &sound.tracks[0];
         // The states the edits would lose go into the history.
         self.sync_states();
-        let (next, lost) = match self.project.with_sound(track as u8, sound) {
+        let (mut next, lost) = match self.project.with_sound(track as u8, sound) {
             Ok(n) => n,
-            Err(e) => return self.set_status(format!("Not loaded: {e}")),
+            Err(e) => {
+                self.set_status(format!("Not loaded: {e}"));
+                return false;
+            }
         };
+        // A name the last sound gave gives way to this one's.
+        let name = &self.project.tracks[track].name;
+        let given = self.last_sound.as_ref().is_some_and(|l| l.named.as_ref() == Some(name));
+        if given {
+            next.tracks[track].name.clone_from(&sound.name);
+        }
+        let named = (given || next.tracks[track].name != *name).then(|| sound.name.clone());
         let (Ok(mut redo), Ok(back)) =
             (next.replace_track(track as u8), self.project.inverse(&Edit::RemoveTrack(track as u8)))
         else {
-            return;
+            return false;
         };
         let (read, failed) = self.load_sound_files(track, sound, budget);
         // Files loaded before and kept for the history count as well.
         if !self.samples_fit(&Meta::of(&next), budget) {
             self.prune_bank();
             self.set_status("Not loaded: with its samples the project would hold more than it may; load shorter ones");
-            return;
+            return false;
         }
         let undo = [Edit::RemoveTrack(track as u8)].into_iter().chain(back).collect();
         let (mut meta_before, meta_after) = (self.meta(), Meta::of(&next));
-        let (brush, problems) = (self.brushes[track], self.plugins.problems().len());
+        let (mut brush, problems) = (self.brushes[track], self.plugins.problems().len());
+        // A drum is itself at C4: at a synth's first note, two octaves
+        // lower, a kick could not be heard.
+        let was = self.project.tracks[track].kind;
+        if was.is_drum() != sound.kind.is_drum() && brush.note == was.default_note() {
+            brush.note = sound.kind.default_note();
+        }
         self.apply_history(&redo, &meta_after, &mut meta_before);
         self.brushes[track] = brush;
         // Read at last, a file another track was missing plays there too.
@@ -6079,8 +6135,8 @@ impl App {
             at: Instant::now(),
             param: None,
         });
-        let name = path.file_stem().map_or(String::new(), |n| n.to_string_lossy().into_owned());
-        let mut status = format!("Loaded {name} onto track {}", track + 1);
+        self.last_sound = Some(LastSound { source: source.clone(), named });
+        let mut status = format!("Loaded {} onto track {}", source.name(), track + 1);
         match lost {
             0 => {}
             1 => status.push_str(" · 1 lane or controller left out: it has no such parameter"),
@@ -6091,6 +6147,7 @@ impl App {
             status.push_str(&format!(" · {e}"));
         }
         self.set_status(status);
+        true
     }
 
     /// Gives the plugins of `sound`, just put on `track`, the values its lanes
@@ -9914,29 +9971,55 @@ impl App {
         let Some(t) = self.project.tracks.get(self.track) else { return };
         s.put(2, 1, &format!("Sounds, for track {} ({})", self.track + 1, t.name), self.style(Role::Title));
         let about = match self.sounds_dir() {
-            Some(d) => format!("From {}. The track keeps its notes, volume and pan.", crate::fsutil::shown(&d)),
+            Some(d) => {
+                format!("The track keeps its notes, volume and pan. Yours are in {}", crate::fsutil::shown(&d))
+            }
             None => "The track keeps its notes, volume and pan.".to_string(),
         };
         s.put(2, 2, &about, dim);
-        let mut entries = vec![
-            (format!("Save the sound of {}...", t.name), false),
-            ("Load a sound from another file...".to_string(), false),
+        // Each row: what it says, and the entry it is (headings are none).
+        let mut rows = vec![
+            (format!("  Save the sound of {}...", t.name), Some(0)),
+            ("  Load a sound from another file...".to_string(), Some(1)),
         ];
-        entries.extend(p.sounds.iter().map(|e| {
+        let mut group = "";
+        for (i, e) in p.sounds.iter().enumerate().map(|(i, e)| (SOUND_ROWS + i, e)) {
+            if e.group() != group {
+                group = e.group();
+                rows.push((group.to_string(), None));
+            }
             let kind = match e.instrument.as_deref() {
-                Some(i) => match InstrumentKind::from_id(i) {
-                    Some(k) => k.label().to_string(),
-                    None => i.to_string(),
-                },
-                None => "not a sound".to_string(),
+                Some(i) => InstrumentKind::from_id(i).map_or(i, |k| k.label()),
+                None => "not a sound",
             };
-            (format!("{}  ({kind})", e.name), false)
-        }));
-        self.draw_list(s, &entries, p.cursor);
+            let mark = if p.loaded == Some(i) { '●' } else { ' ' };
+            rows.push((format!("{mark} {:<18} {kind}", e.name), Some(i)));
+        }
+        let visible = usize::from(s.height().saturating_sub(7)).max(1);
+        let at = rows.iter().position(|r| r.1 == Some(p.cursor)).unwrap_or(0);
+        // With what comes next in view, and the heading above.
+        let first = at.saturating_sub(visible / 2).min(rows.len().saturating_sub(visible));
+        for (y, (line, item)) in rows.iter().skip(first).take(visible).enumerate() {
+            let y = 4 + y as u16;
+            let role = match item {
+                None => Role::Title,
+                Some(i) if *i == p.cursor => Role::ListCursor,
+                Some(_) => Role::Text,
+            };
+            let n = s.put(2, y, line, self.style(role));
+            if let Some(i) = item {
+                self.hit(2, y, n, Target::Item(*i));
+            }
+        }
+        if let Some(msg) = self.status_text() {
+            s.put(2, s.height().saturating_sub(3), msg, self.style(Role::Message));
+        }
         let hint = format!(
-            "{} choose  {} use  Esc close",
+            "{} choose  {} group  {} use  {} play  Esc close",
             self.keys.labels(&[Action::Up, Action::Down]),
-            self.k(Action::Enter)
+            self.keys.labels(&[Action::Left, Action::Right]),
+            self.k(Action::Enter),
+            self.k(Action::Play)
         );
         s.put(2, s.height().saturating_sub(2), &hint, dim);
     }
@@ -16004,7 +16087,7 @@ mod tests {
         a.edit(Edit::SetSlot { chain: ChainId::Track(bass as u8), slot: 1, kind: Some(EffectKind::Chorus) });
         a.edit(Edit::SetParam { track: bass as u8, index: 3, value: 1.0 });
         // The list's first row saves under the track's name, or another.
-        keys(&mut a, &[Key::Char('$'), Key::Enter]);
+        keys(&mut a, &[Key::Char('$'), Key::Home, Key::Enter]);
         let name = sounds::file_name(&a.project.tracks[bass].name);
         assert_eq!(a.mode, Mode::Prompt(PromptKind::SaveSound, name));
         a.mode = Mode::Prompt(PromptKind::SaveSound, "Fat bass".into());
@@ -16024,7 +16107,9 @@ mod tests {
         keys(&mut a, &[Key::Char('$')]);
         let mut s = Screen::new(120, 30);
         a.draw(&mut s);
-        assert!(s.row_text(6).contains("Fat bass  (Synth)"), "{}", s.row_text(6));
+        // The user's own come first, under a heading.
+        assert_eq!(s.row_text(6).trim(), "Yours");
+        assert_eq!(s.row_text(7).split_whitespace().collect::<Vec<_>>(), ["Fat", "bass", "Synth"]);
         keys(&mut a, &[Key::Enter]);
         assert!(a.status_text().unwrap().starts_with("Loaded Fat bass onto track"), "{:?}", a.status_text());
         let (t, b, old) = (&a.project.tracks[kick], &a.project.tracks[bass], &before.tracks[kick]);
@@ -16038,6 +16123,184 @@ mod tests {
         a.redo();
         assert_eq!(a.project, after);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The list's sounds and headings, as it is drawn at 24 rows with the
+    /// cursor on each in turn.
+    fn listed(a: &mut App) -> Vec<String> {
+        let mut seen: Vec<String> = Vec::new();
+        keys(a, &[Key::Home]);
+        loop {
+            let mut s = Screen::new(100, 24);
+            a.draw(&mut s);
+            let rows: Vec<String> = (6..21).map(|y| s.row_text(y).trim().to_string()).collect();
+            for r in rows.into_iter().filter(|r| !r.is_empty()) {
+                if !seen.contains(&r) {
+                    seen.push(r);
+                }
+            }
+            let Mode::Sounds(p) = &a.mode else { panic!("{:?}", a.mode) };
+            let at = p.cursor;
+            keys(a, &[Key::Down]);
+            if matches!(&a.mode, Mode::Sounds(p) if p.cursor == at) {
+                return seen;
+            }
+        }
+    }
+
+    #[test]
+    fn the_list_groups_the_sounds_the_users_first() {
+        let (mut a, dir) = sounds_app("groups");
+        a.save_sound(&dir.join("sounds").join("Mine.tvs"));
+        keys(&mut a, &[Key::Char('$')]);
+        let mut want = vec!["Yours".to_string(), "Mine".to_string()];
+        let mut group = "";
+        for f in sounds::FACTORY {
+            if f.group != group {
+                group = f.group;
+                want.push(group.to_string());
+            }
+            want.push(f.name.to_string());
+        }
+        let shown = listed(&mut a);
+        assert_eq!(shown.len(), want.len(), "{shown:?}");
+        for (row, want) in shown.iter().zip(&want) {
+            assert!(row.starts_with(want.as_str()), "{row} for {want}");
+        }
+        // Left and right go from group to group, by its first sound.
+        let on = |a: &App| match &a.mode {
+            Mode::Sounds(p) => p.cursor.checked_sub(SOUND_ROWS).map(|i| p.sounds[i].name.clone()),
+            m => panic!("{m:?}"),
+        };
+        keys(&mut a, &[Key::Home, Key::Right]);
+        assert_eq!(on(&a).as_deref(), Some("Mine"));
+        keys(&mut a, &[Key::Right, Key::Down]);
+        assert_eq!(on(&a).as_deref(), Some(sounds::FACTORY[1].name));
+        keys(&mut a, &[Key::Left]);
+        assert_eq!(on(&a).as_deref(), Some(sounds::FACTORY[0].name));
+        keys(&mut a, &[Key::Left, Key::Left, Key::Left]);
+        assert_eq!(on(&a), None);
+        keys(&mut a, &[Key::End, Key::Right]);
+        assert_eq!(on(&a).as_deref(), sounds::FACTORY.last().map(|f| f.name));
+        // A click loads the row under it; a heading is not one.
+        keys(&mut a, &[Key::Home]);
+        let mut s = Screen::new(100, 24);
+        a.draw(&mut s);
+        let before = a.project.clone();
+        let press = |a: &mut App, y| a.handle_mouse(Mouse { kind: MouseKind::Press(Button::Left), x: 4, y });
+        press(&mut a, 8);
+        assert_eq!(a.project, before, "a heading");
+        press(&mut a, 9);
+        let loaded = format!("Loaded {} onto", sounds::FACTORY[0].name);
+        assert!(a.status_text().unwrap().starts_with(&loaded), "{:?}", a.status_text());
+        // Without the user's folder TINVO's are still there, and why it could
+        // not be read.
+        std::fs::remove_dir_all(dir.join("sounds")).unwrap();
+        std::fs::write(dir.join("sounds"), "a file").unwrap();
+        keys(&mut a, &[Key::Esc, Key::Char('$')]);
+        assert!(a.status_text().unwrap().starts_with("Cannot list your sounds"), "{:?}", a.status_text());
+        assert_eq!(listed(&mut a).len(), want.len() - 2);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn tinvos_sounds_are_tried_one_after_another() {
+        let (mut a, dir) = sounds_app("try");
+        let (tx, mut rx) = spsc::channel(4096);
+        a.reconnect(EngineLink::new(tx, Arc::new(Shared::new())), 48_000, "t".into());
+        let t = a.project.tracks.iter().position(|t| t.kind == InstrumentKind::Synth).unwrap();
+        a.track = t;
+        a.edit(Edit::SetGain { track: t as u8, db: -5.0 });
+        a.edit(Edit::SetPan { track: t as u8, pan: 0.25 });
+        let cutoff = InstrumentKind::Synth.params().iter().position(|p| p.id == "cutoff").unwrap();
+        let cutoff = LaneTarget::Track(2 + cutoff as u8);
+        a.edit(Edit::SetLane { track: t as u8, lane: 0, target: Some(cutoff), ramp: false });
+        a.project.tracks[t].name = "Synth".into();
+        let before = a.project.clone();
+        let steps = a.undo.len();
+        // The first two, both on the synth: the list stays, says which one
+        // plays, and plays the track's first notes with it.
+        while rx.pop().is_some() {}
+        keys(&mut a, &[Key::Char('$'), Key::Enter]);
+        let first = &sounds::FACTORY[0];
+        assert_eq!(a.project.tracks[t].name, first.name);
+        let heard = std::iter::from_fn(|| rx.pop()).filter_map(|c| match c {
+            Command::Audition { track, step, .. } => Some((usize::from(track), step.note)),
+            _ => None,
+        });
+        let note = a.project.tracks[t].steps[0].iter().flatten().next().unwrap().note;
+        assert_eq!(heard.collect::<Vec<_>>(), [(t, note)]);
+        let mut s = Screen::new(100, 24);
+        a.draw(&mut s);
+        let marked = |s: &Screen| (4..20).find(|&y| s.row_text(y).contains('●')).map(|y| s.row_text(y));
+        assert!(marked(&s).unwrap().contains(first.name), "{:?}", marked(&s));
+        assert!(s.row_text(21).contains(&format!("Loaded {} onto track", first.name)), "{}", s.row_text(21));
+        keys(&mut a, &[Key::Down, Key::Enter, Key::Esc]);
+        assert_eq!(a.mode, Mode::Normal);
+        let second = &sounds::FACTORY[1];
+        let sound = second.load().unwrap();
+        let (now, was) = (&a.project.tracks[t], &before.tracks[t]);
+        assert_eq!((&now.params, &now.chain, now.kind), (&sound.tracks[0].params, &sound.tracks[0].chain, was.kind));
+        assert_eq!((&now.steps, now.gain_db, now.pan, &now.lanes), (&was.steps, was.gain_db, was.pan, &was.lanes));
+        // It has the second one's name, not the first's: neither was its own.
+        assert_eq!(now.name, second.name);
+        // Each is one undo step.
+        assert_eq!(a.undo.len(), steps + 2);
+        let after = a.project.clone();
+        a.undo();
+        assert_eq!(a.project.tracks[t].name, first.name);
+        a.undo();
+        assert_eq!(a.project, before);
+        a.redo();
+        a.redo();
+        assert_eq!(a.project, after);
+        // The list opens where it was left, and a name the user gave stays.
+        a.project.tracks[t].name = "Low end".into();
+        keys(&mut a, &[Key::Char('$')]);
+        assert!(matches!(&a.mode, Mode::Sounds(p) if p.cursor == SOUND_ROWS + 1 && p.loaded.is_none()));
+        keys(&mut a, &[Key::Down, Key::Enter]);
+        assert_eq!(a.project.tracks[t].name, "Low end");
+        // Even where it is the name of the sound last loaded.
+        a.project.tracks[t].name = sounds::FACTORY[3].name.into();
+        keys(&mut a, &[Key::Down, Key::Enter, Key::Up, Key::Enter]);
+        assert_eq!(a.project.tracks[t].name, sounds::FACTORY[3].name);
+        // Play works from the list, and a sound loaded then is not played on
+        // top.
+        keys(&mut a, &[Key::Char(' ')]);
+        assert!(a.playing && matches!(a.mode, Mode::Sounds(_)));
+        while rx.pop().is_some() {}
+        keys(&mut a, &[Key::Down, Key::Enter]);
+        assert!(!std::iter::from_fn(|| rx.pop()).any(|c| matches!(c, Command::Audition { .. })));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn tinvos_sounds_are_refused_where_a_file_would_be() {
+        let mut a = app();
+        keys(&mut a, &[Key::Char('a'), Key::Char('0')]);
+        let before = a.project.clone();
+        keys(&mut a, &[Key::Char('$'), Key::Enter]);
+        assert!(a.status_text().unwrap().starts_with("Not loaded"), "{:?}", a.status_text());
+        assert!(matches!(&a.mode, Mode::Sounds(p) if p.loaded.is_none()));
+        assert_eq!(a.project, before);
+    }
+
+    #[test]
+    fn a_drum_put_on_a_new_synth_track_gets_its_steps_at_its_own_pitch() {
+        let mut a = app();
+        let kick = sounds::FACTORY.iter().find(|f| f.group == "Kicks").unwrap();
+        let bass = sounds::FACTORY.iter().find(|f| f.group == "Bass").unwrap();
+        keys(&mut a, &[Key::Char('a'), Key::Char('1')]);
+        let t = a.track;
+        let load = |a: &mut App, f| assert!(a.put_sound(&sounds::Source::Factory(f), usize::MAX));
+        load(&mut a, kick);
+        assert_eq!(a.brushes[t].note, InstrumentKind::Kick.default_note());
+        load(&mut a, bass);
+        assert_eq!(a.brushes[t].note, InstrumentKind::Synth.default_note());
+        // A note the user chose stays.
+        a.brushes[t].note = 41;
+        load(&mut a, kick);
+        assert_eq!(a.brushes[t].note, 41);
     }
 
     #[test]

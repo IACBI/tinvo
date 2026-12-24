@@ -1,0 +1,38 @@
+tinvo 23
+
+track synth
+name String section
+param osc1_wave 0
+param osc2_wave 0
+param osc2_fine 0
+param osc_mix 0.2
+param osc2_semi 12
+param unison 3
+param detune 14
+param cutoff 2200
+param resonance 0.05
+param env_amount 0.7
+param flt_attack 0.25
+param flt_decay 1
+param flt_sustain 0.6
+param flt_release 0.5
+param amp_attack 0.12
+param amp_decay 0.6
+param amp_sustain 0.85
+param amp_release 0.45
+param lfo_rate 5.2
+param lfo_pitch 0.05
+param hp_freq 120
+param eq_mid_freq 2500
+param eq_mid_gain -2
+param send_reverb -13
+param comp_threshold -18
+param comp_ratio 2
+param comp_makeup 5
+param comp_attack 0.005
+param comp_release 0.12
+insert 0 chorus
+insert_param 0 chorus_rate 0.6
+insert_param 0 chorus_depth 0.003
+insert_param 0 mix 0.35
+end

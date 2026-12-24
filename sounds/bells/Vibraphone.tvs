@@ -1,0 +1,36 @@
+tinvo 23
+
+track fm
+name Vibraphone
+param algorithm 6
+param op1_ratio 1
+param op1_level 1
+param op1_vel 1
+param op1_attack 0.001
+param op1_decay 3.5
+param op1_sustain 0
+param op1_release 1.2
+param op2_ratio 4
+param op2_level 0.28
+param op2_vel 1
+param op2_attack 0.001
+param op2_decay 1
+param op2_sustain 0
+param op2_release 0.5
+param op3_ratio 10
+param op3_level 0.1
+param op3_vel 1
+param op3_attack 0.0005
+param op3_decay 0.12
+param op3_sustain 0
+param op3_release 0.1
+param op4_ratio 1
+param op4_level 0
+param op4_vel 0
+param op4_attack 0.0005
+param op4_decay 0.1
+param op4_sustain 0
+param op4_release 0.1
+param send_reverb -14
+param comp_makeup 7
+end

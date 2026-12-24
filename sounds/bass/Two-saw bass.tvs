@@ -1,0 +1,28 @@
+tinvo 23
+
+track synth
+name Two-saw bass
+param osc1_wave 0
+param osc2_wave 0
+param osc2_fine 9
+param osc_mix 0.35
+param cutoff 520
+param resonance 0.12
+param env_amount 0.8
+param flt_attack 0.002
+param flt_decay 0.8
+param flt_sustain 0.4
+param flt_release 0.2
+param amp_attack 0.005
+param amp_decay 0.5
+param amp_sustain 0.85
+param amp_release 0.12
+param hp_freq 28
+param eq_low_freq 90
+param eq_low_gain 2
+param comp_threshold -14
+param comp_ratio 2.5
+param comp_makeup 2
+param comp_attack 0.005
+param comp_release 0.12
+end

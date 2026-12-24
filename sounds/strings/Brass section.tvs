@@ -1,0 +1,32 @@
+tinvo 23
+
+track synth
+name Brass section
+param osc1_wave 0
+param osc2_wave 2
+param osc2_fine 0
+param osc_mix 0.2
+param unison 2
+param detune 7
+param cutoff 420
+param resonance 0.12
+param env_amount 2.6
+param vel_cutoff 1
+param flt_attack 0.055
+param flt_decay 0.6
+param flt_sustain 0.55
+param flt_release 0.15
+param amp_attack 0.025
+param amp_decay 0.4
+param amp_sustain 0.85
+param amp_release 0.12
+param hp_freq 90
+param eq_mid_freq 1200
+param eq_mid_gain 2
+param send_reverb -15
+param comp_threshold -16
+param comp_ratio 3
+param comp_makeup 4
+param comp_attack 0.005
+param comp_release 0.12
+end

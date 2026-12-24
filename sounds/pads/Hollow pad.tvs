@@ -1,0 +1,32 @@
+tinvo 23
+
+track synth
+name Hollow pad
+param osc1_wave 1
+param osc2_wave 3
+param osc2_fine 0
+param osc_mix 0.2
+param osc2_semi 19
+param pulse_width 0.5
+param lfo_pw 0.12
+param lfo_rate 0.25
+param cutoff 1700
+param resonance 0.1
+param env_amount 0.6
+param flt_attack 0.8
+param flt_decay 2
+param flt_sustain 0.5
+param flt_release 1.5
+param amp_attack 0.4
+param amp_decay 1
+param amp_sustain 0.8
+param amp_release 1.4
+param hp_freq 90
+param comp_threshold -16
+param comp_ratio 2
+param comp_makeup 0
+param comp_attack 0.005
+param comp_release 0.12
+param send_reverb -12
+param send_chorus -10
+end

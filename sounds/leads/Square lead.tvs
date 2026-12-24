@@ -1,0 +1,31 @@
+tinvo 23
+
+track synth
+name Square lead
+param osc1_wave 1
+param osc2_wave 1
+param osc2_fine 0
+param osc_mix 0.2
+param osc2_semi 12
+param cutoff 2600
+param resonance 0.12
+param env_amount 0.8
+param flt_attack 0.002
+param flt_decay 0.4
+param flt_sustain 0.5
+param flt_release 0.1
+param amp_attack 0.003
+param amp_decay 0.3
+param amp_sustain 0.85
+param amp_release 0.09
+param glide 0.03
+param lfo_rate 5.5
+param lfo_pitch 0.08
+param hp_freq 100
+param send_delay -20
+param comp_threshold -12
+param comp_ratio 2.5
+param comp_makeup 0
+param comp_attack 0.005
+param comp_release 0.12
+end

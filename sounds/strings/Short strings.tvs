@@ -1,0 +1,30 @@
+tinvo 23
+
+track synth
+name Short strings
+param osc1_wave 0
+param osc2_wave 0
+param osc2_fine 0
+param osc_mix 0.2
+param osc2_semi 12
+param unison 2
+param detune 11
+param cutoff 1500
+param resonance 0.05
+param env_amount 1.8
+param flt_attack 0.02
+param flt_decay 0.4
+param flt_sustain 0.15
+param flt_release 0.15
+param amp_attack 0.015
+param amp_decay 0.7
+param amp_sustain 0.25
+param amp_release 0.18
+param hp_freq 120
+param send_reverb -13
+param comp_threshold -20
+param comp_ratio 2.5
+param comp_makeup 7
+param comp_attack 0.005
+param comp_release 0.12
+end
