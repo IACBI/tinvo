@@ -3,7 +3,7 @@
 How to make music with TINVO, from the first beat to a finished mix. The [README](../../README.md) covers installing it; this guide starts once `tinvo` runs.
 
 1. [Your first song](1-first-song.md): a beat, a bass line, chords, a song and an export, step by step.
-2. [Sounds](2-sounds.md): the synths, drums, sampler, slicing, plugins and automation.
+2. [Sounds](2-sounds.md): the sounds that come with TINVO, the synths, drums, sampler, slicing, plugins and automation.
 3. [Recording](3-recording.md): a MIDI keyboard, vocals and guitars on audio tracks, takes and comps, and fitting recordings to the song.
 4. [Mixing and export](4-mixing.md): the channel strip, groups, sends and inserts, the master, loudness and stems.
 5. [Troubleshooting](5-troubleshooting.md): when something does not work.

@@ -52,6 +52,7 @@ use crate::tui::term::Wake;
 use crate::tui::{Button, Color, Event, Key, Mouse, MouseKind, Screen, Style, Terminal, screen, term};
 use crate::wav::{self, SampleFormat};
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -923,18 +924,16 @@ pub struct SoundPicker {
     pub cursor: usize,
     /// The row put on the track since the list opened.
     pub loaded: Option<usize>,
-}
-
-/// The sound last put on a track.
-#[derive(Clone, Debug)]
-struct LastSound {
-    source: sounds::Source,
-    /// The name the track took from it, if it had none of its own.
-    named: Option<String>,
+    /// The first line drawn, once it is. It moves only when the cursor leaves
+    /// the view, so that a second click lands on the row of the first.
+    pub top: Cell<Option<usize>>,
 }
 
 /// Rows before the first sound: save the track's, and name a file.
 const SOUND_ROWS: usize = 2;
+
+/// What the history calls putting a sound on a track.
+const LOAD_SOUND: &str = "load sound";
 
 /// The settings page's tabs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1343,7 +1342,9 @@ pub struct App {
     mouse_request: Option<bool>,
     /// The settings file the settings page writes (`None`: there is none).
     settings_path: Option<PathBuf>,
-    last_sound: Option<LastSound>,
+    last_sound: Option<sounds::Source>,
+    /// The names tracks took from sounds, which the next sound's may replace.
+    sound_names: BTreeSet<String>,
     settings_page: SettingsPage,
     /// The settings page changed something not yet written.
     settings_changed: bool,
@@ -1604,6 +1605,7 @@ impl App {
             mouse_request: None,
             settings_path: None,
             last_sound: None,
+            sound_names: BTreeSet::new(),
             settings_page: SettingsPage::default(),
             settings_changed: false,
             settings_saved: Settings::default(),
@@ -5974,8 +5976,13 @@ impl App {
         });
         sounds.extend(sounds::factory());
         // On the last one used, or the first, to go on trying from there.
-        let last = self.last_sound.as_ref().and_then(|l| sounds.iter().position(|e| e.source == l.source));
-        self.mode = Mode::Sounds(SoundPicker { cursor: SOUND_ROWS + last.unwrap_or(0), sounds, loaded: None });
+        let last = self.last_sound.as_ref().and_then(|l| sounds.iter().position(|e| e.source == *l));
+        self.mode = Mode::Sounds(SoundPicker {
+            cursor: SOUND_ROWS + last.unwrap_or(0),
+            sounds,
+            loaded: None,
+            top: Cell::new(None),
+        });
     }
 
     fn key_sounds(&mut self, p: SoundPicker, key: Key) {
@@ -6005,13 +6012,17 @@ impl App {
             Some(Action::Last) => p.cursor = last,
             Some(Action::Enter) => {
                 if let Some(e) = p.cursor.checked_sub(SOUND_ROWS).and_then(|i| p.sounds.get(i)) {
+                    // A key held down or a second click plays it again: only
+                    // a change since then makes putting it on again a step.
+                    let on = p.loaded == Some(p.cursor) && self.undo.back().is_some_and(|c| c.what == LOAD_SOUND);
                     // The list stays, to try the next one.
-                    if self.put_sound(&e.source, sample_mod::PROJECT_FRAMES) {
+                    if on || self.put_sound(&e.source, sample_mod::PROJECT_FRAMES) {
                         p.loaded = Some(p.cursor);
                         // Heard at once, on the track's own notes if it has any.
                         if !self.playing {
                             let steps = &self.project.tracks[self.track].steps[self.pattern];
-                            self.audition(steps.iter().flatten().next().copied().unwrap_or(self.brushes[self.track]));
+                            let mut heard = steps.iter().take(self.pattern_len()).flatten();
+                            self.audition(heard.next().copied().unwrap_or(self.brushes[self.track]));
                         }
                     }
                 } else {
@@ -6094,13 +6105,12 @@ impl App {
                 return false;
             }
         };
-        // A name the last sound gave gives way to this one's.
+        // A name a sound gave gives way to this one's.
         let name = &self.project.tracks[track].name;
-        let given = self.last_sound.as_ref().is_some_and(|l| l.named.as_ref() == Some(name));
-        if given {
+        if self.sound_names.contains(name) {
             next.tracks[track].name.clone_from(&sound.name);
         }
-        let named = (given || next.tracks[track].name != *name).then(|| sound.name.clone());
+        let named = next.tracks[track].name != *name;
         let (Ok(mut redo), Ok(back)) =
             (next.replace_track(track as u8), self.project.inverse(&Edit::RemoveTrack(track as u8)))
         else {
@@ -6138,12 +6148,15 @@ impl App {
             redo,
             meta_before,
             meta_after,
-            what: "load sound",
+            what: LOAD_SOUND,
             key: None,
             at: Instant::now(),
             param: None,
         });
-        self.last_sound = Some(LastSound { source: source.clone(), named });
+        self.last_sound = Some(source.clone());
+        if named {
+            self.sound_names.insert(sound.name.clone());
+        }
         let mut status = format!("Loaded {} onto track {}", source.name(), track + 1);
         match lost {
             0 => {}
@@ -6413,6 +6426,8 @@ impl App {
             return;
         }
         let meta_before = self.meta();
+        // The user's now, even where a sound has the same.
+        self.sound_names.remove(&name);
         self.project.tracks[self.track].name = name;
         self.touch();
         self.redo.clear();
@@ -10009,7 +10024,16 @@ impl App {
         let visible = usize::from(s.height().saturating_sub(7)).max(1);
         let at = rows.iter().position(|r| r.1 == Some(p.cursor)).unwrap_or(0);
         // With what comes next in view, and the heading above.
-        let first = at.saturating_sub(visible / 2).min(rows.len().saturating_sub(visible));
+        let centred = at.saturating_sub(visible / 2);
+        let first = match p.top.get() {
+            Some(top) if (top..top + visible).contains(&at) => top,
+            // A row further, or two past a heading, scrolls by as much.
+            Some(top) if (top + visible..top + visible + 2).contains(&at) => at + 1 - visible,
+            Some(top) if at < top && at + 2 >= top => at - usize::from(at > 0 && rows[at - 1].1.is_none()),
+            _ => centred,
+        };
+        let first = first.min(rows.len().saturating_sub(visible));
+        p.top.set(Some(first));
         for (y, (line, item)) in rows.iter().skip(first).take(visible).enumerate() {
             let y = 4 + y as u16;
             let role = match item {
@@ -16321,6 +16345,102 @@ mod tests {
         keys(&mut a, &[Key::Down, Key::Enter]);
         assert!(!std::iter::from_fn(|| rx.pop()).any(|c| matches!(c, Command::Audition { .. })));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_second_click_or_a_held_key_plays_the_same_sound_again() {
+        let (mut a, dir) = sounds_app("again");
+        a.track = a.project.tracks.iter().position(|t| t.kind == InstrumentKind::Synth).unwrap();
+        let draw = |a: &App, h| {
+            let mut s = Screen::new(80, h);
+            a.draw(&mut s);
+            s
+        };
+        keys(&mut a, &[Key::Char('$')]);
+        for place in [1.0, 0.0, 0.5] {
+            draw(&a, 24);
+            let is_sound = |t: &Hit| matches!(t.target, Target::Item(i) if i >= SOUND_ROWS);
+            let ys: Vec<u16> = a.hits.borrow().iter().filter(|t| is_sound(t)).map(|t| t.y).collect();
+            let y = ys[((ys.len() - 1) as f32 * place) as usize];
+            let steps = a.undo.len();
+            let press = Mouse { kind: MouseKind::Press(Button::Left), x: 6, y };
+            a.handle_mouse(press);
+            let row = draw(&a, 24).row_text(y);
+            assert!(row.contains('●'), "row {y} stays under the pointer: {row}");
+            let after = a.project.clone();
+            a.handle_mouse(press);
+            (0..30).for_each(|_| a.repeat_key(Key::Enter));
+            assert_eq!(draw(&a, 24).row_text(y), row);
+            assert_eq!((a.undo.len(), &a.project), (steps + 1, &after), "one step, for row {y}");
+        }
+        // Changed since (a MIDI knob moves in the list too), it goes on again.
+        let after = a.project.clone();
+        let other = if after.tracks[a.track].params[0] == 0.0 { 1.0 } else { 0.0 };
+        a.edit(Edit::SetParam { track: a.track as u8, index: 0, value: other });
+        assert!(a.project != after);
+        keys(&mut a, &[Key::Enter]);
+        assert!(a.project == after);
+        // The cursor stays in view wherever it goes, at any height.
+        for h in [24, 16, 40] {
+            for key in [Key::Home, Key::Down, Key::Right, Key::End, Key::Up, Key::Left] {
+                for _ in 0..70 {
+                    keys(&mut a, &[key]);
+                    let s = draw(&a, h);
+                    let at = match &a.mode {
+                        Mode::Sounds(p) => p.cursor,
+                        m => panic!("{m:?}"),
+                    };
+                    let shown = a.hits.borrow().iter().any(|t| t.target == Target::Item(at));
+                    assert!(shown, "{key:?} to {at} at {h} rows: {}", s.row_text(4));
+                }
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_track_goes_by_its_sound_until_the_user_names_it() {
+        let mut a = app();
+        let load =
+            |a: &mut App, i: usize| assert!(a.put_sound(&sounds::Source::Factory(&sounds::FACTORY[i]), usize::MAX));
+        let name = |i: usize| sounds::FACTORY[i].name;
+        keys(&mut a, &[Key::Char('a'), Key::Char('1')]);
+        let one = a.track;
+        load(&mut a, 0);
+        load(&mut a, 1);
+        a.undo();
+        load(&mut a, 2);
+        assert_eq!(a.project.tracks[one].name, name(2), "after an undo");
+        keys(&mut a, &[Key::Char('a'), Key::Char('1')]);
+        let two = a.track;
+        load(&mut a, 3);
+        a.track = one;
+        load(&mut a, 4);
+        assert_eq!((&*a.project.tracks[one].name, &*a.project.tracks[two].name), (name(4), name(3)));
+        // The user's own stays, though a sound has it.
+        a.track = two;
+        a.rename_track(name(4));
+        load(&mut a, 5);
+        assert_eq!(a.project.tracks[two].name, name(4));
+    }
+
+    #[test]
+    fn a_sound_is_heard_on_a_step_of_the_pattern_as_long_as_it_is() {
+        let mut a = app();
+        let (tx, mut rx) = spsc::channel(4096);
+        a.reconnect(EngineLink::new(tx, Arc::new(Shared::new())), 48_000, "t".into());
+        keys(&mut a, &[Key::Char('a'), Key::Char('1')]);
+        let (t, note) = (a.track as u8, a.brushes[a.track].note);
+        let past = Step { note: 99, ..a.brushes[a.track] };
+        a.edit(Edit::SetStep { track: t, pattern: a.pattern as u8, step: 21, value: Some(past) });
+        assert_eq!(a.pattern_len(), 16);
+        while rx.pop().is_some() {}
+        keys(&mut a, &[Key::Char('$'), Key::Enter]);
+        let heard = std::iter::from_fn(|| rx.pop()).find_map(|c| match c {
+            Command::Audition { step, .. } => Some(step.note),
+            _ => None,
+        });
+        assert_eq!(heard, Some(note));
     }
 
     #[test]

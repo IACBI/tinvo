@@ -63,12 +63,15 @@ A project holds up to 32 tracks. `D` deletes the selected one, `r` renames it, `
 
 ```
 
-`↑` `↓` choose a sound, and `←` `→` go from group to group. `Enter` puts the sound on the track, whatever instrument the track had, and if nothing is playing you hear its first note. The list stays open to try the next one; the `●` marks the sound the track has now. `Space` plays and stops from here too, so you can go through sounds while a pattern plays.
+`↑` `↓` choose a sound, and `←` `→` go from group to group. `Enter` puts the sound on the track, whatever instrument the track had, and if nothing is playing you hear its first note. The list stays open to try the next one; the `●` marks the one you last put on the track from the open list. `Space` plays and stops from here too, so you can go through sounds while a pattern plays.
 
 **Press:** `→` `↓` `Enter`
 
 <!-- screen 100x24 rows 11-24 -->
 ```text
+    Two-saw bass       Synth
+    Slap bass          FM
+    Wobble bass        Synth
   Keys
     Tine piano         FM
   ● Reed piano         FM
@@ -77,15 +80,12 @@ A project holds up to 32 tracks. `D` deletes the selected one, `r` renames it, `
     Clav               Synth
   Bells and mallets
     Vibraphone         FM
-    Marimba            FM
-    Music box          FM
-    Tubular bell       FM
   Loaded Reed piano onto track 4
   ↑↓ choose  ←→ group  Enter use  Space play  Esc close
 
 ```
 
-`Esc` closes the list. The track keeps its notes, volume and pan, and every sound you tried is one undo step, so `u` goes back through them. A sound sets the instrument, the channel strip and the insert effects, and the arpeggiator if it was saved with one on; everything in it can be changed in the panel, which comes next.
+`Esc` closes the list. The track keeps its notes, volume and pan, and every sound you tried is one undo step, so `u` goes back through them. A sound sets the instrument, the channel strip and the insert effects, and the arpeggiator if it was saved with one on; everything in it can be changed in the panel, which comes next. Automation of parameters the new sound does not have goes, and so does the arpeggiator when a drum takes the track; `u` brings them back.
 
 Notes stay as they are when a drum takes the place of a synth or the other way round. Drums sound as they are meant to on C4, and lower notes play them lower.
 

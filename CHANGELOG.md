@@ -13,9 +13,10 @@ Author: 𝓐.𝓒.𝓑
 - An arpeggiator on every synth, FM, sampler and plugin track: a chord on a step, or keys held on a MIDI keyboard, plays as a run of single notes in time with the song. It goes up, down, up and down, in the order played or at random, from 1/4 to 1/32 with triplets, over one to four octaves, with its own gate. Its four settings are parameters like any other, so lanes, MIDI knobs, undo and saved sounds work on them. MIDI out sends the notes, and exports, MIDI files included, hold what is heard.
 
 ### Changed
+- `h` and `j` were free until now. If your settings file already uses one of them, your key stays as it is; give `scale` or `tap_tempo` another key there.
 - `f` turns one page more on tracks that have an arpeggiator: its own, after the channel strip.
 - The list of sounds stays open once a sound is on the track, so you can try one after another: you hear the track's first note if nothing is playing, `Space` plays and stops, and `←` `→` go from group to group. `$` opens it where you left it.
-- A track named after a sound takes the next sound's name. A drum put on a new synth track gets its new steps at C4 instead of two octaves too low, and the other way round.
+- A track named after a sound takes the next sound's name, until you name it yourself or start TINVO again. A drum put on a new synth track gets its new steps at C4 instead of two octaves too low, and the other way round.
 - The project format is now 24, for the scale and the arpeggiator. Files of formats 1–23 still load; a project saved by this version does not open in an older one.
 - The README's video shows a song being made, from an empty project to the finished arrangement, with English captions in its English section and Turkish ones in the Turkish. `examples/showcase.tvo` is now that song, "You Slept Through the Coast": E minor at 104 BPM, eight tracks and fourteen entries, with chords, a melody, an FM arpeggio, sidechained bass and a filter that opens along its automation.
 

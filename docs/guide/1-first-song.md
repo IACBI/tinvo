@@ -191,7 +191,7 @@ This song keeps its chords whole, so `0` turns it off again, and `f` goes back r
 
 ## Staying in key
 
-The bass plays a D# and the chord an E, a semitone apart: they do not belong to the same key. `h` gives the project a key and a scale, to see such notes by:
+The bass plays a D#, the minor third above C, and the chord an E, the major one: a semitone apart, they clash. `h` gives the project a key and a scale, to see such notes by:
 
 **Press:** `h` type `C minor` `Enter` `v`
 

@@ -133,7 +133,7 @@ actions! {
     Copy "copy" Global [c('y')] "copy the pattern";
     Paste "paste" Global [c('Y')] "paste the pattern";
     ClearPattern "clear_pattern" Global [c('X')] "clear the pattern";
-    Page "page" Global [c('f')] "parameter panel page: instrument, channel strip, the track's group, buses and master, insert effects";
+    Page "page" Global [c('f')] "parameter panel page: instrument, channel strip, arpeggiator, the track's group, buses and master, insert effects";
     Devices "devices" Global [c('O')] "audio output and input devices (Tab: low-latency output; ←→: output / input)";
     MidiInputs "midi_inputs" Global [c('M')] "MIDI input";
     MidiOutputs "midi_outputs" Global [c('Z')] "MIDI output: where MIDI-out tracks and the clock go (settings: clock, delay)";
