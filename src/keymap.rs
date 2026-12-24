@@ -123,6 +123,8 @@ actions! {
     StepsCoarser "steps_coarser" Global [c('B')] "longer steps for the pattern";
     BeatsDown "beats_down" Global [c('k')] "fewer beats to the pattern's bar (its time signature, which places beat and bar lines)";
     BeatsUp "beats_up" Global [c('K')] "more beats to the bar (up to 16)";
+    TapTempo "tap_tempo" Global [c('j')] "tap the tempo: a key press on each beat; the third sets it, and two seconds' rest start over";
+    Scale "scale" Global [c('h')] "the project's key and scale (A minor, F# dorian, off): marks the notes outside it, and pitch and chord keys keep to it";
     BeatUnit "beat_unit" Global [c('J')] "the beat's note value: /4, /8, /16, /2";
     NextPattern "next_pattern" Global [c('n')] "next pattern (A-P); while a pattern plays, it plays next";
     PrevPattern "prev_pattern" Global [c('N')] "previous pattern";
@@ -164,11 +166,11 @@ actions! {
     Last "last" Nav [End] "last step, song entry or column";
     Enter "enter" Nav [Enter, c('x')] "toggle the step or note, add a point, repeat a song entry, place a clip, choose in a list, open a plugin insert's parameters";
     Clear "clear" Nav [Delete, Backspace] "clear the step or point, remove the song entry or the clip";
-    PitchDown "pitch_down" Step [c(',')] "pitch down a semitone";
-    PitchUp "pitch_up" Step [c('.')] "pitch up a semitone";
+    PitchDown "pitch_down" Step [c(',')] "pitch down a semitone; with a scale set, to its next note, each of a chord's";
+    PitchUp "pitch_up" Step [c('.')] "pitch up a semitone, or to the scale's next note";
     OctaveDown "octave_down" Step [c('<')] "pitch down an octave";
     OctaveUp "octave_up" Step [c('>')] "pitch up an octave";
-    Chord "chord" Step [c('c')] "cycle the chord: maj, min, 7, m7, maj7, sus4 (a colour of its own in the grid)";
+    Chord "chord" Step [c('c')] "cycle the chord: maj, min, 7, m7, maj7, sus4 (a colour of its own in the grid); with a scale set, the chords in it, dim, aug and their sevenths too";
     Earlier "earlier" Step [c('(')] "move the step earlier (1/24 step, up to half a step)";
     Later "later" Step [c(')')] "move the step later";
     VelocityDown "velocity_down" Step [c('[')] "velocity down";
@@ -271,6 +273,8 @@ const LATE: &[Action] = &[
     Action::Metronome,
     Action::MidiLearn,
     Action::Sounds,
+    Action::TapTempo,
+    Action::Scale,
 ];
 
 /// Whether `a` and `b` are active at the same time somewhere, so cannot
@@ -510,15 +514,15 @@ mod tests {
     #[test]
     fn rebinding_replaces_the_keys_and_clashes_are_refused() {
         let mut k = Keymap::default();
-        k.bind(Action::Left, vec![Key::Char('h'), Key::Left]);
+        k.bind(Action::Left, vec![Key::Char('z'), Key::Left]);
         k.check().unwrap();
-        assert_eq!(k.action(&[Context::Nav], Key::Char('h')), Some(Action::Left));
+        assert_eq!(k.action(&[Context::Nav], Key::Char('z')), Some(Action::Left));
         // l is the pattern length, which is active wherever the cursor is.
         k.bind(Action::Right, vec![Key::Char('l')]);
         let err = k.check().unwrap_err();
         assert!(err.contains("l is bound to both pattern_shorter and right"), "{err}");
-        k.bind(Action::PatternShorter, vec![Key::Char('h')]);
-        assert!(k.check().unwrap_err().contains("h is bound to both pattern_shorter and left"));
+        k.bind(Action::PatternShorter, vec![Key::Char('z')]);
+        assert!(k.check().unwrap_err().contains("z is bound to both pattern_shorter and left"));
         k.bind(Action::PatternShorter, vec![]);
         k.check().unwrap();
         assert_eq!(k.label(Action::PatternShorter), "(unbound)");
@@ -548,6 +552,13 @@ mod tests {
         k.bind(Action::Default, vec![c('c')]);
         k.yield_late_defaults(&[Action::Default, Action::PluginWindow]);
         assert!(k.check().is_err(), "both given by the file");
+        // Keys to move with as in vi leave the scale and the taps none.
+        let mut k = Keymap::default();
+        k.bind(Action::Left, vec![c('h'), Key::Left]);
+        k.bind(Action::Down, vec![c('j'), Key::Down]);
+        k.yield_late_defaults(&[Action::Left, Action::Down]);
+        k.check().unwrap();
+        assert!(k.keys(Action::Scale).is_empty() && k.keys(Action::TapTempo).is_empty());
     }
 
     #[test]

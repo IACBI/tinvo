@@ -168,9 +168,56 @@ Added Synth track
 
 `Tab` goes back to the grid. Chapter 2, [Sounds](2-sounds.md), goes through what the instruments can do.
 
+## Staying in key
+
+The bass plays a D# and the chord an E, a semitone apart: they do not belong to the same key. `h` gives the project a key and a scale, to see such notes by:
+
+**Press:** `h` type `C minor` `Enter` `v`
+
+<!-- screen 100x24 rows 1-24 -->
+```text
+ TINVO ■ STOP  120 BPM sw 50% pat A ·16 1/16 4/4 C minor first.t…*  Speakers  CPU  0.0%  ··········
+ Piano roll · Keys          v: grid│1.1         1.2         1.3         1.4
+                                F3•│ ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·
+                                E3 │□□□─────────────────────────────────────────────
+                               D#3•▌ ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·
+                                D3•│ ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·
+                               C#3 ▌ ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·
+                                C3•│■■■─────────────────────────────────────────────
+                                B2 │ ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·
+                               A#2•▌ ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·
+                                A2 │ ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·
+                               G#2•▌ ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·
+── Keys · Synth · 1/2 ────────────────────────────────────────────────── step 1: C3maj v100 len16 ──
+ Volume            +0.0 dB   Pan                     C   Osc1 wave             saw
+ Osc2 wave          square   Osc2 semi           +0 st   Osc2 fine           +7 ct
+ Osc mix              0.35   Cutoff             600 Hz   Resonance            0.30
+ Filter            lowpass   Env amount      +2.50 oct   Flt attack         2.0 ms
+ Flt decay          250 ms   Flt sustain          0.20   Flt release        200 ms
+ Amp attack          62 ms   Amp decay          300 ms   Amp sustain          0.70
+ Amp release        120 ms   Glide              0.0 ms   LFO wave             sine
+ LFO rate          5.00 Hz   LFO>pitch           +0 st   LFO>cutoff      +0.00 oct
+ LFO>level            0.00   Vel>cutoff      +0.00 oct   Pulse width          0.50
+
+Scale C minor: 1 note of Keys's pattern A outside it (h, then fit, moves them)
+```
+
+The header names the scale, and shortens the rest to make room for it. In the piano roll, `•` marks the rows in the scale, and a note outside it is drawn `□□□` on red. In the grid it is on red too. Nothing is changed for you: a note outside the scale plays like any other, and often is the one you want. This one is not, so `h` and the word `fit` move the track's notes in this pattern to the nearest ones in the scale:
+
+**Press:** `h` type `fit` `Enter`
+
+<!-- screen 100x24 rows 24-24 -->
+```text
+Scale C minor: moved 1 note of Keys's pattern A into it
+```
+
+**Press:** `v`
+
+With a scale set, `,` and `.` go from note to note of the scale instead of by semitones, a chord's notes each to their next one, so C minor becomes the scale's chord on D. `c` offers only the chords that stay in it. Drums, and samplers with a sound on each key, are left as they are. `h` takes a key with `major`, `minor`, `harmonic`, `dorian`, `mixolydian`, `pentatonic` or `minor-pentatonic`, and `off` for none.
+
 ## Tempo and swing
 
-`t` and `T` slow down and speed up the tempo, a BPM at a time; `g` and `G` add or take away swing, which delays every other 16th note for a looser feel.
+`t` and `T` slow down and speed up the tempo, a BPM at a time. If you have a song in your ear, tap `j` along with its beat instead: the third tap sets the tempo, and more of them make it surer. `g` and `G` add or take away swing, which delays every other 16th note for a looser feel.
 
 **Press:** `t` ×8 `G` ×4
 
@@ -197,7 +244,7 @@ Pattern `B` is now a copy of `A`, ready to become a variation: take the kick off
 
 <!-- screen 100x24 rows 1-8 -->
 ```text
- TINVO ■ STOP  112 BPM  swing 54%  pattern B · 16 steps of 1/16 in 4/4  first.tvo*       ··········
+ TINVO ■ STOP  112 BPM sw 54% pat B ·16 1/16 4/4 C minor first.t…*  Speakers  CPU  0.0%  ··········
   # Track        Type     M S Level│1.1         1.2         1.3         1.4
   1 Kick         Kick     m s ·····│ █  ·  ·  ·  █  ·  ·  ·  ·  ·  ·  ·  █  ·  ·  ·
 ▸ 2 Snare        Snare    m s ·····│ ·  ·  ·  ·  █  ·  ·  ·  ·  ·  ·  ·  █  ·  █  █
@@ -221,7 +268,7 @@ That is `A` four times. Make the last two `B`:
 
 <!-- screen 100x24 rows 1-10 -->
 ```text
- TINVO ■ STOP  112 BPM  swing 54%  pattern A · 16 steps of 1/16 in 4/4  first.tvo*       ··········
+ TINVO ■ STOP  112 BPM sw 54% pat A ·16 1/16 4/4 C minor first.t…*  Speakers  CPU  0.0%  ··········
  Song · 4 entries · 0:08 · no loop
  No markers. m names the entry under the cursor.
 ▸   Song        A   A   B   B

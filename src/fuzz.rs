@@ -54,6 +54,7 @@ use crate::mix::{MIX_PARAMS, mp, send};
 use crate::project::{self, GroupData, LaneData, Project, SlotData, TrackData, sanitize_group_name, sanitize_name};
 use crate::render::Source;
 use crate::sample;
+use crate::scale::{CHROMATIC, Scale};
 use crate::smf;
 use crate::strip::{sp, track_param, track_param_count};
 use crate::wav::{self, SampleFormat};
@@ -487,7 +488,8 @@ fn mutate_bytes(rng: &mut Rng, b: &mut Vec<u8>, corpus: &[Vec<u8>]) {
 
 // ---------------------------------------------------------------- projects
 
-const PROJECT_KEYS: [&str; 32] = [
+const PROJECT_KEYS: [&str; 33] = [
+    "scale",
     "control",
     "tinvo",
     "master_insert",
@@ -522,7 +524,10 @@ const PROJECT_KEYS: [&str; 32] = [
     "#",
 ];
 
-const ODD_TOKENS: [&str; 44] = [
+const ODD_TOKENS: [&str; 47] = [
+    "minor",
+    "F#",
+    "off",
     "0",
     "-0",
     "1",
@@ -762,6 +767,7 @@ fn project_seeds() -> Vec<Vec<u8>> {
             "tinvo 21\nsong A B\n\ntrack audio\nclip 0 0 0 48000 0 0 0 a.wav\nclip 1 6 100 9 -6 1 2 b c.wav\nend\n",
             "tinvo 22\nsong A B\nloop 1 1\n\ntrack audio\nclip 1 0 10 100 0 0 0 t.wav\ntake 1 0 10 100 t.wav\ntake 1 0 0 90 u v.wav\nend\n",
             "tinvo 23\nmaster_insert 1 eq\n\ngroup G\ninsert 2 drive\nend\n\ncontrol 1 20 reverb_decay\ncontrol 1 21 master.insert1.bypass\ncontrol 2 20 group1.volume\ncontrol 16 119 group1.insert2.bypass\n\ntrack synth\ninsert 0 chorus\ncontrol 1 74 cutoff\ncontrol 1 7 volume\ncontrol 1 71 insert0.bypass\nlane 0 cutoff ramp\nend\n",
+            "tinvo 24\nscale F# dorian\n\ntrack synth\nstep 0 60 100 1 100 1 0 1,4,10\nend\n",
             "tinvo 16\nmaster_insert 0 plugin org.tinvo.fuzz.fx\n\ngroup G\ninsert 7 plugin org.tinvo.fuzz.fx\nend\n\ntrack plugin org.tinvo.fuzz.synth\ngroup 1\nparam send_reverb -12\ninsert 1 plugin org.tinvo.fuzz.fx\ninsert_param 1 bypass 1\nstep 0 60 100 1 100 1 0 -\nend\n",
         ]
         .map(String::from),
@@ -818,6 +824,7 @@ fn check_project_invariants(p: &Project, render: bool) -> Result<(), String> {
     check_parts(p)?;
     check_clips(p)?;
     check_controls(p)?;
+    check_scale(p)?;
     let saved = p.to_text();
     let back = Project::from_text(&saved).map_err(|e| format!("the saved project does not load: {e}\n{saved}"))?;
     if back != *p {
@@ -912,8 +919,30 @@ fn check_controls(p: &Project) -> Result<(), String> {
     Ok(())
 }
 
+/// Moved along the project's scale, or into it, a step stays a valid one,
+/// and its notes are the scale's.
+fn check_scale(p: &Project) -> Result<(), String> {
+    let Some(k) = p.scale else { return Ok(()) };
+    for step in p.tracks.iter().flat_map(|t| t.steps.iter().flatten().flatten()) {
+        let fail = |what: &str, to: Step| Err(format!("{step:?} {what} {} is {to:?}", k.name()));
+        let to = k.fitted(*step);
+        if to.sanitized() != to || k.outside(&to) != 0 || (k.outside(step) == 0 && to != *step) {
+            return fail("fitted to", to);
+        }
+        for up in [false, true] {
+            let to = k.moved(*step, up);
+            let right_way = if up { to.note > step.note } else { to.top() < step.top() };
+            let moved = right_way && k.outside(&to) == 0 && to.note_count() == step.note_count();
+            if to.sanitized() != to || (to != *step && !moved) {
+                return fail("moved along", to);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The project without what edits do not carry: track names, samples,
-/// clips, markers and controllers.
+/// clips, markers, controllers and the scale.
 fn without_meta(p: &Project) -> Project {
     let mut p = p.clone();
     for t in &mut p.tracks {
@@ -928,6 +957,7 @@ fn without_meta(p: &Project) -> Project {
     }
     p.markers.clear();
     p.controls.clear();
+    p.scale = None;
     p
 }
 
@@ -1701,6 +1731,7 @@ enum Action {
     GroupName(usize, String),
     Sample(usize, String),
     Marker(u16, String),
+    Scale(Option<Scale>),
 }
 
 fn next_action(s: &mut Script, p: &Project) -> Action {
@@ -1710,7 +1741,8 @@ fn next_action(s: &mut Script, p: &Project) -> Action {
     let entry = s.u16() % (MAX_SONG as u16 + 2);
     let group = s.below(MAX_GROUPS + 1) as u8;
     let kind_of = |t: u8| p.tracks.get(usize::from(t)).map(|t| t.kind);
-    let edit = match s.below(28) {
+    let edit = match s.below(29) {
+        28 => return Action::Scale(Scale::new(s.byte() % 13, s.byte() % (CHROMATIC + 1))),
         26 | 27 => {
             let chain = match s.below(4) {
                 0 => ChainId::Master,
@@ -1942,6 +1974,10 @@ fn check_edits(input: &[u8], render: bool) -> Result<Outcome, String> {
                     return Err(format!("the refused marker {name:?} on {entry} changed the project"));
                 }
                 check_markers(&p)?;
+            }
+            Action::Scale(scale) => {
+                p.scale = scale;
+                features.insert(hash_of(("scale", scale.is_some())));
             }
         }
     }
