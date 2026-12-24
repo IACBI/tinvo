@@ -806,6 +806,24 @@ An independent review of the three parts together came before the release. What 
 
 Known limits: a sound names its samples and does not hold them; it moves to another computer only with samples kept in its own folder. No sounds come with TINVO.
 
+### Phase 18: Writing music faster (medium)
+
+For getting from an empty project to something that sounds: sounds to start from, a scale to stay in and chords that play themselves.
+- Sounds that come with TINVO, so a new user has something to play at once.
+- A key and scale for the project, and the tempo tapped by hand.
+- An arpeggiator for each track.
+
+It comes in three parts, each merged on its own, and ships whole with 0.33.0, which freezes project format 24.
+
+#### 18b: Scale and tap tempo ✅
+
+- `h` keeps a key and scale in the project (format 24), beside the edits; the engine never sees it. The scales are those a voice is tuned to, in one table (`scale.rs`).
+- The piano roll marks the rows in the scale, and the roll and the grid the notes outside it. The pitch keys move each note of a step to the scale's next, and the chord key keeps to the shapes that stay in it. `fit` moves a pattern's notes into it in one undo step. Drums, kits and notes played in are left alone.
+- `j` taps the tempo: from the third tap, the mean of the intervals near their median, in whole BPM, one undo step a run.
+- Tests: each way a `scale` line can be wrong, older formats, undo and redo, chords at the ends of MIDI's range, every degree of the seven-note scales, kits and drums, the header at each width, uneven, missed and doubled taps, and held keys; the fuzzer reads projects with a scale and moves their steps along it.
+
+Known limits: an instrument sampled with one key to each zone is taken for a kit, and a drum plugin for a melodic one. The scale is one for the whole project and names its black keys as sharps. Beats slower than 30 BPM cannot be tapped. Only the Windows console tells a held key for certain; elsewhere it goes by the time between presses.
+
 ## Known limitations of the foundation
 
 - Linux and macOS backends have run only on virtual devices (a JACK server, PipeWire, BlackHole and the macOS runner's devices), not on real audio hardware.

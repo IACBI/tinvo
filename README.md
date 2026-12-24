@@ -58,6 +58,8 @@ Making a song in TINVO, from an empty project to the finished arrangement. This 
 - Sounds: save a track's instrument, strip and inserts to a file and put it on a track of any project, which keeps its notes.
 - MIDI output: any track that plays notes can play an external synth or another program instead of sounding, in time with the audio, and MIDI clock keeps other gear on TINVO's tempo.
 - A metronome that clicks the beats of what plays, in each pattern's time signature and along tempo changes: always, or only while recording. It is heard past the master, so it touches no meter and no limiter, and no export has it.
+- Tap tempo: tap a key on the beat and the tempo follows.
+- A scale for the project: the piano roll and the grid show the notes outside it, the pitch and chord keys keep to it, and one command moves a pattern's stray notes into it. What you play is never changed.
 
 The roadmap is in [docs/ROADMAP.md](https://github.com/IACBI/tinvo/blob/main/docs/ROADMAP.md) and the design is described in [docs/ARCHITECTURE.md](https://github.com/IACBI/tinvo/blob/main/docs/ARCHITECTURE.md).
 
@@ -150,14 +152,16 @@ The main keys in the editor, as they are by default (press `?` for the full list
 | `Tab` | switch between the step grid and the parameter panel |
 | arrow keys | move the cursor, or select and adjust a parameter |
 | `Enter` `x` | toggle a step |
-| `,` `.` / `<` `>` | pitch down / up by a semitone / an octave |
+| `,` `.` / `<` `>` | pitch down / up by a semitone (with a scale set, to its next note) / an octave |
 | `[` `]` / `{` `}` | velocity / length |
 | `-` `=` / `/` | chance / ratchets |
 | `(` `)` | move the step earlier / later |
-| `c` | cycle a single note and the chords maj, min, 7, m7, maj7, sus4 |
+| `c` | cycle a single note and the chords maj, min, 7, m7, maj7, sus4; with a scale set, the chords in it |
 | `v` | piano roll for the track (`↑` `↓` pitch, `Enter` adds or removes a note); its last line shows what the track plays in each song entry |
 | `u` `U` | undo / redo (also `Ctrl+Z` / `Ctrl+Y`) |
 | `t` `T` / `g` `G` / `l` `L` | tempo / swing / pattern length |
+| `j` | tap the tempo: press on each beat, at least three times |
+| `h` | the project's key and scale (`A minor`, `F# dorian`, `off`); add `fit` to move the notes of the track's pattern into it |
 | `b` `B` | shorter / longer steps for the pattern (1/8 to 1/32) |
 | `k` `K` / `J` | fewer / more beats to the pattern's bar / the beat's note value (/4, /8, /16, /2) |
 | `n` `N` | next / previous pattern |
@@ -202,7 +206,7 @@ Keys and colours are read from `tinvo.conf`: in `%APPDATA%\tinvo` on Windows, `~
 ```ini
 [keys]
 undo = u ctrl+z
-left = h left
+left = z left
 pattern_shorter =
 
 [theme]
@@ -276,6 +280,8 @@ TINVO'da bir şarkının boş projeden bitmiş düzenlemeye kadar yapılışı. 
 - Sesler: bir kanalın enstrümanı, kanal şeridi ve insert'leri dosyaya kaydedilir ve herhangi bir projede bir kanala yüklenir; kanalın notaları yerinde kalır.
 - MIDI çıkışı: nota çalan her kanal kendi sesi yerine harici bir synth'i ya da başka bir programı, sesle aynı zamanda çalabilir; MIDI clock da diğer cihazları TINVO'nun temposunda tutar.
 - Çalan şeyin vuruşlarını veren metronom: her pattern'in kendi ölçüsüne ve tempo değişimlerine uyar, sürekli ya da yalnızca kayıt sırasında çalar. Master'dan sonra eklenir; ne göstergeleri ne limiter'ı etkiler, dışa aktarılan dosyalara da girmez.
+- Tempoyu vurarak ayarlama: vuruşlarda bir tuşa basarsın, tempo sana uyar.
+- Projeye bir gam seçersin: piyano rulosu ve ızgara gam dışındaki notaları gösterir, perde ve akor tuşları gamın içinde kalır, tek komutla bir pattern'deki gam dışı notalar gama taşınır. Çaldığın notalara dokunmaz.
 
 Yol haritası [docs/ROADMAP.md](https://github.com/IACBI/tinvo/blob/main/docs/ROADMAP.md), mimari [docs/ARCHITECTURE.md](https://github.com/IACBI/tinvo/blob/main/docs/ARCHITECTURE.md) dosyasında (İngilizce).
 
@@ -368,14 +374,16 @@ Editördeki temel tuşlar, varsayılan halleriyle (tam liste için `?`; orada se
 | `Tab` | adım ızgarası ile parametre paneli arasında geçiş |
 | ok tuşları | imleci gezdir; panelde parametre seç ve ayarla |
 | `Enter` `x` | adımı aç / kapat |
-| `,` `.` / `<` `>` | perdeyi yarım ton / oktav düşür, yükselt |
+| `,` `.` / `<` `>` | perdeyi yarım ton (gam seçiliyse gamın bir sonraki notasına) / oktav düşür, yükselt |
 | `[` `]` / `{` `}` | velocity / uzunluk |
 | `-` `=` / `/` | olasılık / ratchet |
 | `(` `)` | adımı erkene / geçe kaydır |
-| `c` | tek nota ile maj, min, 7, m7, maj7, sus4 akorları arasında dolaş |
+| `c` | tek nota ile maj, min, 7, m7, maj7, sus4 akorları arasında dolaş; gam seçiliyse gamın içindeki akorlar arasında |
 | `v` | kanalın piyano rulosu (`↑` `↓` perde, `Enter` nota ekler ya da siler); son satırı kanalın her şarkı girişinde ne çaldığını gösterir |
 | `u` `U` | geri al / yinele (`Ctrl+Z` / `Ctrl+Y` de olur) |
 | `t` `T` / `g` `G` / `l` `L` | tempo / swing / pattern uzunluğu |
+| `j` | tempoyu vurarak ayarla: her vuruşta bir kez, en az üç kez bas |
+| `h` | projenin tonu ve gamı (`A minor`, `F# dorian`, `off`); sonuna `fit` eklersen kanalın bu pattern'deki notaları gama taşınır |
 | `b` `B` | pattern'in adımlarını kısaltır / uzatır (1/8'den 1/32'ye) |
 | `k` `K` / `J` | pattern'in ölçüsünde vuruş sayısını azaltır / artırır / vuruşun nota değerini değiştirir (/4, /8, /16, /2) |
 | `n` `N` | sonraki / önceki pattern |
@@ -420,7 +428,7 @@ Tuşlar ve renkler `tinvo.conf` dosyasından okunur: Windows'ta `%APPDATA%\tinvo
 ```ini
 [keys]
 undo = u ctrl+z
-left = h left
+left = z left
 pattern_shorter =
 
 [theme]

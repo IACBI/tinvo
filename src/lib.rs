@@ -19,6 +19,8 @@
 //!   clipview   the clip view's layout: the song in time, and where clips sound
 //!   stream     long clip files read from disk ahead of where they play
 //!   sfz, slice SFZ instruments and sliced samples, as sampler zones
+//!   scale      keys and scales, and steps moved along them
+//!   tap        the tempo of a key tapped on the beat
 //!   warp       offline time-stretching, transposing and pitch correction
 //!   rework     a clip reworked by `warp` into a new file
 //!   dsp        allocation-free signal-processing primitives
@@ -57,6 +59,7 @@ pub mod render;
 pub mod rework;
 pub mod rt;
 pub mod sample;
+pub mod scale;
 pub mod settings;
 pub mod sfz;
 pub mod slice;
@@ -64,6 +67,7 @@ pub mod smf;
 pub mod sounds;
 pub mod stream;
 pub mod strip;
+pub mod tap;
 pub mod theme;
 pub mod tui;
 pub mod warp;

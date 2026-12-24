@@ -65,8 +65,10 @@ roles! {
     Drum "drum" [fg(BrightCyan)] [fg(Blue)] "a drum hit";
     Chance "chance" [fg(Yellow)] [fg(Green)] "a step that plays by chance";
     Held "held" [fg(Magenta)] [fg(BrightMagenta)] "a note still sounding, in the piano roll";
+    OffScale "off_scale" [fg(BrightWhite).on(Red)] [fg(BrightWhite).on(Red)] "a note outside the project's scale";
+    InScale "in_scale" [fg(BrightCyan)] [fg(Green)] "the rows in the project's scale, in the piano roll";
     Muted "muted" [fg(Gray)] [fg(Gray)] "the steps of a muted track (foreground only)";
-    BlackKey "black_key" [fg(Black)] [fg(White)] "empty cells on black-key rows of the piano roll";
+    BlackKey "black_key" [fg(Black)] [fg(White)] "empty cells on black-key rows of the piano roll; with a scale set, on the rows outside it";
     PitchCursor "pitch_cursor" [fg(BrightYellow).bold()] [fg(Blue).bold()] "the cursor's pitch in the piano roll";
     PitchC "pitch_c" [fg(BrightWhite)] [fg(Black).bold()] "the C of each octave in the piano roll";
     Point "point" [fg(BrightYellow).bold()] [fg(Blue).bold()] "an automation point";
@@ -239,11 +241,13 @@ mod tests {
     #[test]
     fn roles_seen_side_by_side_differ_in_both_themes() {
         // Each group is drawn in one view, where its roles must tell apart.
-        let groups: [&[Role]; 4] = [
+        let groups: [&[Role]; 6] = [
             &[Role::Dim, Role::Beat, Role::Note, Role::Chord, Role::Drum, Role::Chance],
             &[Role::Dim, Role::Beat, Role::Point, Role::Value],
             &[Role::Dim, Role::Entry, Role::EntryLoop, Role::Marker],
             &[Role::Dim, Role::Beat, Role::Entry, Role::Clip, Role::ClipStart, Role::ClipSelected, Role::Warning],
+            &[Role::OffScale, Role::Note, Role::Chord, Role::Drum, Role::Chance, Role::Held, Role::Muted, Role::Cursor],
+            &[Role::InScale, Role::Dim, Role::PitchC, Role::PitchCursor],
         ];
         for name in BUILT_IN {
             let theme = Theme::built_in(name).unwrap();

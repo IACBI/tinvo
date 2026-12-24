@@ -628,16 +628,16 @@ mod tests {
 
     #[test]
     fn changes_are_written_in_place_keeping_the_rest() {
-        let old = "# my settings\n[keys]\n# moving\n  left = h left\nundo = u\n\n[theme]\nbase = light\n# warm\ncursor = black on 214 bold\n";
+        let old = "# my settings\n[keys]\n# moving\n  left = z left\nundo = u\n\n[theme]\nbase = light\n# warm\ncursor = black on 214 bold\n";
         let mut new = parse(old).unwrap();
-        new.keys.bind(Action::Left, vec![Key::Char('j')]);
+        new.keys.bind(Action::Left, vec![Key::Char('~')]);
         new.keys.bind(Action::Redo, vec![]);
         new.theme.set(Role::Title, Style::fg(Color::Red));
         new.mouse = false;
         let text = update_text(old, &new).unwrap();
         assert_eq!(
             text,
-            "# my settings\n[keys]\n# moving\n  left = j\nundo = u\nredo =\n\n[theme]\nbase = light\n# warm\ncursor = black on 214 bold\ntitle = red\n\n[options]\nmouse = off\n"
+            "# my settings\n[keys]\n# moving\n  left = ~\nundo = u\nredo =\n\n[theme]\nbase = light\n# warm\ncursor = black on 214 bold\ntitle = red\n\n[options]\nmouse = off\n"
         );
         assert_eq!(parse(&text), Ok(new.clone()));
         // Nothing changed, nothing moves.
