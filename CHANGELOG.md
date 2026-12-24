@@ -7,7 +7,7 @@ Author: 𝓐.𝓒.𝓑
 ## [Unreleased]
 
 ### Changed
-- The README's video shows a song being made, from an empty project to the finished arrangement, with English captions in its English section and Turkish ones in the Turkish. `examples/showcase.tvo` is now that song: E minor at 104 BPM, eight tracks and fourteen entries, with chords, a melody, an FM arpeggio, sidechained bass and a filter that opens along its automation.
+- The README's video shows a song being made, from an empty project to the finished arrangement, with English captions in its English section and Turkish ones in the Turkish. `examples/showcase.tvo` is now that song, "You Slept Through the Coast": E minor at 104 BPM, eight tracks and fourteen entries, with chords, a melody, an FM arpeggio, sidechained bass and a filter that opens along its automation.
 
 ## [0.32.0] - 2026-12-22
 
