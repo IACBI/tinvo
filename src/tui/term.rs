@@ -11,6 +11,10 @@ use std::time::Duration;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
     Key(Key),
+    /// A key held down, coming again; where the terminal does not tell it
+    /// from a new press (all but the Windows console), it is a
+    /// [`Event::Key`].
+    Repeat(Key),
     Mouse(Mouse),
     /// Text pasted in one piece (bracketed paste, on Linux and macOS), with
     /// its line breaks and tabs as `\n` and `\t`, and whether it was cut
@@ -437,6 +441,8 @@ mod sys {
         buttons: u32,
         /// A key record's repeats still to report, and the key.
         repeat: Option<(Key, u16)>,
+        /// The key held down, by its virtual key code.
+        down: Option<u16>,
         /// The first half of a character outside the Basic Multilingual
         /// Plane, which the console sends as two records.
         high: Option<u16>,
@@ -514,7 +520,7 @@ mod sys {
                 }
                 RESTORED.store(false, Ordering::Release);
                 SetConsoleCtrlHandler(Some(on_control), 1);
-                Ok(Self { input, output, input_mode, output_mode, buttons: 0, repeat: None, high: None })
+                Ok(Self { input, output, input_mode, output_mode, buttons: 0, repeat: None, down: None, high: None })
             }
         }
 
@@ -561,7 +567,7 @@ mod sys {
         pub fn poll(&mut self, timeout: Duration, wake: &mut Wake) -> io::Result<Option<Event>> {
             if let Some((key, n)) = self.repeat.take() {
                 self.repeat = (n > 1).then_some((key, n - 1));
-                return Ok(Some(Event::Key(key)));
+                return Ok(Some(Event::Repeat(key)));
             }
             let deadline = Instant::now() + timeout;
             let mut skipped = 0;
@@ -592,11 +598,12 @@ mod sys {
                             // SAFETY: the union holds a KEY_EVENT_RECORD for this tag,
                             // and both are 16 bytes.
                             let k: KeyEventRecord = unsafe { std::mem::transmute(rec.event) };
+                            let held = repeats(&k, &mut self.down);
                             if k.key_down != 0 {
                                 if let Some(key) = map_key(&k, &mut self.high) {
                                     let more = k.repeat_count.saturating_sub(1).min(MAX_REPEAT - 1);
                                     self.repeat = (more > 0).then_some((key, more));
-                                    return Ok(Some(Event::Key(key)));
+                                    return Ok(Some(if held { Event::Repeat(key) } else { Event::Key(key) }));
                                 }
                             }
                         }
@@ -659,6 +666,19 @@ mod sys {
             }
         };
         Some(Mouse { kind, x, y })
+    }
+
+    /// Whether record `k` is a key held down, coming again: `down`, the last
+    /// one pressed, with no release since. Characters no key types (code 0)
+    /// are all new.
+    fn repeats(k: &KeyEventRecord, down: &mut Option<u16>) -> bool {
+        let code = Some(k.virtual_key_code).filter(|&c| c != 0);
+        if k.key_down != 0 {
+            code.is_some() && std::mem::replace(down, code) == code
+        } else {
+            down.take_if(|d| Some(*d) == code);
+            false
+        }
     }
 
     /// The key record `k` stands for; `high` holds the first half of a
@@ -725,6 +745,20 @@ mod sys {
                 unicode_char,
                 control_key_state: 0,
             }
+        }
+
+        #[test]
+        fn a_key_held_down_is_told_from_one_pressed_again() {
+            let key = |code: u16, key_down| KeyEventRecord { virtual_key_code: code, key_down, ..typed(0) };
+            let (j, k) = (0x4A, 0x4B);
+            let mut down = None;
+            let mut all = |records: &[(u16, i32)]| -> Vec<bool> {
+                records.iter().map(|&(code, d)| repeats(&key(code, d), &mut down)).collect()
+            };
+            assert_eq!(all(&[(j, 1), (j, 1), (j, 1), (j, 0)]), [false, true, true, false]);
+            assert_eq!(all(&[(j, 1), (j, 0), (j, 1), (j, 0)]), [false; 4], "pressed twice");
+            assert_eq!(all(&[(j, 1), (k, 1), (j, 0), (k, 1), (k, 0)]), [false, false, false, true, false]);
+            assert_eq!(all(&[(0, 1), (0, 1)]), [false; 2], "characters without a key, as pasted ones");
         }
 
         #[test]

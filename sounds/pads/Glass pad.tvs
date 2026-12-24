@@ -1,0 +1,39 @@
+tinvo 23
+
+track fm
+name Glass pad
+param algorithm 3
+param op1_ratio 1
+param op1_level 0.8
+param op1_vel 0.7
+param op1_attack 0.6
+param op1_decay 2
+param op1_sustain 0.8
+param op1_release 2
+param op2_ratio 2
+param op2_level 0.07
+param op2_vel 0.5
+param op2_attack 1.5
+param op2_decay 3
+param op2_sustain 0.5
+param op2_release 2
+param op2_detune 3
+param op3_ratio 2
+param op3_level 0.35
+param op3_vel 0.7
+param op3_attack 0.9
+param op3_decay 2
+param op3_sustain 0.7
+param op3_release 2
+param op3_detune -4
+param op4_ratio 5
+param op4_level 0.03
+param op4_vel 0.5
+param op4_attack 2
+param op4_decay 3
+param op4_sustain 0.4
+param op4_release 2
+param send_reverb -10
+param send_chorus -14
+param comp_makeup 4
+end

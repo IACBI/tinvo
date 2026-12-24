@@ -55,9 +55,12 @@ Making a song in TINVO, from an empty project to the finished arrangement. This 
 - WAV export at 16 or 24 bit (dithered) or 32-bit float: the song, one pattern, the loop region or the part between two markers. `tinvo render --stems` also writes stems: one per heard track outside a group, and one per group a heard track plays into, each without the master's inserts and limiter. Each export reports the mix's loudness (LUFS, BS.1770), true peak and any clipping, and each stem's peak.
 - Standard MIDI Files: export the song, a pattern or the loop region as notes for another program, and open a MIDI file as a new project.
 - MIDI controllers: turn a knob or move a fader to give it to any parameter a lane can automate. It picks the parameter up where it stands, without a jump, and the project remembers it.
-- Sounds: save a track's instrument, strip and inserts to a file and put it on a track of any project, which keeps its notes.
+- 47 sounds to start from, from basses and electric pianos to drums, all made with TINVO's own instruments. Save a track's instrument, strip and inserts as a sound of your own, and put it on a track of any project, which keeps its notes.
 - MIDI output: any track that plays notes can play an external synth or another program instead of sounding, in time with the audio, and MIDI clock keeps other gear on TINVO's tempo.
 - A metronome that clicks the beats of what plays, in each pattern's time signature and along tempo changes: always, or only while recording. It is heard past the master, so it touches no meter and no limiter, and no export has it.
+- Tap tempo: tap a key on the beat and the tempo follows.
+- A scale for the project: the piano roll and the grid show the notes outside it, the pitch and chord keys keep to it, and one command moves a pattern's stray notes into it. What you play is never changed.
+- An arpeggiator on every pitched track: a chord on a step, or keys you hold, plays as a run of single notes in time with the song: up, down, both, as played or at random, over up to four octaves. MIDI out and MIDI files get the same notes.
 
 The roadmap is in [docs/ROADMAP.md](https://github.com/IACBI/tinvo/blob/main/docs/ROADMAP.md) and the design is described in [docs/ARCHITECTURE.md](https://github.com/IACBI/tinvo/blob/main/docs/ARCHITECTURE.md).
 
@@ -150,21 +153,23 @@ The main keys in the editor, as they are by default (press `?` for the full list
 | `Tab` | switch between the step grid and the parameter panel |
 | arrow keys | move the cursor, or select and adjust a parameter |
 | `Enter` `x` | toggle a step |
-| `,` `.` / `<` `>` | pitch down / up by a semitone / an octave |
+| `,` `.` / `<` `>` | pitch down / up by a semitone (with a scale set, to its next note) / an octave |
 | `[` `]` / `{` `}` | velocity / length |
 | `-` `=` / `/` | chance / ratchets |
 | `(` `)` | move the step earlier / later |
-| `c` | cycle a single note and the chords maj, min, 7, m7, maj7, sus4 |
+| `c` | cycle a single note and the chords maj, min, 7, m7, maj7, sus4; with a scale set, the chords in it |
 | `v` | piano roll for the track (`↑` `↓` pitch, `Enter` adds or removes a note); its last line shows what the track plays in each song entry |
 | `u` `U` | undo / redo (also `Ctrl+Z` / `Ctrl+Y`) |
 | `t` `T` / `g` `G` / `l` `L` | tempo / swing / pattern length |
+| `j` | tap the tempo: press on each beat, at least three times |
+| `h` | the project's key and scale (`A minor`, `F# dorian`, `off`); add `fit` to move the notes of the track's pattern into it |
 | `b` `B` | shorter / longer steps for the pattern (1/8 to 1/32) |
 | `k` `K` / `J` | fewer / more beats to the pattern's bar / the beat's note value (/4, /8, /16, /2) |
 | `n` `N` | next / previous pattern |
 | `y` `Y` `X` | copy / paste / clear the pattern |
 | `'` | clip view: the song across in columns (a 16th each, `/` for 1/32 up to a whole note), audio tracks down (`←` `→` column, `↑` `↓` track, `Enter` place a WAV clip, in place of one starting there, `Del` remove it, `,` `.` move it, `[` `]` its start, `{` `}` its end, `(` `)` fade-in, `<` `>` fade-out, `-` `=` gain, `PgUp` `PgDn` previous / next clip, `Space` play from the cursor's entry, `\|` split it at the cursor, `;` `:` the same stretch from the next / previous take, `*` stretch it, `+` transpose it, `#` tune it, `I` record a take) |
 | `S` | song view: entries across, tracks down (`←` `→` entry, `↑` `↓` the song's row or a track's, `,` `.` the entry's pattern, or on a track row (not an audio track's) its own pattern, the entry's or a rest; `Enter` repeat, `Del` remove the entry or make the track follow it, `[` `]` loop, `m` name a marker, `PgUp` `PgDn` previous / next marker, `=` loop the section, `{` `}` the entry's tempo point, `0` remove it, `/` hold or ramp between points) |
-| `f` | parameter panel: instrument, channel strip and sends, the track's group, buses and master, insert effects |
+| `f` | parameter panel: instrument, channel strip and sends, arpeggiator, the track's group, buses and master, insert effects |
 | `,` `.` `<` `>` `-` `;` | on the inserts page: the slot's previous / next effect, move it a slot earlier / later, empty the slot, show the track's, its group's or the master's chain |
 | `&` | CLAP plugins: on the inserts page, an effect for the slot; elsewhere, a new track playing an instrument; and what could not play |
 | `Enter` | on the inserts page: the parameters of the plugin in the slot |
@@ -177,7 +182,7 @@ The main keys in the editor, as they are by default (press `?` for the full list
 | `E` `Q` `F` | rename, mute or delete the track's group (its tracks go to the master) |
 | `H` | the MIDI channel (1–16) that plays the track (not an audio track) whichever is selected; empty for none |
 | `o` | load a WAV file, or import an SFZ instrument, into a sampler track (`a` `7` adds one); on a synth track, load a WAV file as its wavetable |
-| `$` | sounds: save the track's instrument, strip and inserts as a file, or put a saved one on the track |
+| `$` | sounds: put one of TINVO's or your own on the track, or save the track's instrument, strip and inserts as one |
 | `%` | slice the sampler track's sample: `t` at its transients (`t 80` finds fainter ones), or 2–64 equal parts |
 | `O` | choose the audio output and input devices (`←` `→` switch pages, `Tab` toggles low-latency output) |
 | `I` | record from the audio input into the sampler track (`I` again stops and loads the take), or onto the audio track while the song plays (`I` again stops and places it) |
@@ -202,7 +207,7 @@ Keys and colours are read from `tinvo.conf`: in `%APPDATA%\tinvo` on Windows, `~
 ```ini
 [keys]
 undo = u ctrl+z
-left = h left
+left = z left
 pattern_shorter =
 
 [theme]
@@ -273,9 +278,12 @@ TINVO'da bir şarkının boş projeden bitmiş düzenlemeye kadar yapılışı. 
 - 16 veya 24 bit (dither'lı) ya da 32-bit float WAV dışa aktarma: şarkının tamamı, tek bir pattern, döngü bölgesi ya da iki marker arası. `tinvo render --stems` ayrıca stem de yazar: duyulan ve gruba girmeyen her kanal ayrı dosyaya, duyulan bir kanalın girdiği her grup da tek dosyaya; stem'lerde master'ın insert'leri ve limiter'ı yoktur. Her dışa aktarmada miksin loudness'ı (LUFS, BS.1770), true peak'i ve varsa clipping, her stem'in de tepe seviyesi raporlanır.
 - Standard MIDI File: şarkı, bir pattern ya da döngü bölgesi başka bir programa nota olarak aktarılabilir; bir MIDI dosyası da yeni bir proje olarak açılabilir.
 - MIDI kontrol cihazları: otomasyona bağlanabilen her parametreye bir knob ya da fader atanır; atamak için onu çevirmek yeterlidir. Parametreyi bulunduğu değerden devralır, ses sıçramaz; hangi knob'un neyi değiştirdiği projede saklanır.
-- Sesler: bir kanalın enstrümanı, kanal şeridi ve insert'leri dosyaya kaydedilir ve herhangi bir projede bir kanala yüklenir; kanalın notaları yerinde kalır.
+- Bas ve elektrikli piyanodan davullara, TINVO'nun kendi enstrümanlarıyla yapılmış 47 hazır ses. Bir kanalın enstrümanını, kanal şeridini ve insert'lerini kendi sesin olarak kaydedip istediğin projede bir kanala yükleyebilirsin; kanalın notaları yerinde kalır.
 - MIDI çıkışı: nota çalan her kanal kendi sesi yerine harici bir synth'i ya da başka bir programı, sesle aynı zamanda çalabilir; MIDI clock da diğer cihazları TINVO'nun temposunda tutar.
 - Çalan şeyin vuruşlarını veren metronom: her pattern'in kendi ölçüsüne ve tempo değişimlerine uyar, sürekli ya da yalnızca kayıt sırasında çalar. Master'dan sonra eklenir; ne göstergeleri ne limiter'ı etkiler, dışa aktarılan dosyalara da girmez.
+- Tempoyu vurarak ayarlama: vuruşlarda bir tuşa basarsın, tempo sana uyar.
+- Projeye bir gam seçersin: piyano rulosu ve ızgara gam dışındaki notaları gösterir, perde ve akor tuşları gamın içinde kalır, tek komutla bir pattern'deki gam dışı notalar gama taşınır. Çaldığın notalara dokunmaz.
+- Davul dışında nota çalan her kanalda arpejatör: bir adıma koyduğun akor ya da klavyede basılı tuttuğun tuşlar şarkının temposunda tek tek çalınır; yukarı, aşağı, gidip gelerek, bastığın sırayla ya da rastgele, dört oktava kadar. MIDI çıkışına ve MIDI dosyalarına da aynı notalar gider.
 
 Yol haritası [docs/ROADMAP.md](https://github.com/IACBI/tinvo/blob/main/docs/ROADMAP.md), mimari [docs/ARCHITECTURE.md](https://github.com/IACBI/tinvo/blob/main/docs/ARCHITECTURE.md) dosyasında (İngilizce).
 
@@ -368,21 +376,23 @@ Editördeki temel tuşlar, varsayılan halleriyle (tam liste için `?`; orada se
 | `Tab` | adım ızgarası ile parametre paneli arasında geçiş |
 | ok tuşları | imleci gezdir; panelde parametre seç ve ayarla |
 | `Enter` `x` | adımı aç / kapat |
-| `,` `.` / `<` `>` | perdeyi yarım ton / oktav düşür, yükselt |
+| `,` `.` / `<` `>` | perdeyi yarım ton (gam seçiliyse gamın bir sonraki notasına) / oktav düşür, yükselt |
 | `[` `]` / `{` `}` | velocity / uzunluk |
 | `-` `=` / `/` | olasılık / ratchet |
 | `(` `)` | adımı erkene / geçe kaydır |
-| `c` | tek nota ile maj, min, 7, m7, maj7, sus4 akorları arasında dolaş |
+| `c` | tek nota ile maj, min, 7, m7, maj7, sus4 akorları arasında dolaş; gam seçiliyse gamın içindeki akorlar arasında |
 | `v` | kanalın piyano rulosu (`↑` `↓` perde, `Enter` nota ekler ya da siler); son satırı kanalın her şarkı girişinde ne çaldığını gösterir |
 | `u` `U` | geri al / yinele (`Ctrl+Z` / `Ctrl+Y` de olur) |
 | `t` `T` / `g` `G` / `l` `L` | tempo / swing / pattern uzunluğu |
+| `j` | tempoyu vurarak ayarla: her vuruşta bir kez, en az üç kez bas |
+| `h` | projenin tonu ve gamı (`A minor`, `F# dorian`, `off`); sonuna `fit` eklersen kanalın bu pattern'deki notaları gama taşınır |
 | `b` `B` | pattern'in adımlarını kısaltır / uzatır (1/8'den 1/32'ye) |
 | `k` `K` / `J` | pattern'in ölçüsünde vuruş sayısını azaltır / artırır / vuruşun nota değerini değiştirir (/4, /8, /16, /2) |
 | `n` `N` | sonraki / önceki pattern |
 | `y` `Y` `X` | pattern'i kopyala / yapıştır / temizle |
 | `'` | klip görünümü: şarkı yan yana sütunlarda (her biri bir 16'lık, `/` ile 1/32'den tam notaya), ses kanalları alt alta (`←` `→` sütun, `↑` `↓` kanal, `Enter` WAV klip yerleştir (orada başlayan klibin yerine), `Del` klibi sil, `,` `.` taşı, `[` `]` başı, `{` `}` sonu, `(` `)` fade-in, `<` `>` fade-out, `-` `=` gain, `PgUp` `PgDn` önceki / sonraki klip, `Space` imlecin girişinden çal, `\|` imleçte böl, `;` `:` aynı kısmı sonraki / önceki take'ten al, `*` esnet, `+` transpoze et, `#` akort et, `I` take kaydet) |
 | `S` | şarkı görünümü: girişler yan yana, kanallar alt alta (`←` `→` giriş, `↑` `↓` şarkı satırı ya da bir kanalın satırı, `,` `.` girişin pattern'i, kanal satırında ise (ses kanalı değilse) kanalın kendi pattern'i, girişinki ya da sus; `Enter` tekrarla, `Del` girişi sil ya da kanalı girişe uydur, `[` `]` döngü, `m` marker koy, `PgUp` `PgDn` önceki / sonraki marker, `=` bölümü döngüye al, `{` `}` girişin tempo noktası, `0` noktayı sil, `/` noktalar arasında sabit tut ya da kaydır) |
-| `f` | parametre paneli: enstrüman, kanal şeridi ve send'ler, kanalın grubu, buslar ve master, insert efektleri |
+| `f` | parametre paneli: enstrüman, kanal şeridi ve send'ler, arpejatör, kanalın grubu, buslar ve master, insert efektleri |
 | `,` `.` `<` `>` `-` `;` | insert sayfasında: slottaki önceki / sonraki efekt, efekti bir slot öne / arkaya taşı, slotu boşalt, kanalın, grubunun ya da master'ın zincirini göster |
 | `&` | CLAP eklentileri: insert sayfasında slot için bir efekt; başka yerde, bir enstrüman çalan yeni bir kanal; ve neyin çalamadığı |
 | `Enter` | insert sayfasında: slottaki eklentinin parametreleri |
@@ -395,7 +405,7 @@ Editördeki temel tuşlar, varsayılan halleriyle (tam liste için `?`; orada se
 | `E` `Q` `F` | kanalın grubunu yeniden adlandır, mute et ya da sil (kanalları master'a gider) |
 | `H` | kanalı (ses kanalı hariç), seçili olmasa da çalan MIDI kanalı (1–16); boş bırakılırsa yok |
 | `o` | sampler kanalına WAV dosyası yükle ya da SFZ enstrümanı al (`a` `7` sampler kanalı ekler); synth kanalında bir WAV dosyasını wavetable olarak yükle |
-| `$` | sesler: kanalın enstrümanını, kanal şeridini ve insert'lerini dosyaya kaydet ya da kayıtlı bir sesi kanala yükle |
+| `$` | sesler: TINVO'nun ya da kendi seslerinden birini kanala yükle, ya da kanalın enstrümanını, kanal şeridini ve insert'lerini ses olarak kaydet |
 | `%` | sampler kanalının sample'ını dilimle: `t` transient'lerinden (`t 80` daha zayıflarını da bulur) ya da 2–64 eşit parçaya |
 | `O` | ses çıkış ve giriş cihazlarını seç (`←` `→` sayfa değiştirir, `Tab` düşük gecikmeli çıkışı açıp kapatır) |
 | `I` | ses girişinden sampler kanalına kayıt al (tekrar `I` durdurup kanala yükler) ya da şarkı çalarken ses kanalına kaydet (tekrar `I` durdurup klibi yerleştirir) |
@@ -420,7 +430,7 @@ Tuşlar ve renkler `tinvo.conf` dosyasından okunur: Windows'ta `%APPDATA%\tinvo
 ```ini
 [keys]
 undo = u ctrl+z
-left = h left
+left = z left
 pattern_shorter =
 
 [theme]

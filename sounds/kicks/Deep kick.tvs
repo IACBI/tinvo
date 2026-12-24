@@ -1,0 +1,10 @@
+tinvo 23
+
+track kick
+name Deep kick
+param tune -3
+param decay 1.1
+param punch 0.55
+param click 0.1
+param drive 2
+end

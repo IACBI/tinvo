@@ -1,0 +1,28 @@
+tinvo 23
+
+track synth
+name Warm pad
+param osc1_wave 0
+param osc2_wave 2
+param osc2_fine 0
+param osc_mix 0.35
+param unison 2
+param detune 9
+param cutoff 650
+param resonance 0.08
+param env_amount 1
+param flt_attack 1.2
+param flt_decay 3
+param flt_sustain 0.6
+param flt_release 2
+param amp_attack 0.5
+param amp_decay 1
+param amp_sustain 0.85
+param amp_release 1.6
+param lfo_rate 0.15
+param lfo_cutoff 0.25
+param hp_freq 70
+param comp_makeup 2
+param send_reverb -12
+param send_chorus -14
+end

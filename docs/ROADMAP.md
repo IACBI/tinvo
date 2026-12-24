@@ -804,7 +804,45 @@ Known limits: endless knobs that send relative values are not understood, nor ar
 
 An independent review of the three parts together came before the release. What it found is fixed, with tests: knobs that let go of their parameter as tracks moved, sounds past the project's sample budget, a missing file that stayed silent on other tracks, and the values of plugin parameters that a lane plays.
 
-Known limits: a sound names its samples and does not hold them; it moves to another computer only with samples kept in its own folder. No sounds come with TINVO.
+Known limits: a sound names its samples and does not hold them; it moves to another computer only with samples kept in its own folder.
+
+### Phase 18: Writing music faster (medium)
+
+For getting from an empty project to something that sounds: sounds to start from, a scale to stay in and chords that play themselves.
+- Sounds that come with TINVO, so a new user has something to play at once.
+- A key and scale for the project, and the tempo tapped by hand.
+- An arpeggiator for each track.
+
+It comes in three parts, each merged on its own, and ships whole with 0.33.0, which freezes project format 24.
+
+#### 18a: Sounds that come with TINVO ✅
+
+- 47 sounds in twelve groups, listed by `$` after the user's own. Each is a sound file in `sounds/`, built into the program, made with the built-in instruments and effects only, so none can miss a sample or a plugin.
+- They go on a track the way a file does, as one undo step. The list stays open to try the next one, plays the track's first note when nothing is playing, and plays and stops with `Space`.
+- Tests: every sound played through the engine and measured for its level at 0 dB and against its group, four notes at full velocity below -1 dBFS, tuning within 5 cents at three notes of its range, DC, clicks at a note's start and end, its tail, steadiness while held, and its difference from the others of its group; in the editor, the groups, trying one after another, undo, names, and the refusals a file gets.
+
+The sounds were balanced by measurement, then listened to one after another before the release.
+
+Known limits: some send to the project's delay, reverb and chorus, and so follow its settings. A drum put on a track with low notes plays low.
+
+#### 18b: Scale and tap tempo ✅
+
+- `h` keeps a key and scale in the project (format 24), beside the edits; the engine never sees it. The scales are those a voice is tuned to, in one table (`scale.rs`).
+- The piano roll marks the rows in the scale, and the roll and the grid the notes outside it. The pitch keys move each note of a step to the scale's next, and the chord key keeps to the shapes that stay in it. `fit` moves a pattern's notes into it in one undo step. Drums, kits and notes played in are left alone.
+- `j` taps the tempo: from the third tap, the mean of the intervals near their median, in whole BPM, one undo step a run.
+- Tests: each way a `scale` line can be wrong, older formats, undo and redo, chords at the ends of MIDI's range, every degree of the seven-note scales, kits and drums, the header at each width, uneven, missed and doubled taps, and held keys; the fuzzer reads projects with a scale and moves their steps along it.
+
+Known limits: an instrument sampled with one key to each zone is taken for a kit, and a drum plugin for a melodic one. The scale is one for the whole project and names its black keys as sharps. Beats slower than 30 BPM cannot be tapped. Only the Windows console tells a held key for certain; elsewhere it goes by the time between presses.
+
+#### 18c: Arpeggiator ✅
+
+- Four track parameters after the strip and sends (format 24): mode, rate, octaves and gate, on every kind whose notes are held. Lanes, controllers, sounds and undo treat them as any other.
+- A step's run counts from the step and swings with its pattern, along tempo points and ramps; the next step to sound takes over. Ratchets take the chord's notes in turn. Random order is the same on each Play and in each export.
+- Live keys keep to the song's grid, or run at the tempo while nothing plays. Takes record the keys.
+- `arp.rs` holds the order and timing for both the engine and MIDI export. Only the next note is ever held, so queues do not grow with the rate or the length.
+- Tests: order for each mode and octave, frames at several tempos and along a ramp, any buffer size, takeover, ratchets, micro-timing, lanes, every way a key can end, releases on MIDI out, random songs compared note by note with their MIDI files, an export against playback, a plugin instrument, and no allocation.
+
+Known limits: drum tracks have none. A key tapped just before its grid point while the song plays is silent. A chord struck while it is off is not picked up when it turns on. A MIDI file holds every chance step, so there each one takes over.
 
 ## Known limitations of the foundation
 

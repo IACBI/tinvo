@@ -1,0 +1,37 @@
+tinvo 23
+
+track fm
+name Slap bass
+param algorithm 2
+param feedback 0.25
+param op1_ratio 1
+param op1_level 0.95
+param op1_vel 1
+param op1_attack 0.001
+param op1_decay 1.6
+param op1_sustain 0.25
+param op1_release 0.09
+param op2_ratio 1
+param op2_level 0.19
+param op2_vel 0.8
+param op2_attack 0.001
+param op2_decay 0.35
+param op2_sustain 0.08
+param op2_release 0.08
+param op3_ratio 3
+param op3_level 0.12
+param op3_vel 0.9
+param op3_attack 0.001
+param op3_decay 0.12
+param op3_sustain 0
+param op3_release 0.05
+param op4_ratio 7
+param op4_level 0.12
+param op4_vel 0.8
+param op4_attack 0.001
+param op4_decay 0.05
+param op4_sustain 0
+param op4_release 0.03
+param hp_freq 28
+param drive 5
+end

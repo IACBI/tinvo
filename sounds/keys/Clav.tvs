@@ -1,0 +1,31 @@
+tinvo 23
+
+track synth
+name Clav
+param osc1_wave 1
+param osc2_wave 1
+param osc2_fine 0
+param osc_mix 0.15
+param osc2_semi 12
+param pulse_width 0.22
+param cutoff 1100
+param resonance 0.4
+param filter_mode 1
+param env_amount 1
+param vel_cutoff 1
+param flt_attack 0.0005
+param flt_decay 0.35
+param flt_sustain 0.2
+param flt_release 0.05
+param amp_attack 0.0005
+param amp_decay 1.4
+param amp_sustain 0.15
+param amp_release 0.03
+param hp_freq 140
+param comp_threshold -20
+param comp_ratio 3
+param comp_makeup 6
+param comp_attack 0.001
+param comp_release 0.12
+param drive 4
+end

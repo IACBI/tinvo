@@ -1,0 +1,16 @@
+tinvo 23
+
+track kick
+name Dusty kick
+param tune 0
+param decay 0.32
+param punch 0.4
+param click 0.25
+param eq_high_freq 4000
+param eq_high_gain -6
+param drive 7
+insert 0 crusher
+insert_param 0 crusher_bits 7
+insert_param 0 crusher_hold 5
+insert_param 0 mix 0.6
+end

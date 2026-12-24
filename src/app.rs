@@ -41,10 +41,12 @@ use crate::rework::{self, Work};
 use crate::rt::mailbox::Mailbox;
 use crate::rt::spsc::{self, Consumer, Producer};
 use crate::sample::{self as sample_mod, Bank, Sample};
+use crate::scale::Scale;
 use crate::settings::{self as settings_mod, MidiOut, OPTIONS, Recording, Settings};
 use crate::sounds;
 use crate::stream::{StreamPort, Streamer};
 use crate::strip::{self, track_param};
+use crate::tap::{self, Taps};
 use crate::theme::{self as theme_mod, Role, Theme};
 use crate::tui::term::Wake;
 use crate::tui::{Button, Color, Event, Key, Mouse, MouseKind, Screen, Style, Terminal, screen, term};
@@ -99,15 +101,23 @@ const HISTORY_LIMIT: usize = 1000;
 /// The bytes of plugin states the history may keep beyond the project's
 /// own: as much as a project file may hold.
 const HISTORY_STATE_BYTES: usize = 256 << 20;
-/// Chord shapes that `c` cycles through, as intervals above the root.
-const CHORDS: [(&str, [u8; MAX_CHORD - 1]); 7] = [
-    ("", [0, 0, 0]),
-    ("maj", [4, 7, 0]),
-    ("min", [3, 7, 0]),
-    ("7", [4, 7, 10]),
-    ("m7", [3, 7, 10]),
-    ("maj7", [4, 7, 11]),
-    ("sus4", [5, 7, 0]),
+/// Chord shapes that `c` cycles through, as intervals above the root, and
+/// whether it does without a scale too: the others are those some notes of a
+/// scale have instead.
+const CHORDS: [(&str, [u8; MAX_CHORD - 1], bool); 13] = [
+    ("", [0, 0, 0], true),
+    ("maj", [4, 7, 0], true),
+    ("min", [3, 7, 0], true),
+    ("dim", [3, 6, 0], false),
+    ("aug", [4, 8, 0], false),
+    ("7", [4, 7, 10], true),
+    ("m7", [3, 7, 10], true),
+    ("maj7", [4, 7, 11], true),
+    ("mMaj7", [3, 7, 11], false),
+    ("m7b5", [3, 6, 10], false),
+    ("dim7", [3, 6, 9], false),
+    ("augMaj7", [4, 8, 11], false),
+    ("sus4", [5, 7, 0], true),
 ];
 /// Repeated nudges of one value within this window undo as a single change.
 const COALESCE_WINDOW: Duration = Duration::from_secs(1);
@@ -360,8 +370,8 @@ fn files_of(project: &Project) -> Vec<String> {
 }
 
 /// What lives outside the [`Edit`] stream: each track's name and samples,
-/// each group's name, the song's markers and controllers, the plugins'
-/// states and the values they had yet to get.
+/// each group's name, the song's markers and controllers, its scale, the
+/// plugins' states and the values they had yet to get.
 #[derive(Clone, Debug, PartialEq)]
 struct Meta {
     tracks: Vec<TrackMeta>,
@@ -369,6 +379,7 @@ struct Meta {
     markers: Vec<Marker>,
     states: Vec<(PluginPlace, Arc<[u8]>)>,
     controls: Vec<Control>,
+    scale: Option<Scale>,
     /// As [`App::carried`], which no state has yet.
     values: Vec<(PluginPlace, PluginRef, u32, f64)>,
 }
@@ -390,6 +401,7 @@ impl Meta {
             groups: project.groups.iter().map(|g| g.name.clone()).collect(),
             markers: project.markers.clone(),
             controls: project.controls.clone(),
+            scale: project.scale,
             values: Vec::new(),
             states: project
                 .plugin_places()
@@ -854,6 +866,8 @@ pub enum PromptKind {
     ClipTranspose,
     /// The scale it is tuned to.
     ClipTune,
+    /// The project's scale.
+    Scale,
     /// The name or file to save the selected track's sound under.
     SaveSound,
     /// A sound file to put on it.
@@ -901,11 +915,22 @@ pub struct PluginPicker {
     pub cursor: usize,
 }
 
-/// The list of sounds, after [`SOUND_ROWS`] of its own.
+/// The list of sounds, after [`SOUND_ROWS`] of its own: the user's, then
+/// TINVO's.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SoundPicker {
     pub sounds: Vec<sounds::Entry>,
     pub cursor: usize,
+    /// The row put on the track since the list opened.
+    pub loaded: Option<usize>,
+}
+
+/// The sound last put on a track.
+#[derive(Clone, Debug)]
+struct LastSound {
+    source: sounds::Source,
+    /// The name the track took from it, if it had none of its own.
+    named: Option<String>,
 }
 
 /// Rows before the first sound: save the track's, and name a file.
@@ -1288,6 +1313,9 @@ pub struct App {
     /// The undo step the chord being entered is building (its time and
     /// latest edit), so more keys extend it instead of adding steps.
     entry_change: Option<(Instant, Edit)>,
+    taps: Taps,
+    /// When the undo step the run of taps is building was made.
+    tap_change: Option<Instant>,
     status: Option<(String, Instant)>,
     meters: [f32; MAX_TRACKS],
     master_meter: [f32; 2],
@@ -1315,6 +1343,7 @@ pub struct App {
     mouse_request: Option<bool>,
     /// The settings file the settings page writes (`None`: there is none).
     settings_path: Option<PathBuf>,
+    last_sound: Option<LastSound>,
     settings_page: SettingsPage,
     /// The settings page changed something not yet written.
     settings_changed: bool,
@@ -1379,6 +1408,8 @@ enum Target {
     Length,
     Division,
     Meter,
+    /// The project's scale.
+    Scale,
     /// A step column's beat label.
     Ruler,
     Track(usize),
@@ -1552,6 +1583,8 @@ impl App {
             entry_held: Vec::new(),
             entry_notes: Vec::new(),
             entry_change: None,
+            taps: Taps::default(),
+            tap_change: None,
             status: None,
             meters: [0.0; MAX_TRACKS],
             master_meter: [0.0; 2],
@@ -1570,6 +1603,7 @@ impl App {
             mouse: true,
             mouse_request: None,
             settings_path: None,
+            last_sound: None,
             settings_page: SettingsPage::default(),
             settings_changed: false,
             settings_saved: Settings::default(),
@@ -2542,8 +2576,15 @@ impl App {
     /// Applies several edits as one undo step. Invalid or no-op edits are
     /// skipped.
     fn edit_group(&mut self, edits: Vec<Edit>, what: &'static str) {
+        self.edit_group_with(edits, what, |_| {});
+    }
+
+    /// [`App::edit_group`], with `f` first changing what [`Meta`] holds, in
+    /// the same undo step.
+    fn edit_group_with(&mut self, edits: Vec<Edit>, what: &'static str, f: impl FnOnce(&mut Project)) {
         self.sync_states_before(&edits);
         let meta_before = self.meta();
+        f(&mut self.project);
         let (mut inverses, mut redo) = (Vec::new(), Vec::new());
         for e in edits {
             let Ok(inverse) = self.project.inverse(&e) else { continue };
@@ -2555,12 +2596,12 @@ impl App {
         }
         // Undo runs the inverses in reverse order of the edits.
         let undo = inverses.into_iter().rev().flatten().collect();
-        if redo.is_empty() {
+        let meta_after = self.meta();
+        if redo.is_empty() && meta_after == meta_before {
             return;
         }
         self.touch();
         self.redo.clear();
-        let meta_after = self.meta();
         self.push_change(Change {
             undo,
             redo,
@@ -2955,6 +2996,7 @@ impl App {
         if meta.controls.iter().all(|c| self.project.check_control(c).is_ok()) {
             self.project.controls.clone_from(&meta.controls);
         }
+        self.project.scale = meta.scale;
         if meta.groups.len() == self.project.groups.len() {
             for (g, name) in self.project.groups.iter_mut().zip(&meta.groups) {
                 g.name.clone_from(name);
@@ -4422,6 +4464,14 @@ impl App {
         self.clamp_cursor();
     }
 
+    /// Handles a key held down as it repeats, where the terminal tells that
+    /// from pressing it again: as the key, but it taps no tempo.
+    pub fn repeat_key(&mut self, key: Key) {
+        if self.mode != Mode::Normal || !self.keys.is(Action::TapTempo, key) {
+            self.handle_key(key);
+        }
+    }
+
     /// Handles a mouse event, at a position in the last frame drawn.
     /// Questions and prompts answer only to keys.
     pub fn handle_mouse(&mut self, m: Mouse) {
@@ -4560,6 +4610,7 @@ impl App {
         }
         match t {
             Target::Play if left => self.toggle_play(),
+            Target::Scale if left => self.global_action(Action::Scale),
             Target::Track(ti) => {
                 self.track = ti;
                 self.focus = Focus::Grid;
@@ -4977,6 +5028,7 @@ impl App {
                         }
                     }
                     PromptKind::Marker => self.set_marker(&text),
+                    PromptKind::Scale => self.set_scale(&text),
                     PromptKind::Style(role) => self.set_style(role, &text),
                     PromptKind::Channel => self.set_channel(&text),
                     PromptKind::RenameGroup => self.rename_group(&text),
@@ -5913,15 +5965,17 @@ impl App {
     }
 
     fn open_sounds(&mut self) {
-        let list = self.sounds_dir().map_or(Ok(Vec::new()), |d| sounds::list(&d));
-        match list {
-            Ok(sounds) => {
-                // On the first sound, to try one after another.
-                let cursor = if sounds.is_empty() { 0 } else { SOUND_ROWS };
-                self.mode = Mode::Sounds(SoundPicker { sounds, cursor });
-            }
-            Err(e) => self.set_status(format!("Cannot list the sounds: {e}")),
-        }
+        // What the list says is about the sounds tried in it.
+        self.status = None;
+        let own = self.sounds_dir().map_or(Ok(Vec::new()), |d| sounds::list(&d));
+        let mut sounds = own.unwrap_or_else(|e| {
+            self.set_status(format!("Cannot list your sounds: {e}"));
+            Vec::new()
+        });
+        sounds.extend(sounds::factory());
+        // On the last one used, or the first, to go on trying from there.
+        let last = self.last_sound.as_ref().and_then(|l| sounds.iter().position(|e| e.source == l.source));
+        self.mode = Mode::Sounds(SoundPicker { cursor: SOUND_ROWS + last.unwrap_or(0), sounds, loaded: None });
     }
 
     fn key_sounds(&mut self, p: SoundPicker, key: Key) {
@@ -5929,30 +5983,46 @@ impl App {
             self.mode = Mode::Normal;
             return;
         }
+        if self.keys.is(Action::Play, key) {
+            return self.toggle_play();
+        }
         let a = self.keys.action(&[Context::Nav], key);
         self.sounds_action(p, a);
     }
 
     fn sounds_action(&mut self, mut p: SoundPicker, a: Option<Action>) {
         let last = SOUND_ROWS + p.sounds.len() - 1;
+        let starts_group = |&i: &usize| {
+            let at = |i: usize| i.checked_sub(SOUND_ROWS).map(|i| p.sounds[i].group());
+            i >= SOUND_ROWS && at(i) != at(i - 1)
+        };
         match a {
             Some(Action::Up) => p.cursor = p.cursor.saturating_sub(1),
             Some(Action::Down) => p.cursor = (p.cursor + 1).min(last),
+            Some(Action::Left) => p.cursor = (0..p.cursor).rev().find(starts_group).unwrap_or(0),
+            Some(Action::Right) => p.cursor = (p.cursor + 1..=last).find(starts_group).unwrap_or(last),
             Some(Action::First) => p.cursor = 0,
             Some(Action::Last) => p.cursor = last,
             Some(Action::Enter) => {
-                self.mode = match p.cursor {
-                    0 => {
+                if let Some(e) = p.cursor.checked_sub(SOUND_ROWS).and_then(|i| p.sounds.get(i)) {
+                    // The list stays, to try the next one.
+                    if self.put_sound(&e.source, sample_mod::PROJECT_FRAMES) {
+                        p.loaded = Some(p.cursor);
+                        // Heard at once, on the track's own notes if it has any.
+                        if !self.playing {
+                            let steps = &self.project.tracks[self.track].steps[self.pattern];
+                            self.audition(steps.iter().flatten().next().copied().unwrap_or(self.brushes[self.track]));
+                        }
+                    }
+                } else {
+                    self.mode = if p.cursor == 0 {
                         let name = &self.project.tracks[self.track].name;
                         Mode::Prompt(PromptKind::SaveSound, sounds::file_name(name))
-                    }
-                    1 => Mode::Prompt(PromptKind::LoadSound, String::new()),
-                    _ => Mode::Normal,
-                };
-                if let Some(e) = p.cursor.checked_sub(SOUND_ROWS).and_then(|i| p.sounds.get(i)) {
-                    self.load_sound(&e.path);
+                    } else {
+                        Mode::Prompt(PromptKind::LoadSound, String::new())
+                    };
+                    return;
                 }
-                return;
             }
             _ => {}
         }
@@ -5987,8 +6057,7 @@ impl App {
         });
     }
 
-    /// Puts the sound at `path` on the selected track, as one undo step. A
-    /// sample that does not load is named, and kept as a project keeps it.
+    /// Puts the sound at `path` on the selected track.
     fn load_sound(&mut self, path: &Path) {
         self.load_sound_within(path, sample_mod::PROJECT_FRAMES);
     }
@@ -5996,37 +6065,63 @@ impl App {
     /// [`App::load_sound`], the project's samples holding at most `budget`
     /// frames together.
     fn load_sound_within(&mut self, path: &Path, budget: usize) {
+        self.put_sound(&sounds::Source::File(path.to_path_buf()), budget);
+    }
+
+    /// Puts a sound on the selected track, as one undo step, and says so in
+    /// the status line: whether it did. A sample that does not load is named,
+    /// and kept as a project keeps it.
+    fn put_sound(&mut self, source: &sounds::Source, budget: usize) -> bool {
         let track = self.track;
         if self.take.is_some() || self.note_rec.is_some() || self.reworking.is_some() {
             self.set_status("A sound loads once the recording or the work on a clip is over");
-            return;
+            return false;
         }
-        let sound = match sounds::load(path) {
+        let sound = match source.load() {
             Ok(p) => p,
-            Err(e) => return self.set_status(format!("Not loaded: {e}")),
+            Err(e) => {
+                self.set_status(format!("Not loaded: {e}"));
+                return false;
+            }
         };
         let sound = &sound.tracks[0];
         // The states the edits would lose go into the history.
         self.sync_states();
-        let (next, lost) = match self.project.with_sound(track as u8, sound) {
+        let (mut next, lost) = match self.project.with_sound(track as u8, sound) {
             Ok(n) => n,
-            Err(e) => return self.set_status(format!("Not loaded: {e}")),
+            Err(e) => {
+                self.set_status(format!("Not loaded: {e}"));
+                return false;
+            }
         };
+        // A name the last sound gave gives way to this one's.
+        let name = &self.project.tracks[track].name;
+        let given = self.last_sound.as_ref().is_some_and(|l| l.named.as_ref() == Some(name));
+        if given {
+            next.tracks[track].name.clone_from(&sound.name);
+        }
+        let named = (given || next.tracks[track].name != *name).then(|| sound.name.clone());
         let (Ok(mut redo), Ok(back)) =
             (next.replace_track(track as u8), self.project.inverse(&Edit::RemoveTrack(track as u8)))
         else {
-            return;
+            return false;
         };
         let (read, failed) = self.load_sound_files(track, sound, budget);
         // Files loaded before and kept for the history count as well.
         if !self.samples_fit(&Meta::of(&next), budget) {
             self.prune_bank();
             self.set_status("Not loaded: with its samples the project would hold more than it may; load shorter ones");
-            return;
+            return false;
         }
         let undo = [Edit::RemoveTrack(track as u8)].into_iter().chain(back).collect();
         let (mut meta_before, meta_after) = (self.meta(), Meta::of(&next));
-        let (brush, problems) = (self.brushes[track], self.plugins.problems().len());
+        let (mut brush, problems) = (self.brushes[track], self.plugins.problems().len());
+        // A drum is itself at C4: at a synth's first note, two octaves
+        // lower, a kick could not be heard.
+        let was = self.project.tracks[track].kind;
+        if was.is_drum() != sound.kind.is_drum() && brush.note == was.default_note() {
+            brush.note = sound.kind.default_note();
+        }
         self.apply_history(&redo, &meta_after, &mut meta_before);
         self.brushes[track] = brush;
         // Read at last, a file another track was missing plays there too.
@@ -6048,8 +6143,8 @@ impl App {
             at: Instant::now(),
             param: None,
         });
-        let name = path.file_stem().map_or(String::new(), |n| n.to_string_lossy().into_owned());
-        let mut status = format!("Loaded {name} onto track {}", track + 1);
+        self.last_sound = Some(LastSound { source: source.clone(), named });
+        let mut status = format!("Loaded {} onto track {}", source.name(), track + 1);
         match lost {
             0 => {}
             1 => status.push_str(" · 1 lane or controller left out: it has no such parameter"),
@@ -6060,6 +6155,7 @@ impl App {
             status.push_str(&format!(" · {e}"));
         }
         self.set_status(status);
+        true
     }
 
     /// Gives the plugins of `sound`, just put on `track`, the values its lanes
@@ -6365,6 +6461,107 @@ impl App {
         });
     }
 
+    /// The project's scale, on a track whose notes are pitches.
+    fn scale_on(&self, track: usize) -> Option<Scale> {
+        self.project.scale.filter(|_| self.project.tracks.get(track).is_some_and(TrackData::plays_pitches))
+    }
+
+    /// Sets the project's scale from what was typed. With the word `fit`,
+    /// for the scale given or the one there is, the notes of the selected
+    /// track's pattern outside it move into it, in the same undo step.
+    fn set_scale(&mut self, text: &str) {
+        let is_fit = |w: &&str| w.eq_ignore_ascii_case("fit");
+        let fit = text.split_whitespace().any(|w| is_fit(&w));
+        let named: Vec<&str> = text.split_whitespace().filter(|w| !is_fit(w)).collect();
+        let scale = match Scale::parse(&named.join(" ")) {
+            _ if named.is_empty() => self.project.scale,
+            Ok(scale) => scale,
+            Err(e) => return self.set_status(format!("Not changed: {e}")),
+        };
+        let Some(k) = scale else {
+            if fit {
+                return self.set_status("Not changed: no scale to move the notes into (A minor fit sets one too)");
+            }
+            self.edit_group_with(Vec::new(), "scale", |p| p.scale = None);
+            return self.set_status("No scale");
+        };
+        let (track, pattern) = (self.track, self.pattern);
+        let steps = self.project.tracks.get(track).filter(|t| t.plays_pitches()).map(|t| t.steps[pattern]);
+        // Steps past the pattern's end are not seen, so not touched.
+        let steps = steps.iter().flatten().take(self.pattern_len()).enumerate();
+        let out: Vec<(usize, Step)> =
+            steps.filter_map(|(i, s)| Some((i, (*s)?))).filter(|(_, s)| k.outside(s) > 0).collect();
+        let count: usize = out.iter().map(|(_, s)| k.outside(s)).sum();
+        let edit = |&(i, s): &(usize, Step)| Edit::SetStep {
+            track: track as u8,
+            pattern: pattern as u8,
+            step: i as u8,
+            value: Some(k.fitted(s)),
+        };
+        let edits = if fit { out.iter().map(edit).collect() } else { Vec::new() };
+        self.edit_group_with(edits, if fit { "notes into the scale" } else { "scale" }, |p| p.scale = scale);
+        let notes = if count == 1 { "1 note" } else { &format!("{count} notes") };
+        let place =
+            self.project.tracks.get(track).map(|t| format!("{}'s pattern {}", t.name, pattern_name(pattern as u8)));
+        let then = match place {
+            Some(place) if fit && self.scale_on(track).is_none() => format!(": {place} plays no pitches to move"),
+            Some(place) if fit => format!(": moved {notes} of {place} into it"),
+            Some(place) if count > 0 => {
+                format!(": {notes} of {place} outside it ({}, then fit, moves them)", self.k(Action::Scale))
+            }
+            _ => String::new(),
+        };
+        self.set_status(format!("Scale {}{then}", k.name()));
+    }
+
+    /// Takes in a tap of the tempo at `now`. Like the tempo keys, taps set
+    /// the project's tempo, not that of a song's tempo points; a run of them
+    /// is one undo step.
+    fn tap_tempo(&mut self, now: Instant) {
+        let before = self.taps.count();
+        let tapped = self.taps.tap(now);
+        let count = self.taps.count();
+        if !tapped && count == before {
+            return;
+        }
+        if count <= 1 {
+            self.tap_change = None;
+        }
+        let ours = !self.sealed
+            && self.redo.is_empty()
+            && self.tap_change.is_some_and(|at| self.undo.back().is_some_and(|c| c.at == at));
+        match self.taps.tempo() {
+            Some(bpm) if bpm == self.project.tempo => {}
+            Some(bpm) if ours => {
+                if let Some(applied) = self.apply_raw(Edit::SetTempo(bpm)) {
+                    self.touch();
+                    self.undo.back_mut().expect("checked above").redo = vec![applied];
+                }
+            }
+            Some(bpm) => {
+                let before = self.undo.back().map(|c| c.at);
+                self.edit(Edit::SetTempo(bpm));
+                self.tap_change = self.undo.back().map(|c| c.at).filter(|&at| Some(at) != before);
+            }
+            // The key was held down, not tapped: the tempo its first repeat
+            // set goes, and the undo step with it.
+            None if ours => {
+                for e in self.undo.pop_back().expect("checked above").undo {
+                    self.apply_raw(e);
+                }
+                self.tap_change = None;
+                self.touch();
+            }
+            None => {}
+        }
+        if count >= tap::LEAST {
+            let stay = if self.project.has_tempo_points() { "; the song's tempo points stay as they are" } else { "" };
+            self.set_status(format!("Tempo {:.0} BPM from {count} taps{stay}", self.project.tempo));
+        } else if tapped {
+            self.set_status(format!("Tap {count}: go on with the beat, tap {} sets the tempo", tap::LEAST));
+        }
+    }
+
     fn key_normal(&mut self, key: Key) {
         if self.clip_view {
             if let Some(a) = self.keys.action(&[Context::Clips, Context::Nav], key) {
@@ -6534,6 +6731,8 @@ impl App {
                 let d = if a == Action::TempoUp { 1.0 } else { -1.0 };
                 self.edit_with(Edit::SetTempo(self.project.tempo.round() + d), true);
             }
+            Action::TapTempo => self.tap_tempo(Instant::now()),
+            Action::Scale => self.mode = Mode::Prompt(PromptKind::Scale, String::new()),
             Action::SwingDown | Action::SwingUp => {
                 let d = if a == Action::SwingUp { 1.0 } else { -1.0 };
                 self.edit_with(Edit::SetSwing(self.project.swing.round() + d), true);
@@ -7805,18 +8004,24 @@ impl App {
     /// Step actions, shared by the grid and the piano roll.
     fn step_action(&mut self, a: Action) {
         match a {
-            Action::PitchDown => self.modify_step(|s| *s = s.transposed(-1), true),
-            Action::PitchUp => self.modify_step(|s| *s = s.transposed(1), true),
+            Action::PitchDown | Action::PitchUp => {
+                let (up, scale) = (a == Action::PitchUp, self.scale_on(self.track));
+                let moved = |s: Step| match scale {
+                    Some(k) => k.moved(s, up),
+                    None => s.transposed(if up { 1 } else { -1 }),
+                };
+                self.modify_step(|s| *s = moved(*s), true);
+            }
             Action::OctaveDown => self.modify_step(|s| *s = s.transposed(-12), true),
             Action::OctaveUp => self.modify_step(|s| *s = s.transposed(12), true),
             Action::Chord if !self.project.tracks[self.track].kind.is_drum() => {
-                self.modify_step(
-                    |s| {
-                        let i = CHORDS.iter().position(|(_, c)| *c == s.chord).map_or(0, |i| (i + 1) % CHORDS.len());
-                        *s = Step { chord: CHORDS[i].1, ..*s }.sanitized();
-                    },
-                    true,
-                );
+                let scale = self.scale_on(self.track);
+                self.modify_step(|s| *s = next_chord(*s, scale), true);
+                let step = self.project.tracks[self.track].steps[self.pattern][self.step];
+                let s = step.unwrap_or(self.brushes[self.track]);
+                if let Some(k) = scale.filter(|_| s.note_count() == 1 && next_chord(s, scale) == s) {
+                    self.set_status(format!("{} has no chord on {}", k.name(), note_name(s.note)));
+                }
             }
             Action::Earlier => self.modify_step(|s| s.offset = (s.offset - 1).max(-MAX_OFFSET), false),
             Action::Later => self.modify_step(|s| s.offset = (s.offset + 1).min(MAX_OFFSET), false),
@@ -7898,7 +8103,7 @@ impl App {
             self.audition(s);
         }
         if current.is_none() {
-            self.set_status(format!("New steps: {}", step_summary(&s)));
+            self.set_status(format!("New steps: {}", step_summary(&s, self.scale_on(self.track).is_some())));
         }
     }
 
@@ -8024,33 +8229,11 @@ impl App {
     fn end_learning(&mut self, l: Learning, off: bool) {
         match self.project.control_of(l.track, l.target).copied().filter(|_| off) {
             Some(c) => {
-                self.edit_controls(|p| p.clear_control(l.track, l.target));
+                self.edit_group_with(Vec::new(), "MIDI controller", |p| p.clear_control(l.track, l.target));
                 self.set_status(format!("{} no longer moves {}", control_name(&c), l.label));
             }
             None => self.set_status(format!("No controller moved: {} is as it was", l.label)),
         }
-    }
-
-    /// Changes the controllers as one undo step.
-    fn edit_controls(&mut self, f: impl FnOnce(&mut Project)) {
-        let meta_before = self.meta();
-        f(&mut self.project);
-        let meta_after = self.meta();
-        if meta_after == meta_before {
-            return;
-        }
-        self.touch();
-        self.redo.clear();
-        self.push_change(Change {
-            undo: Vec::new(),
-            redo: Vec::new(),
-            meta_before,
-            meta_after,
-            what: "MIDI controller",
-            key: None,
-            at: Instant::now(),
-            param: None,
-        });
     }
 
     /// Handles controller `controller` of the MIDI input on `channel`, moved
@@ -8066,7 +8249,7 @@ impl App {
             let had = had.filter(|o| (o.track, o.target) != (l.track, l.target));
             let instead = had.and_then(|o| Some(format!(", no longer {}", self.knob_on(o.track, o.target)?.label())));
             let mut set = Ok(());
-            self.edit_controls(|p| set = p.set_control(c));
+            self.edit_group_with(Vec::new(), "MIDI controller", |p| set = p.set_control(c));
             self.set_status(match set {
                 Ok(()) => format!("{} moves {}{}", control_name(&c), l.label, instead.unwrap_or_default()),
                 Err(e) => format!("Cannot do that: {e}"),
@@ -8507,8 +8690,18 @@ impl App {
         // The full labels while they leave room for the file's name, the
         // meter and what is being recorded; else the short ones.
         let width = |c: &[(String, Target)]| c.iter().map(|(t, _)| screen::text_width(t)).sum::<usize>() as u16;
-        let labels = if x + width(&full) + HEADER_ROOM <= w { full } else { compact };
-        for (text, target) in labels {
+        let roomy = |c: &[(String, Target)]| x + width(c) + HEADER_ROOM <= w;
+        // The scale joins them where there is room for it too, before the
+        // labels are whole.
+        let labels = match self.project.scale.map(Scale::name) {
+            Some(k) => {
+                let with = |c: &[(String, Target)], label: String| [c, &[(label, Target::Scale)]].concat();
+                let (whole, short) = (with(&full, format!("{k}  ")), with(&compact, format!("{k} ")));
+                [whole, short, full.to_vec()].into_iter().find(|c| roomy(c))
+            }
+            None => Some(full.to_vec()).filter(|c| roomy(c)),
+        };
+        for (text, target) in labels.unwrap_or_else(|| compact.to_vec()) {
             let n = s.put(x, 0, &text, bar);
             self.hit(x, 0, n, target);
             x += n;
@@ -8719,31 +8912,46 @@ impl App {
         }
         .clamp(rows - 1, 127);
         self.roll_top.set(Some(top as u8));
+        let scale = self.scale_on(self.track);
         for row in 0..rows {
             let y = 2 + row;
             let pitch = (top - row) as u8;
             self.hit(0, y, LEFT, Target::Pitch(pitch));
             let black = matches!(pitch % 12, 1 | 3 | 6 | 8 | 10);
+            let in_scale = scale.map(|k| k.contains(pitch));
             let label_style = if pitch == self.roll_note {
                 self.style(Role::PitchCursor)
             } else if pitch % 12 == 0 {
                 self.style(Role::PitchC)
+            } else if in_scale == Some(true) {
+                self.style(Role::InScale)
             } else {
                 dim
             };
             s.put(LEFT - 6, y, &format!("{:>4}", note_name(pitch)), label_style);
+            // Told by a mark as well as its colour, also under the cursor.
+            if in_scale == Some(true) {
+                s.put(LEFT - 2, y, "•", self.style(Role::InScale));
+            }
+            // The rows to keep to stand out: with a scale, its own rather
+            // than the white keys'.
+            let faded = in_scale.map_or(black, |k| !k);
             s.put(LEFT - 1, y, if black { "▌" } else { "│" }, dim);
             for (col, i) in (first..last).enumerate() {
                 let x = LEFT + col as u16 * CELL;
                 let step = t.steps[self.pattern][i];
                 let (text, mut st) = match step {
                     Some(sp) if sp.has_note(pitch) => {
-                        let r = if sp.ratchet > 1 { char::from(b'0' + sp.ratchet) } else { '■' };
-                        let role = if sp.chance < 100 { Role::Chance } else { Role::Note };
-                        (format!("■■{r}"), self.style(role))
+                        let (block, role) = match in_scale {
+                            Some(false) => ('□', Role::OffScale),
+                            _ if sp.chance < 100 => ('■', Role::Chance),
+                            _ => ('■', Role::Note),
+                        };
+                        let r = if sp.ratchet > 1 { char::from(b'0' + sp.ratchet) } else { block };
+                        (format!("{block}{block}{r}"), self.style(role))
                     }
                     _ if held[i] >> pitch & 1 == 1 => ("───".to_string(), self.style(Role::Held)),
-                    _ if black => (" · ".to_string(), self.style(Role::BlackKey)),
+                    _ if faded => (" · ".to_string(), self.style(Role::BlackKey)),
                     _ if self.beat_at(i).is_some() => (" · ".to_string(), self.style(Role::Beat)),
                     _ => (" · ".to_string(), dim),
                 };
@@ -9262,8 +9470,10 @@ impl App {
                 continue;
             }
 
+            let scale = self.scale_on(ti);
             for (col, i) in (first..last).enumerate() {
                 let x = LEFT + col as u16 * CELL;
+                let outside = scale.is_some_and(|k| t.steps[self.pattern][i].is_some_and(|step| k.outside(&step) > 0));
                 let (text, mut st) = match t.steps[self.pattern][i] {
                     Some(step) => {
                         // Drum cells have room for a ratchet digit; note names fill all three.
@@ -9274,6 +9484,7 @@ impl App {
                             format!("{:<3}", cell_note_name(step.note))
                         };
                         let role = match (step.chance < 100, t.kind.is_drum(), step.note_count() > 1) {
+                            _ if outside => Role::OffScale,
                             (true, ..) => Role::Chance,
                             (false, true, _) => Role::Drum,
                             (false, false, true) => Role::Chord,
@@ -9284,7 +9495,9 @@ impl App {
                     None if self.beat_at(i).is_some() => (" · ".to_string(), self.style(Role::Beat)),
                     None => (" · ".to_string(), dim),
                 };
-                if (t.mute || group_muted) && t.steps[self.pattern][i].is_some() {
+                // Greyed out on its own background, a note outside the scale
+                // could not be read; the track's M still says it is muted.
+                if (t.mute || group_muted) && t.steps[self.pattern][i].is_some() && !outside {
                     st.fg = self.style(Role::Muted).fg;
                 }
                 if self.play_step(ti) == Some(i) {
@@ -9449,9 +9662,10 @@ impl App {
             self.draw_meter(s, x + 1, y, 8, self.group_meters[usize::from(g)], Color::Default);
         }
         if let Some(t) = track.filter(|_| self.page != Page::Mix) {
+            let scaled = self.scale_on(self.track).is_some();
             let brush = match t.steps[self.pattern].get(self.step).copied().flatten() {
-                Some(s) => format!(" step {}: {} ", self.step + 1, step_summary(&s)),
-                None => format!(" new step: {} ", step_summary(&self.brushes[self.track])),
+                Some(s) => format!(" step {}: {} ", self.step + 1, step_summary(&s, scaled)),
+                None => format!(" new step: {} ", step_summary(&self.brushes[self.track], scaled)),
             };
             // It gives way to the title, which may say what is missing.
             let bx = w.saturating_sub(screen::text_width(&brush) as u16 + 2);
@@ -9645,6 +9859,11 @@ impl App {
                         let help = "(A minor, F#m, chromatic; strength %, speed ms)";
                         self.prompt_with_help(s, y, w, "Tune clip to", help, ": ")
                     }
+                    PromptKind::Scale => {
+                        let now = self.project.scale.map_or("none".into(), Scale::name);
+                        let help = "(A minor, F# dorian, off; fit: move the track's notes into it)";
+                        self.prompt_with_help(s, y, w, &format!("Scale [{now}]"), help, ": ")
+                    }
                     PromptKind::Slice => {
                         format!("Slice into equal parts (2-{}), or t [sensitivity 0-100]: ", crate::slice::MAX_SLICES)
                     }
@@ -9763,29 +9982,55 @@ impl App {
         let Some(t) = self.project.tracks.get(self.track) else { return };
         s.put(2, 1, &format!("Sounds, for track {} ({})", self.track + 1, t.name), self.style(Role::Title));
         let about = match self.sounds_dir() {
-            Some(d) => format!("From {}. The track keeps its notes, volume and pan.", crate::fsutil::shown(&d)),
+            Some(d) => {
+                format!("The track keeps its notes, volume and pan. Yours are in {}", crate::fsutil::shown(&d))
+            }
             None => "The track keeps its notes, volume and pan.".to_string(),
         };
         s.put(2, 2, &about, dim);
-        let mut entries = vec![
-            (format!("Save the sound of {}...", t.name), false),
-            ("Load a sound from another file...".to_string(), false),
+        // Each row: what it says, and the entry it is (headings are none).
+        let mut rows = vec![
+            (format!("  Save the sound of {}...", t.name), Some(0)),
+            ("  Load a sound from another file...".to_string(), Some(1)),
         ];
-        entries.extend(p.sounds.iter().map(|e| {
+        let mut group = "";
+        for (i, e) in p.sounds.iter().enumerate().map(|(i, e)| (SOUND_ROWS + i, e)) {
+            if e.group() != group {
+                group = e.group();
+                rows.push((group.to_string(), None));
+            }
             let kind = match e.instrument.as_deref() {
-                Some(i) => match InstrumentKind::from_id(i) {
-                    Some(k) => k.label().to_string(),
-                    None => i.to_string(),
-                },
-                None => "not a sound".to_string(),
+                Some(i) => InstrumentKind::from_id(i).map_or(i, |k| k.label()),
+                None => "not a sound",
             };
-            (format!("{}  ({kind})", e.name), false)
-        }));
-        self.draw_list(s, &entries, p.cursor);
+            let mark = if p.loaded == Some(i) { '●' } else { ' ' };
+            rows.push((format!("{mark} {:<18} {kind}", e.name), Some(i)));
+        }
+        let visible = usize::from(s.height().saturating_sub(7)).max(1);
+        let at = rows.iter().position(|r| r.1 == Some(p.cursor)).unwrap_or(0);
+        // With what comes next in view, and the heading above.
+        let first = at.saturating_sub(visible / 2).min(rows.len().saturating_sub(visible));
+        for (y, (line, item)) in rows.iter().skip(first).take(visible).enumerate() {
+            let y = 4 + y as u16;
+            let role = match item {
+                None => Role::Title,
+                Some(i) if *i == p.cursor => Role::ListCursor,
+                Some(_) => Role::Text,
+            };
+            let n = s.put(2, y, line, self.style(role));
+            if let Some(i) = item {
+                self.hit(2, y, n, Target::Item(*i));
+            }
+        }
+        if let Some(msg) = self.status_text() {
+            s.put(2, s.height().saturating_sub(3), msg, self.style(Role::Message));
+        }
         let hint = format!(
-            "{} choose  {} use  Esc close",
+            "{} choose  {} group  {} use  {} play  Esc close",
             self.keys.labels(&[Action::Up, Action::Down]),
-            self.k(Action::Enter)
+            self.keys.labels(&[Action::Left, Action::Right]),
+            self.k(Action::Enter),
+            self.k(Action::Play)
         );
         s.put(2, s.height().saturating_sub(2), &hint, dim);
     }
@@ -10085,6 +10330,20 @@ impl App {
     }
 }
 
+/// `s` with the next chord shape of [`CHORDS`] on its lowest note, which in
+/// `scale` is the next whose notes are all in it. A note outside it has no
+/// place in it to build a chord on, and takes the shapes it does without.
+fn next_chord(s: Step, scale: Option<Scale>) -> Step {
+    let scale = scale.filter(|k| k.contains(s.note));
+    let listed = |&i: &usize| match scale {
+        Some(k) => CHORDS[i].1.iter().all(|&iv| k.contains(s.note.saturating_add(iv))),
+        None => CHORDS[i].2,
+    };
+    let here = CHORDS.iter().position(|c| c.1 == s.chord && (scale.is_some() || c.2));
+    let next = here.and_then(|i| (1..CHORDS.len()).map(|d| (i + d) % CHORDS.len()).find(listed)).unwrap_or(0);
+    Step { chord: CHORDS[next].1, ..s }.sanitized()
+}
+
 /// A step for the status line: its notes and velocity.
 fn step_label(s: &Step, kind: InstrumentKind) -> String {
     if kind.is_drum() {
@@ -10099,11 +10358,13 @@ fn reduction_text(db: f32) -> String {
     if db >= 0.05 { format!("GR {:4.1} dB", -db) } else { "GR  0.0 dB".to_string() }
 }
 
-fn step_summary(s: &Step) -> String {
+/// A step for the panel's title; with a scale set (`scaled`), its chords are
+/// named too.
+fn step_summary(s: &Step, scaled: bool) -> String {
     let mut t = note_name(s.note);
     if s.note_count() > 1 {
-        match CHORDS.iter().find(|(_, c)| *c == s.chord) {
-            Some((name, _)) => t += name,
+        match CHORDS.iter().find(|c| c.1 == s.chord && (scaled || c.2)) {
+            Some((name, ..)) => t += name,
             None => {
                 for n in s.notes().skip(1) {
                     t += "+";
@@ -10843,6 +11104,10 @@ pub unsafe fn run(
                         app.handle_key(k);
                         stale = true;
                     }
+                    Event::Repeat(k) => {
+                        app.repeat_key(k);
+                        stale = true;
+                    }
                     Event::Paste { text, cut } => {
                         app.paste(&text, cut);
                         stale = true;
@@ -11091,7 +11356,7 @@ fn ask_recovery(
                 break;
             }
             match ev {
-                Event::Key(k) => {
+                Event::Key(k) | Event::Repeat(k) => {
                     if let Some(answer) = recovery_answer(k, small) {
                         return Ok(answer);
                     }
@@ -12393,7 +12658,10 @@ mod tests {
         a.track = 0;
         keys(&mut a, &[Key::Char('c')]);
         assert_eq!(a.project.tracks[0].steps[0][0].unwrap().chord, [0; MAX_CHORD - 1]);
-        assert_eq!(step_summary(&Step { chord: [3, 7, 0], offset: -2, ..Step::new(57, 90, 1) }), "A3min v90 len1 -2t");
+        assert_eq!(
+            step_summary(&Step { chord: [3, 7, 0], offset: -2, ..Step::new(57, 90, 1) }, false),
+            "A3min v90 len1 -2t"
+        );
     }
 
     #[test]
@@ -14595,6 +14863,374 @@ mod tests {
         assert_eq!((notes(&a, 3), notes(&a, 4)), (Some(vec![60]), Some(vec![60, 64])));
     }
 
+    /// An editor with a synth holding `steps` from the first step on, and
+    /// the scale typed in.
+    fn in_scale(scale: &str, steps: &[&[u8]]) -> App {
+        let mut p = Project::starter();
+        for (i, notes) in steps.iter().enumerate() {
+            p.tracks[3].steps[0][i] = Some(Step::new(60, 100, 1).with_notes(notes));
+        }
+        let mut a = App::new(p, None, None, 48_000, "test".into());
+        a.track = 3;
+        if !scale.is_empty() {
+            type_scale(&mut a, scale);
+        }
+        a
+    }
+
+    fn type_scale(a: &mut App, text: &str) {
+        a.handle_key(Key::Char('h'));
+        assert_eq!(a.mode, Mode::Prompt(PromptKind::Scale, String::new()));
+        text.chars().for_each(|c| a.handle_key(Key::Char(c)));
+        a.handle_key(Key::Enter);
+        assert_eq!(a.mode, Mode::Normal);
+    }
+
+    fn notes_at(a: &App, step: usize) -> Vec<u8> {
+        a.project.tracks[a.track].steps[a.pattern][step].map_or(Vec::new(), |s| s.notes().collect())
+    }
+
+    #[test]
+    fn a_scale_is_set_and_taken_off_as_undo_steps() {
+        let mut a = in_scale("", &[&[60], &[61], &[63, 66]]);
+        type_scale(&mut a, "a MINOR");
+        let name = |a: &App| a.project.scale.map(Scale::name);
+        assert_eq!(name(&a).as_deref(), Some("A minor"));
+        let status = "Scale A minor: 3 notes of Synth's pattern A outside it (h, then fit, moves them)";
+        assert_eq!(a.status_text(), Some(status));
+        assert_eq!((a.undo.len(), a.dirty, notes_at(&a, 1)), (1, true, vec![61]));
+        type_scale(&mut a, "F# dorian");
+        type_scale(&mut a, "off");
+        assert_eq!((name(&a), a.status_text(), a.undo.len()), (None, Some("No scale"), 3));
+        a.undo();
+        assert_eq!((name(&a).as_deref(), a.status_text()), (Some("F# dorian"), Some("Undid scale")));
+        a.undo();
+        assert_eq!(name(&a).as_deref(), Some("A minor"));
+        a.redo();
+        assert_eq!(name(&a).as_deref(), Some("F# dorian"));
+        // The same again, nothing, or something wrong is no step.
+        type_scale(&mut a, "gbm dorian");
+        assert!(a.status_text().unwrap().starts_with("Not changed: give one scale"), "{:?}", a.status_text());
+        type_scale(&mut a, "gb dorian");
+        type_scale(&mut a, "");
+        a.dirty = false;
+        type_scale(&mut a, "A blues");
+        assert!(a.status_text().unwrap().starts_with("Not changed: blues is no key"), "{:?}", a.status_text());
+        assert_eq!((name(&a).as_deref(), a.undo.len(), a.redo.len(), a.dirty), (Some("F# dorian"), 2, 1, false));
+        // Any view has it, and the prompt says what is set.
+        for view in ['S', '\'', 'A'] {
+            keys(&mut a, &[Key::Char(view), Key::Char('h')]);
+            assert!(frame(&a).row_text(29).contains("Scale [F# dorian]"), "{view}: {}", frame(&a).row_text(29));
+            keys(&mut a, &[Key::Esc, Key::Char(view)]);
+        }
+    }
+
+    #[test]
+    fn the_pitch_keys_keep_to_the_scale() {
+        for roll in [false, true] {
+            let mut a = in_scale("C major", &[&[64], &[61], &[60, 64, 67], &[127]]);
+            if roll {
+                keys(&mut a, &[Key::Char('v')]);
+                assert!(a.roll_active());
+            }
+            keys(&mut a, &[Key::Char('.')]);
+            assert_eq!(notes_at(&a, 0), [65]);
+            keys(&mut a, &[Key::Char(','), Key::Char(','), Key::Char(',')]);
+            assert_eq!(notes_at(&a, 0), [60]);
+            assert_eq!(a.undo.len(), 2, "quick presses are one undo step, as ever");
+            keys(&mut a, &[Key::Char('>')]);
+            assert_eq!(notes_at(&a, 0), [72], "an octave is an octave");
+            keys(&mut a, &[Key::Right, Key::Char('>'), Key::Char('<'), Key::Char('.')]);
+            assert_eq!(notes_at(&a, 1), [62]);
+            keys(&mut a, &[Key::Right, Key::Char('.')]);
+            assert_eq!(notes_at(&a, 2), [62, 65, 69], "C major to D minor");
+            keys(&mut a, &[Key::Right, Key::Char('.')]);
+            assert_eq!(notes_at(&a, 3), [127]);
+            // An empty step: what the next one placed will be.
+            if !roll {
+                keys(&mut a, &[Key::Right, Key::Char(','), Key::Enter]);
+                assert_eq!(notes_at(&a, 4), [125]);
+            }
+        }
+        let mut a = in_scale("", &[&[64], &[60, 64, 67]]);
+        keys(&mut a, &[Key::Char('.'), Key::Char('.'), Key::Right, Key::Char('.')]);
+        assert_eq!((notes_at(&a, 0), notes_at(&a, 1)), (vec![66], vec![61, 65, 68]), "semitones without one");
+    }
+
+    #[test]
+    fn a_scale_leaves_drums_and_kits_alone() {
+        let mut a = in_scale("C major", &[]);
+        let place = crate::slice::placements(&[0, 100], 200);
+        a.project.tracks.push(TrackData {
+            zones: place.iter().map(|&place| ZoneData { place, path: "a.wav".into() }).collect(),
+            ..TrackData::new(InstrumentKind::Sampler)
+        });
+        a.brushes.push(Step::new(36, 100, 1));
+        let off = a.style(Role::OffScale);
+        for track in [0, 4] {
+            (a.track, a.step) = (track, 0);
+            keys(&mut a, &[Key::Enter]);
+            let note = notes_at(&a, 0)[0];
+            keys(&mut a, &[Key::Char('.')]);
+            assert_eq!(notes_at(&a, 0), [note + 1], "track {track}");
+            type_scale(&mut a, "fit");
+            assert_eq!(notes_at(&a, 0), [note + 1]);
+            assert!(a.status_text().unwrap().contains("plays no pitches"), "{:?}", a.status_text());
+            a.step = 1;
+            assert_ne!(frame(&a).style_at(LEFT, 2 + track as u16), off);
+        }
+        // The slices' roll is as it was, too.
+        keys(&mut a, &[Key::Char('v')]);
+        assert!(a.roll_active() && (2..20).all(|y| !frame(&a).row_text(y).contains('•')));
+        // Chords there are the plain cycle.
+        a.step = 0;
+        keys(&mut a, &[Key::Char('c'), Key::Char('c'), Key::Char('c')]);
+        assert_eq!(notes_at(&a, 0), [37, 41, 44, 47]);
+    }
+
+    #[test]
+    fn the_chord_key_builds_the_scale_s_chords() {
+        let cycle = |scale: &str, note: u8| -> Vec<String> {
+            let mut a = in_scale(scale, &[&[note]]);
+            let mut names = Vec::new();
+            loop {
+                keys(&mut a, &[Key::Char('c')]);
+                let s = a.project.tracks[3].steps[0][0].unwrap();
+                assert_eq!(s.note, note);
+                if s.note_count() == 1 || names.len() > CHORDS.len() {
+                    return names;
+                }
+                let summary = step_summary(&s, !scale.is_empty());
+                names.push(summary.split(' ').next().unwrap()[note_name(note).len()..].to_string());
+            }
+        };
+        let plain = ["maj", "min", "7", "m7", "maj7", "sus4"];
+        assert_eq!(cycle("", 60), plain);
+        assert_eq!(cycle("C major", 60), ["maj", "maj7", "sus4"]);
+        assert_eq!(cycle("C major", 62), ["min", "m7", "sus4"]);
+        assert_eq!(cycle("C major", 65), ["maj", "maj7"]);
+        assert_eq!(cycle("C major", 67), ["maj", "7", "sus4"]);
+        assert_eq!(cycle("C major", 71), ["dim", "m7b5"], "the seventh degree has chords of its own");
+        assert_eq!(cycle("A harmonic", 69), ["min", "mMaj7", "sus4"]);
+        assert_eq!(cycle("A harmonic", 68), ["dim", "aug", "dim7"]);
+        assert_eq!(cycle("C major", 61), plain, "on a note outside it, as without a scale");
+        // Every note of a seven-note scale has a chord.
+        for scale in ["C major", "C minor", "C harmonic", "C dorian", "C mixolydian"] {
+            let k = Scale::parse(scale).unwrap().unwrap();
+            for note in (60..72).filter(|&n| k.contains(n)) {
+                assert!(cycle(scale, note).len() >= 2, "{scale} {note}");
+            }
+        }
+        // A note a pentatonic has no chord on stays one, and says so.
+        assert_eq!(cycle("C pentatonic", 64), [""; 0]);
+        let mut a = in_scale("C pentatonic", &[&[64]]);
+        keys(&mut a, &[Key::Char('c')]);
+        assert_eq!(a.status_text(), Some("C pentatonic has no chord on E4"));
+        // From a chord partly outside, on to the next one inside.
+        let mut a = in_scale("C major", &[&[60, 64, 67, 70]]);
+        keys(&mut a, &[Key::Char('c')]);
+        assert_eq!(notes_at(&a, 0), [60, 64, 67, 71]);
+    }
+
+    #[test]
+    fn notes_outside_the_scale_move_into_it_as_one_undo_step() {
+        let steps: [&[u8]; 4] = [&[61], &[60, 64, 70], &[62], &[66]];
+        let mut a = in_scale("", &steps);
+        a.edit(Edit::SetPatternLength { pattern: 0, len: 3 });
+        a.edit(Edit::SetStep { track: 0, pattern: 0, step: 0, value: Some(Step::new(61, 100, 1)) });
+        let before = a.project.clone();
+        let undone = a.undo.len();
+        type_scale(&mut a, "fit");
+        assert!(a.status_text().unwrap().starts_with("Not changed: no scale"));
+        type_scale(&mut a, "C major fit");
+        assert_eq!(a.status_text(), Some("Scale C major: moved 2 notes of Synth's pattern A into it"));
+        let now = |a: &App| (0..4).map(|i| notes_at(a, i)).collect::<Vec<_>>();
+        assert_eq!(now(&a), [vec![60], vec![60, 64, 69], vec![62], vec![66]], "not past the pattern's end");
+        assert_eq!(a.project.tracks[0].steps, before.tracks[0].steps, "nor on another track");
+        assert_eq!(a.undo.len(), undone + 1, "with the scale");
+        let after = a.project.clone();
+        a.undo();
+        assert_eq!((&a.project, a.status_text()), (&before, Some("Undid notes into the scale")));
+        a.redo();
+        assert_eq!(a.project, after);
+        // Into the scale there is.
+        type_scale(&mut a, "B major");
+        assert!(a.status_text().unwrap().contains("4 notes of Synth's pattern A outside"), "{:?}", a.status_text());
+        type_scale(&mut a, "FIT");
+        assert_eq!(now(&a), [vec![59], vec![59, 64, 68], vec![61], vec![66]]);
+        let steps = a.undo.len();
+        type_scale(&mut a, "fit");
+        assert_eq!(a.status_text(), Some("Scale B major: moved 0 notes of Synth's pattern A into it"));
+        assert_eq!(a.undo.len(), steps);
+    }
+
+    #[test]
+    fn the_roll_and_the_grid_mark_what_is_outside_the_scale() {
+        let steps: [&[u8]; 4] = [&[60], &[61], &[60, 63], &[62]];
+        let plain = frame(&in_scale("", &steps));
+        let mut a = in_scale("C major", &steps);
+        a.step = 3;
+        for theme in theme_mod::BUILT_IN {
+            a.theme = Theme::built_in(theme).unwrap();
+            let s = frame(&a);
+            let at = |i: u16| s.style_at(LEFT + i * CELL, 5);
+            assert_eq!((at(0), at(1), at(2)), (a.style(Role::Note), a.style(Role::OffScale), a.style(Role::OffScale)));
+        }
+        assert_eq!(plain.style_at(LEFT + CELL, 5), Theme::default().get(Role::Note));
+        a.theme = Theme::default();
+        a.project.tracks[3].mute = true;
+        assert_eq!(frame(&a).style_at(LEFT + CELL, 5), a.style(Role::OffScale), "readable on a muted track");
+
+        keys(&mut a, &[Key::Home, Key::Char('v')]);
+        a.roll_note = 61;
+        let s = frame(&a);
+        let row = |name: &str| (2..20).find(|&y| s.row_text(y).trim_start().starts_with(name)).unwrap();
+        for (name, marked) in [("C4 ", false), ("C4•", true), ("C#4", false), ("D4•", true)] {
+            let there = (2..20).any(|y| s.row_text(y).trim_start().starts_with(name));
+            assert_eq!(there, marked || name == "C#4", "{name}");
+        }
+        assert!(s.row_text(row("C#4")).contains("□□□") && !s.row_text(row("C#4")).contains('•'));
+        assert!(s.row_text(row("C4•")).contains("■■■"));
+        assert_eq!(s.style_at(LEFT + CELL, row("C#4")), a.style(Role::OffScale));
+        assert_eq!(s.style_at(LEFT - 2, row("D4•")), a.style(Role::InScale));
+        let empty = |name: &str| s.style_at(LEFT + 5 * CELL, row(name)).fg;
+        assert_eq!((empty("C#4"), empty("D4•")), (a.style(Role::BlackKey).fg, a.style(Role::Dim).fg));
+        // The row under the cursor has its mark, and in E major the black
+        // keys' rows are the ones to see.
+        a.roll_note = 64;
+        type_scale(&mut a, "E major");
+        let s = frame(&a);
+        let row = |name: &str| (2..20).find(|&y| s.row_text(y).trim_start().starts_with(name)).unwrap();
+        assert_eq!(s.style_at(LEFT - 4, row("E4•")), a.style(Role::PitchCursor));
+        let empty = |name: &str| s.style_at(LEFT + 5 * CELL, row(name)).fg;
+        assert_eq!((empty("F#4•"), empty("F4")), (a.style(Role::Dim).fg, a.style(Role::BlackKey).fg));
+    }
+
+    #[test]
+    fn the_header_shows_the_scale_where_it_fits() {
+        let mut a = in_scale("F# minor-pentatonic", &[]);
+        a.dirty = true;
+        a.step_entry = true;
+        let top = |a: &App, w: u16| {
+            let mut s = Screen::new(w, MIN_H);
+            a.draw(&mut s);
+            s.row_text(0)
+        };
+        for w in [MIN_W, 80, 100, 120, 160] {
+            let line = top(&a, w);
+            assert_eq!(line.contains("F# minor-pentatonic"), w >= 100, "{w}: {line}");
+            assert!(line.contains("REC") && line.contains('*'), "{w}: {line}");
+        }
+        assert!(top(&a, 160).contains(" in 4/4  F# minor"), "{}", top(&a, 160));
+        // A click on it asks for another.
+        let hit = a.hits.borrow().iter().find(|h| h.target == Target::Scale).copied().unwrap();
+        a.handle_mouse(Mouse { kind: MouseKind::Press(Button::Left), x: hit.x + 1, y: 0 });
+        assert_eq!(a.mode, Mode::Prompt(PromptKind::Scale, String::new()));
+        keys(&mut a, &[Key::Esc]);
+        type_scale(&mut a, "off");
+        a.step_entry = false;
+        let without = top(&a, 100);
+        assert!(without.contains("swing 50%") && !a.hits.borrow().iter().any(|h| h.target == Target::Scale));
+    }
+
+    #[test]
+    fn notes_from_a_keyboard_are_written_as_played_whatever_the_scale() {
+        let mut a = in_scale("C major", &[]);
+        a.step = 0;
+        keys(&mut a, &[Key::Char('R')]);
+        for n in [61, 66] {
+            a.midi_message(note_on(n, 90));
+        }
+        for n in [61, 66] {
+            a.midi_message(note_off(n));
+        }
+        assert_eq!(notes_at(&a, 0), [61, 66]);
+    }
+
+    /// Taps the tempo at these milliseconds from now.
+    fn tap_at(a: &mut App, start: Instant, times: &[u64]) {
+        for &ms in times {
+            a.tap_tempo(start + Duration::from_millis(ms));
+        }
+    }
+
+    #[test]
+    fn taps_set_the_tempo_as_one_undo_step() {
+        let (tx, mut rx) = spsc::channel(256);
+        let link = EngineLink::new(tx, Arc::new(Shared::default()));
+        let mut a = App::new(Project::starter(), None, Some(link), 48_000, "test".into());
+        let start = Instant::now();
+        tap_at(&mut a, start, &[0, 600]);
+        assert_eq!((a.project.tempo, a.undo.len(), a.dirty), (120.0, 0, false));
+        assert_eq!(a.status_text(), Some("Tap 2: go on with the beat, tap 3 sets the tempo"));
+        tap_at(&mut a, start, &[1200]);
+        assert_eq!(a.project.tempo, 100.0);
+        // Slower than quick nudges of a value join, and still one step.
+        tap_at(&mut a, start, &[2500, 3800, 5100, 6400]);
+        assert_eq!((a.project.tempo, a.undo.len()), (46.0, 1));
+        assert_eq!(a.status_text(), Some("Tempo 46 BPM from 7 taps"));
+        let sent = std::iter::from_fn(|| rx.pop())
+            .filter_map(|c| if let Command::Edit(Edit::SetTempo(bpm)) = c { Some(bpm) } else { None });
+        assert_eq!(sent.last(), Some(46.0), "the engine plays at it");
+        a.undo();
+        assert_eq!(a.project.tempo, 120.0);
+        a.redo();
+        assert_eq!(a.project.tempo, 46.0);
+        // After an undo or another edit, the run goes on in a new step.
+        tap_at(&mut a, start, &[7000, 7600, 8200, 8800, 9400]);
+        assert_eq!(a.undo.len(), 2);
+        a.edit(Edit::SetSwing(60.0));
+        tap_at(&mut a, start, &[9800, 10_200, 10_600, 11_000, 11_400, 11_800]);
+        assert_eq!((a.project.tempo, a.undo.len()), (150.0, 4));
+        // So does a run after a pause.
+        tap_at(&mut a, start, &[20_000, 20_500]);
+        assert_eq!(a.project.tempo, 150.0);
+        tap_at(&mut a, start, &[21_000]);
+        assert_eq!((a.project.tempo, a.undo.len()), (120.0, 5));
+        // As fast as it goes, and no step where nothing changes.
+        tap_at(&mut a, start, &[30_000, 30_120, 30_240]);
+        assert_eq!(a.project.tempo, crate::engine::MAX_TEMPO);
+        assert_eq!(a.status_text(), Some("Tempo 300 BPM from 3 taps"));
+        let steps = a.undo.len();
+        tap_at(&mut a, start, &[40_000, 40_200, 40_400, 40_600]);
+        assert_eq!(a.undo.len(), steps);
+    }
+
+    #[test]
+    fn a_held_tap_key_sets_no_tempo() {
+        let mut a = app();
+        let (tempo, start) = (a.project.tempo, Instant::now());
+        tap_at(&mut a, start, &[0, 500, 533, 566, 600]);
+        assert_eq!((a.project.tempo, a.undo.len()), (tempo, 0));
+        // Two taps, the second held: what its first repeat set goes again.
+        tap_at(&mut a, start, &[10_000, 10_700, 11_200]);
+        assert_ne!(a.project.tempo, tempo);
+        tap_at(&mut a, start, &[11_233]);
+        assert_eq!((a.project.tempo, a.undo.len()), (tempo, 0));
+        // Where the terminal tells, a repeat is not even looked at.
+        let mut a = app();
+        let tempo = a.project.tempo;
+        keys(&mut a, &[Key::Char('j')]);
+        let count = a.taps.count();
+        a.repeat_key(Key::Char('j'));
+        assert_eq!((count, a.taps.count()), (1, 1));
+        // Other keys repeat, and so does a j that is text.
+        a.repeat_key(Key::Char('T'));
+        assert_eq!(a.project.tempo, tempo + 1.0);
+        keys(&mut a, &[Key::Char('h')]);
+        a.repeat_key(Key::Char('j'));
+        assert_eq!(a.mode, Mode::Prompt(PromptKind::Scale, "j".into()));
+    }
+
+    #[test]
+    fn taps_leave_a_song_s_tempo_points() {
+        let mut a = app();
+        a.edit(Edit::SetTempoPoint { index: 1, bpm: Some(90.0) });
+        tap_at(&mut a, Instant::now(), &[0, 400, 800]);
+        assert_eq!((a.project.tempo, a.project.tempo_points[1]), (150.0, Some(90.0)));
+        assert_eq!(a.status_text(), Some("Tempo 150 BPM from 3 taps; the song's tempo points stay as they are"));
+    }
+
     #[test]
     fn a_prompt_edits_at_its_cursor() {
         let mut a = app();
@@ -15500,7 +16136,7 @@ mod tests {
         a.edit(Edit::SetSlot { chain: ChainId::Track(bass as u8), slot: 1, kind: Some(EffectKind::Chorus) });
         a.edit(Edit::SetParam { track: bass as u8, index: 3, value: 1.0 });
         // The list's first row saves under the track's name, or another.
-        keys(&mut a, &[Key::Char('$'), Key::Enter]);
+        keys(&mut a, &[Key::Char('$'), Key::Home, Key::Enter]);
         let name = sounds::file_name(&a.project.tracks[bass].name);
         assert_eq!(a.mode, Mode::Prompt(PromptKind::SaveSound, name));
         a.mode = Mode::Prompt(PromptKind::SaveSound, "Fat bass".into());
@@ -15520,7 +16156,9 @@ mod tests {
         keys(&mut a, &[Key::Char('$')]);
         let mut s = Screen::new(120, 30);
         a.draw(&mut s);
-        assert!(s.row_text(6).contains("Fat bass  (Synth)"), "{}", s.row_text(6));
+        // The user's own come first, under a heading.
+        assert_eq!(s.row_text(6).trim(), "Yours");
+        assert_eq!(s.row_text(7).split_whitespace().collect::<Vec<_>>(), ["Fat", "bass", "Synth"]);
         keys(&mut a, &[Key::Enter]);
         assert!(a.status_text().unwrap().starts_with("Loaded Fat bass onto track"), "{:?}", a.status_text());
         let (t, b, old) = (&a.project.tracks[kick], &a.project.tracks[bass], &before.tracks[kick]);
@@ -15534,6 +16172,184 @@ mod tests {
         a.redo();
         assert_eq!(a.project, after);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The list's sounds and headings, as it is drawn at 24 rows with the
+    /// cursor on each in turn.
+    fn listed(a: &mut App) -> Vec<String> {
+        let mut seen: Vec<String> = Vec::new();
+        keys(a, &[Key::Home]);
+        loop {
+            let mut s = Screen::new(100, 24);
+            a.draw(&mut s);
+            let rows: Vec<String> = (6..21).map(|y| s.row_text(y).trim().to_string()).collect();
+            for r in rows.into_iter().filter(|r| !r.is_empty()) {
+                if !seen.contains(&r) {
+                    seen.push(r);
+                }
+            }
+            let Mode::Sounds(p) = &a.mode else { panic!("{:?}", a.mode) };
+            let at = p.cursor;
+            keys(a, &[Key::Down]);
+            if matches!(&a.mode, Mode::Sounds(p) if p.cursor == at) {
+                return seen;
+            }
+        }
+    }
+
+    #[test]
+    fn the_list_groups_the_sounds_the_users_first() {
+        let (mut a, dir) = sounds_app("groups");
+        a.save_sound(&dir.join("sounds").join("Mine.tvs"));
+        keys(&mut a, &[Key::Char('$')]);
+        let mut want = vec!["Yours".to_string(), "Mine".to_string()];
+        let mut group = "";
+        for f in sounds::FACTORY {
+            if f.group != group {
+                group = f.group;
+                want.push(group.to_string());
+            }
+            want.push(f.name.to_string());
+        }
+        let shown = listed(&mut a);
+        assert_eq!(shown.len(), want.len(), "{shown:?}");
+        for (row, want) in shown.iter().zip(&want) {
+            assert!(row.starts_with(want.as_str()), "{row} for {want}");
+        }
+        // Left and right go from group to group, by its first sound.
+        let on = |a: &App| match &a.mode {
+            Mode::Sounds(p) => p.cursor.checked_sub(SOUND_ROWS).map(|i| p.sounds[i].name.clone()),
+            m => panic!("{m:?}"),
+        };
+        keys(&mut a, &[Key::Home, Key::Right]);
+        assert_eq!(on(&a).as_deref(), Some("Mine"));
+        keys(&mut a, &[Key::Right, Key::Down]);
+        assert_eq!(on(&a).as_deref(), Some(sounds::FACTORY[1].name));
+        keys(&mut a, &[Key::Left]);
+        assert_eq!(on(&a).as_deref(), Some(sounds::FACTORY[0].name));
+        keys(&mut a, &[Key::Left, Key::Left, Key::Left]);
+        assert_eq!(on(&a), None);
+        keys(&mut a, &[Key::End, Key::Right]);
+        assert_eq!(on(&a).as_deref(), sounds::FACTORY.last().map(|f| f.name));
+        // A click loads the row under it; a heading is not one.
+        keys(&mut a, &[Key::Home]);
+        let mut s = Screen::new(100, 24);
+        a.draw(&mut s);
+        let before = a.project.clone();
+        let press = |a: &mut App, y| a.handle_mouse(Mouse { kind: MouseKind::Press(Button::Left), x: 4, y });
+        press(&mut a, 8);
+        assert_eq!(a.project, before, "a heading");
+        press(&mut a, 9);
+        let loaded = format!("Loaded {} onto", sounds::FACTORY[0].name);
+        assert!(a.status_text().unwrap().starts_with(&loaded), "{:?}", a.status_text());
+        // Without the user's folder TINVO's are still there, and why it could
+        // not be read.
+        std::fs::remove_dir_all(dir.join("sounds")).unwrap();
+        std::fs::write(dir.join("sounds"), "a file").unwrap();
+        keys(&mut a, &[Key::Esc, Key::Char('$')]);
+        assert!(a.status_text().unwrap().starts_with("Cannot list your sounds"), "{:?}", a.status_text());
+        assert_eq!(listed(&mut a).len(), want.len() - 2);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn tinvos_sounds_are_tried_one_after_another() {
+        let (mut a, dir) = sounds_app("try");
+        let (tx, mut rx) = spsc::channel(4096);
+        a.reconnect(EngineLink::new(tx, Arc::new(Shared::new())), 48_000, "t".into());
+        let t = a.project.tracks.iter().position(|t| t.kind == InstrumentKind::Synth).unwrap();
+        a.track = t;
+        a.edit(Edit::SetGain { track: t as u8, db: -5.0 });
+        a.edit(Edit::SetPan { track: t as u8, pan: 0.25 });
+        let cutoff = InstrumentKind::Synth.params().iter().position(|p| p.id == "cutoff").unwrap();
+        let cutoff = LaneTarget::Track(2 + cutoff as u8);
+        a.edit(Edit::SetLane { track: t as u8, lane: 0, target: Some(cutoff), ramp: false });
+        a.project.tracks[t].name = "Synth".into();
+        let before = a.project.clone();
+        let steps = a.undo.len();
+        // The first two, both on the synth: the list stays, says which one
+        // plays, and plays the track's first notes with it.
+        while rx.pop().is_some() {}
+        keys(&mut a, &[Key::Char('$'), Key::Enter]);
+        let first = &sounds::FACTORY[0];
+        assert_eq!(a.project.tracks[t].name, first.name);
+        let heard = std::iter::from_fn(|| rx.pop()).filter_map(|c| match c {
+            Command::Audition { track, step, .. } => Some((usize::from(track), step.note)),
+            _ => None,
+        });
+        let note = a.project.tracks[t].steps[0].iter().flatten().next().unwrap().note;
+        assert_eq!(heard.collect::<Vec<_>>(), [(t, note)]);
+        let mut s = Screen::new(100, 24);
+        a.draw(&mut s);
+        let marked = |s: &Screen| (4..20).find(|&y| s.row_text(y).contains('●')).map(|y| s.row_text(y));
+        assert!(marked(&s).unwrap().contains(first.name), "{:?}", marked(&s));
+        assert!(s.row_text(21).contains(&format!("Loaded {} onto track", first.name)), "{}", s.row_text(21));
+        keys(&mut a, &[Key::Down, Key::Enter, Key::Esc]);
+        assert_eq!(a.mode, Mode::Normal);
+        let second = &sounds::FACTORY[1];
+        let sound = second.load().unwrap();
+        let (now, was) = (&a.project.tracks[t], &before.tracks[t]);
+        assert_eq!((&now.params, &now.chain, now.kind), (&sound.tracks[0].params, &sound.tracks[0].chain, was.kind));
+        assert_eq!((&now.steps, now.gain_db, now.pan, &now.lanes), (&was.steps, was.gain_db, was.pan, &was.lanes));
+        // It has the second one's name, not the first's: neither was its own.
+        assert_eq!(now.name, second.name);
+        // Each is one undo step.
+        assert_eq!(a.undo.len(), steps + 2);
+        let after = a.project.clone();
+        a.undo();
+        assert_eq!(a.project.tracks[t].name, first.name);
+        a.undo();
+        assert_eq!(a.project, before);
+        a.redo();
+        a.redo();
+        assert_eq!(a.project, after);
+        // The list opens where it was left, and a name the user gave stays.
+        a.project.tracks[t].name = "Low end".into();
+        keys(&mut a, &[Key::Char('$')]);
+        assert!(matches!(&a.mode, Mode::Sounds(p) if p.cursor == SOUND_ROWS + 1 && p.loaded.is_none()));
+        keys(&mut a, &[Key::Down, Key::Enter]);
+        assert_eq!(a.project.tracks[t].name, "Low end");
+        // Even where it is the name of the sound last loaded.
+        a.project.tracks[t].name = sounds::FACTORY[3].name.into();
+        keys(&mut a, &[Key::Down, Key::Enter, Key::Up, Key::Enter]);
+        assert_eq!(a.project.tracks[t].name, sounds::FACTORY[3].name);
+        // Play works from the list, and a sound loaded then is not played on
+        // top.
+        keys(&mut a, &[Key::Char(' ')]);
+        assert!(a.playing && matches!(a.mode, Mode::Sounds(_)));
+        while rx.pop().is_some() {}
+        keys(&mut a, &[Key::Down, Key::Enter]);
+        assert!(!std::iter::from_fn(|| rx.pop()).any(|c| matches!(c, Command::Audition { .. })));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn tinvos_sounds_are_refused_where_a_file_would_be() {
+        let mut a = app();
+        keys(&mut a, &[Key::Char('a'), Key::Char('0')]);
+        let before = a.project.clone();
+        keys(&mut a, &[Key::Char('$'), Key::Enter]);
+        assert!(a.status_text().unwrap().starts_with("Not loaded"), "{:?}", a.status_text());
+        assert!(matches!(&a.mode, Mode::Sounds(p) if p.loaded.is_none()));
+        assert_eq!(a.project, before);
+    }
+
+    #[test]
+    fn a_drum_put_on_a_new_synth_track_gets_its_steps_at_its_own_pitch() {
+        let mut a = app();
+        let kick = sounds::FACTORY.iter().find(|f| f.group == "Kicks").unwrap();
+        let bass = sounds::FACTORY.iter().find(|f| f.group == "Bass").unwrap();
+        keys(&mut a, &[Key::Char('a'), Key::Char('1')]);
+        let t = a.track;
+        let load = |a: &mut App, f| assert!(a.put_sound(&sounds::Source::Factory(f), usize::MAX));
+        load(&mut a, kick);
+        assert_eq!(a.brushes[t].note, InstrumentKind::Kick.default_note());
+        load(&mut a, bass);
+        assert_eq!(a.brushes[t].note, InstrumentKind::Synth.default_note());
+        // A note the user chose stays.
+        a.brushes[t].note = 41;
+        load(&mut a, kick);
+        assert_eq!(a.brushes[t].note, 41);
     }
 
     #[test]

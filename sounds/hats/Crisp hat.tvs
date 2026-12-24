@@ -1,0 +1,10 @@
+tinvo 23
+
+track hat
+name Crisp hat
+param tune 2
+param decay 0.05
+param tone 8500
+param hp_freq 1000
+param comp_makeup 8
+end

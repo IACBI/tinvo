@@ -1,0 +1,12 @@
+tinvo 23
+
+track snare
+name Tight snare
+param tune 2
+param tone_decay 0.09
+param noise_decay 0.16
+param snappy 0.65
+param hp_freq 120
+param comp_makeup 3
+param drive 5
+end

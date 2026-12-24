@@ -1,0 +1,10 @@
+tinvo 23
+
+track clap
+name Dry clap
+param tone 1300
+param decay 0.18
+param spread 0.009
+param hp_freq 300
+param comp_makeup 6
+end

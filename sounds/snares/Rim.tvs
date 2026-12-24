@@ -1,0 +1,14 @@
+tinvo 23
+
+track snare
+name Rim
+param tune 11
+param tone_decay 0.05
+param noise_decay 0.03
+param snappy 0.15
+param hp_freq 250
+param eq_mid_freq 1700
+param eq_mid_gain 5
+param comp_makeup 3
+param drive 4
+end

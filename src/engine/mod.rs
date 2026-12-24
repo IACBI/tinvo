@@ -550,7 +550,7 @@ impl Step {
     }
 
     /// Replaces the notes (non-empty, any order) keeping the other fields.
-    fn with_notes(self, notes: &[u8]) -> Self {
+    pub fn with_notes(self, notes: &[u8]) -> Self {
         let root = notes.iter().copied().min().unwrap_or(self.note);
         let mut chord = [0u8; MAX_CHORD - 1];
         let mut k = 0;

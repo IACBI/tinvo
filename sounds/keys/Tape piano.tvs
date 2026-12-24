@@ -1,0 +1,29 @@
+tinvo 23
+
+track synth
+name Tape piano
+param osc1_wave 2
+param osc2_wave 1
+param osc2_fine 0
+param osc_mix 0.22
+param pulse_width 0.5
+param cutoff 900
+param resonance 0.05
+param env_amount 1.6
+param vel_cutoff 1.5
+param flt_attack 0.001
+param flt_decay 0.9
+param flt_sustain 0.1
+param flt_release 0.3
+param amp_attack 0.003
+param amp_decay 2.4
+param amp_sustain 0.1
+param amp_release 0.3
+param lfo_rate 1.1
+param lfo_pitch 0.04
+param lfo_wave 1
+param hp_freq 90
+param drive 6
+param eq_high_freq 5000
+param eq_high_gain -4
+end

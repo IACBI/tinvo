@@ -1,0 +1,26 @@
+tinvo 23
+
+track synth
+name Long riser
+param osc1_wave 0
+param osc2_wave 0
+param osc2_fine 0
+param osc_mix 0.5
+param osc2_semi 7
+param unison 3
+param detune 30
+param noise 0.5
+param cutoff 150
+param resonance 0.35
+param env_amount 6
+param flt_attack 4
+param flt_decay 1
+param flt_sustain 1
+param flt_release 0.3
+param amp_attack 3.5
+param amp_decay 1
+param amp_sustain 1
+param amp_release 0.25
+param hp_freq 120
+param send_reverb -12
+end
