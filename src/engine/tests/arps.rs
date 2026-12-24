@@ -489,8 +489,10 @@ fn every_way_a_key_ends_ends_its_arpeggio() {
     live.push(control(SUSTAIN, 0)).unwrap();
     run(&mut e, 48_000);
     assert_eq!(sent(&mut rx), [(25_000, vec![0x80, 60, 0])]);
-    // All Notes Off, All Sound Off, lost messages, MIDI out turned off.
-    let ends: [&dyn Fn(&mut Engine, &Mailbox<Message>); 5] = [
+    // All Notes Off, All Sound Off, lost messages, MIDI out turned off, and
+    // a track added, which lets go of every key.
+    type End<'a> = dyn Fn(&mut Engine, &Mailbox<Message>) + 'a;
+    let ends: [&End; 5] = [
         &|_, live| live.push(control(ALL_NOTES_OFF, 0)).unwrap(),
         &|_, live| live.push(control(ALL_SOUND_OFF, 0)).unwrap(),
         &|_, live| live.push(Message::Lost).unwrap(),

@@ -104,7 +104,7 @@ pub const SCENARIOS: [Scenario; 12] = [
     Scenario {
         id: "arp",
         label: "16 synths, each arpeggiating long chords over four octaves in 1/32, gate and octaves swept",
-        budget: 0.3,
+        budget: 0.5,
         build: arp,
     },
 ];

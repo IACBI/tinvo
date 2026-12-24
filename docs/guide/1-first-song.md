@@ -174,13 +174,8 @@ A track can also play its chords a note at a time. `f` turns the panel's page, a
 
 **Press:** `f` ×2 `Tab` `→` ×3
 
-<!-- screen 100x24 rows 15-24 -->
+<!-- screen 100x24 rows 20-24 -->
 ```text
-
-
-
-
-
 ── Keys · Synth · arpeggiator ────────────────────────────────────────── step 1: C3maj v100 len16 ──
  Volume            +0.0 dB   Pan                     C   Arp mode          up-down
  Arp rate             1/16   Arp octaves             1   Arp gate           50.0 %

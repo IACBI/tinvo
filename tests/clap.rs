@@ -2516,6 +2516,35 @@ fn an_instance_goes_only_where_it_fits() {
 }
 
 #[test]
+fn a_plugin_instrument_is_arpeggiated() {
+    use tinvo::arp::ap;
+    let dir = temp_dir("engine-arp");
+    let file = install(&dir, "arp");
+    let mut host = PluginHost::new();
+    let kind = InstrumentKind::Plugin(sine_ref());
+    let mode = tinvo::strip::first_arp_param(kind).unwrap() + ap::MODE;
+    let chord = Step { chord: [4, 7, 0], ..Step::new(60, 100, 5) };
+    let edits = [
+        Edit::AddTrack(kind),
+        Edit::SetParam { track: 0, index: mode as u8, value: 1.0 },
+        Edit::SetStep { track: 0, pattern: 0, step: 5, value: Some(chord) },
+    ];
+    let (mut e, mut rx) = plugin_engine(&edits);
+    let sine = create(&mut host, &file, SINE, Role::Instrument).unwrap();
+    let token = sine.token();
+    e.handle(EngineCommand::SetPlugin { track: 0, instance: Box::new(sine) });
+    e.handle(EngineCommand::Play);
+    let out = render(&mut e, 70_000, 64);
+    assert_eq!(first_sound(&out), Some(30_000));
+    e.handle(EngineCommand::Lend(token));
+    let (_, _, sine) = came_back(&mut rx).pop().unwrap();
+    let s = stats(&sine.unwrap());
+    // A note for each of the step's five 16ths, not one for each of its three.
+    assert_eq!((s.notes_on, s.notes_off, s.broken), (5, 5, 0), "{s:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_plugin_track_releases_its_notes_and_keys() {
     use tinvo::engine::LIVE_QUEUE;
     use tinvo::midi::Message;
@@ -3858,6 +3887,7 @@ fn the_editor_opens_and_closes_a_plugin_s_window() {
     // A slot whose plugin is not playing has no window to open.
     ed.key(Key::Char('f'));
     ed.key(Key::Char('f'));
+    ed.key(Key::Char('f'));
     assert_eq!(ed.app.page, Page::Inserts);
     for _ in 0..2 {
         ed.key(Key::Down);
@@ -3910,7 +3940,7 @@ fn the_editor_opens_and_closes_a_plugin_s_window() {
 
     // An insert's from its slot on the inserts page, and from its page.
     let gain = probe(&ed, 0);
-    for _ in 0..3 {
+    for _ in 0..4 {
         ed.key(Key::Char('f'));
     }
     assert_eq!(ed.app.page, Page::Inserts);
@@ -4108,7 +4138,7 @@ fn the_panel_shows_and_sets_a_plugin_s_parameters() {
     assert_eq!(ed.app.status_text(), Some("Nothing to redo"));
 
     // The gain's on a page of its own, from its slot on the inserts page.
-    for _ in 0..3 {
+    for _ in 0..4 {
         ed.key(Key::Char('f'));
     }
     assert_eq!(ed.app.page, Page::Inserts);
@@ -4197,7 +4227,7 @@ fn a_plugin_page_follows_its_plugin_and_its_values_reach_the_project() {
     let mut ed = Editor::new(&dir, "page", p);
     assert_eq!(ed.pump(), ["set_slot_plugin"]);
     ed.key(Key::Tab);
-    for _ in 0..3 {
+    for _ in 0..4 {
         ed.key(Key::Char('f'));
     }
     ed.key(Key::Enter);
@@ -4281,7 +4311,7 @@ fn a_lane_s_first_base_comes_undone_however_long_the_history() {
         ed.pump();
     }
     ed.key(Key::Tab);
-    for _ in 0..3 {
+    for _ in 0..4 {
         ed.key(Key::Char('f'));
     }
     ed.key(Key::Enter);
@@ -4310,7 +4340,7 @@ fn a_plugin_page_stays_on_its_plugin_when_tracks_come_back() {
     assert!(ed.app.edit(Edit::RemoveTrack(0)));
     ed.pump();
     ed.key(Key::Tab);
-    for _ in 0..3 {
+    for _ in 0..4 {
         ed.key(Key::Char('f'));
     }
     ed.key(Key::Enter);
@@ -4341,7 +4371,7 @@ fn a_value_the_plugin_had_yet_to_get_reaches_a_new_engine() {
     let mut ed = Editor::new(&dir, "carried", p);
     assert_eq!(ed.pump(), ["set_slot_plugin"]);
     ed.key(Key::Tab);
-    for _ in 0..3 {
+    for _ in 0..4 {
         ed.key(Key::Char('f'));
     }
     ed.key(Key::Enter);
@@ -4578,7 +4608,7 @@ fn the_editor_keeps_each_plugin_s_state() {
     );
     // Its stand-in's page says so, and so does a change on it.
     ed.key(Key::Tab);
-    for _ in 0..3 {
+    for _ in 0..4 {
         ed.key(Key::Char('f'));
     }
     ed.key(Key::Enter);
