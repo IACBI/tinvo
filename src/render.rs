@@ -1081,7 +1081,7 @@ mod tests {
         // Cut short since it was loaded, but not within what a short clip
         // takes, the file plays that clip as it did: an export reads no
         // more than that, and no head, which would reach past the cut.
-        let path = std::env::temp_dir().join(format!("tinvo-clip-stream-{}", std::process::id())).join("export.wav");
+        let path = crate::fsutil::test_dir::test_dir("clip-stream").join("export.wav");
         let info = crate::wav::read_info(&mut std::fs::File::open(&path).unwrap()).unwrap();
         let keep = (1000 + crate::stream::MARGIN) as u64 * 4;
         std::fs::OpenOptions::new().write(true).open(&path).unwrap().set_len(info.data_offset + keep).unwrap();
@@ -1093,7 +1093,7 @@ mod tests {
         assert!(render_with(&short, &[], &bank(&mem), &opts) == render_with(&short, &[], &bank(&st), &opts));
         assert_eq!(streamer.stats().errors(), errors, "nothing failed to read");
         // A file cut short since it was loaded stops the export.
-        let path = std::env::temp_dir().join(format!("tinvo-clip-stream-{}", std::process::id())).join("export.wav");
+        let path = crate::fsutil::test_dir::test_dir("clip-stream").join("export.wav");
         std::fs::OpenOptions::new().write(true).open(&path).unwrap().set_len(1000).unwrap();
         let got = render_into(&p, &[], &bank(&st), &opts, &mut NoPlugins, &mut |_| Ok(()));
         assert!(got.as_ref().is_err_and(|e| e.contains("cannot read a streamed clip")), "{got:?}");

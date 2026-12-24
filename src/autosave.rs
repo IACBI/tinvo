@@ -218,10 +218,7 @@ mod tests {
     use super::*;
 
     fn temp_dir(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("tinvo-autosave-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        d
+        crate::fsutil::test_dir::test_dir(&format!("autosave-{name}"))
     }
 
     #[test]
@@ -242,7 +239,6 @@ mod tests {
             std::os::unix::fs::symlink(&a, d.join("link.tvo")).unwrap();
             assert!(is_autosave(&d.join("link.tvo")));
         }
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -270,7 +266,6 @@ mod tests {
         assert!(!a.due(1, t0 + INTERVAL), "already written");
         assert!(!a.due(2, t0 + INTERVAL / 2), "too soon");
         assert!(a.due(2, t0 + INTERVAL));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -291,7 +286,6 @@ mod tests {
         a.write(&project, 4, Instant::now()).unwrap();
         a.discard();
         assert!(find(Some(&song)).is_none());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -305,7 +299,6 @@ mod tests {
         a.saved(&new, 1);
         assert!(!dir.join("a.tvo.autosave").exists() && !dir.join("b.tvo.autosave").exists());
         assert_eq!(a.path(), Some(dir.join("b.tvo.autosave").as_path()));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -318,7 +311,6 @@ mod tests {
         let moved = set_aside(&found.path).unwrap();
         assert_eq!(moved, dir.join("song.tvo.autosave.unreadable"));
         assert!(find(Some(&song)).is_none());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
