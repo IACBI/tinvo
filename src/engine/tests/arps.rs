@@ -658,3 +658,124 @@ fn a_sound_of_its_own_ends_with_its_key_and_an_all_sound_off() {
     off(Message::note(0, 48, 0));
     off(Message::Control { channel: 0, controller: ALL_SOUND_OFF, value: 0 });
 }
+
+/// The frames the notes of `edits` start on, over `frames` frames.
+fn starts(edits: &[Edit], play: Command, frames: usize) -> Vec<u64> {
+    played(edits, play, frames).iter().map(|n| n.0).collect()
+}
+
+#[test]
+fn a_nudged_part_plays_one_note_where_a_step_takes_over() {
+    for bpm in (60..=180).step_by(3) {
+        for (a, b) in [(-7, -7), (3, 3), (7, 7), (12, 0), (-12, 12)] {
+            let steps = [(1, Step { offset: a, ..chord(16) }), (8, Step { offset: b, note: 48, ..chord(16) })];
+            let mut edits = arp_edits([UP, SIXTEENTH, 0.0, 0.5], &steps);
+            edits.push(Edit::SetTempo(bpm as f32));
+            let on = starts(&edits, Command::Play, 200_000);
+            let close = on.windows(2).find(|w| w[1] - w[0] < 1000);
+            assert_eq!(close, None, "{bpm} BPM, {a} and {b} ticks");
+        }
+    }
+}
+
+#[test]
+fn a_repeat_on_the_next_step_s_place_gives_way_to_it() {
+    for bpm in (60..=180).step_by(3) {
+        // The last of four repeats falls on the step after, exactly.
+        let with = |next: bool| {
+            let mut steps = vec![(1, Step { ratchet: 4, offset: 6, ..chord(1) })];
+            steps.extend(next.then_some((2, Step { note: 48, ..chord(1) })));
+            let mut edits = arp_edits([UP, SIXTEENTH, 0.0, 0.5], &steps);
+            edits.push(Edit::SetTempo(bpm as f32));
+            played(&edits, Command::Play, (48_000.0 * 15.0 / f64::from(bpm) * 4.0) as usize)
+        };
+        let pitches = |n: &[(u64, u64, u8)]| n.iter().map(|n| n.2).collect::<Vec<_>>();
+        assert_eq!(pitches(&with(false)), [60, 64, 67, 60], "{bpm} BPM");
+        assert_eq!(pitches(&with(true)), [60, 64, 67, 48], "{bpm} BPM");
+    }
+    // A step there without a note, but with a lane point that turns it off:
+    // the repeat plays its chord, as the MIDI file has it.
+    let mut edits = arp_edits([UP, SIXTEENTH, 0.0, 0.5], &[(1, Step { ratchet: 4, offset: 6, ..chord(1) })]);
+    let target = Some(LaneTarget::Track(2 + arp_index(ap::MODE)));
+    edits.push(Edit::SetLane { track: 0, lane: 0, target, ramp: false });
+    for (step, value) in [(0, UP), (2, 0.0)] {
+        edits.push(Edit::SetPoint { track: 0, lane: 0, pattern: 0, step, value: Some(value) });
+    }
+    let on = played(&edits, Command::Play, 20_000);
+    assert_eq!(on.iter().map(|n| n.2).collect::<Vec<_>>(), [60, 64, 67, 60, 64, 67]);
+    // Moved past each other, the later step ends the repeats of the first.
+    let steps = [(1, Step { ratchet: 4, offset: 12, ..chord(1) }), (2, Step { offset: -10, note: 48, ..chord(3) })];
+    let on = played(&arp_edits([UP, SIXTEENTH, 0.0, 0.5], &steps), Command::Play, 40_000);
+    assert_eq!(on.iter().map(|n| (n.0, n.2)).collect::<Vec<_>>(), [(9000, 60), (9500, 48), (15_500, 52), (21_500, 55)]);
+}
+
+#[test]
+fn a_swing_or_loop_change_moves_the_notes_to_come() {
+    for (from, to, want) in [(50.0, 75.0, 21_000), (75.0, 50.0, 18_000)] {
+        let mut edits = arp_edits([UP, SIXTEENTH, 0.0, 0.5], &[(0, chord(16))]);
+        edits.push(Edit::SetSwing(from));
+        let (mut e, mut rx) = midi_engine(&edits);
+        e.handle(Command::Play);
+        run(&mut e, 13_000);
+        e.handle(Command::Edit(Edit::SetSwing(to)));
+        run(&mut e, 40_000);
+        let on: Vec<u64> = notes(&mut rx).iter().map(|n| n.0).collect();
+        assert_eq!(on[2..5], [12_000, want, 24_000], "swing {from} to {to}: {on:?}");
+    }
+    // The next entry plays at another tempo once the loop goes elsewhere.
+    let mut edits = arp_edits([UP, 0.0, 0.0, 0.5], &[(6, chord(40))]);
+    for (index, bpm) in [(0, 120.0), (1, 30.0)] {
+        edits.push(Edit::SetPatternLength { pattern: index, len: 8 });
+        edits.push(Edit::InsertSongEntry { index: u16::from(index), pattern: index });
+        edits.push(Edit::SetTempoPoint { index: u16::from(index), bpm: Some(bpm) });
+    }
+    let (mut e, mut rx) = midi_engine(&edits);
+    e.handle(Command::PlaySong { entry: 0 });
+    run(&mut e, 40_000);
+    e.handle(Command::Edit(Edit::SetLoop(Some((0, 0)))));
+    run(&mut e, 60_000);
+    assert_eq!(notes(&mut rx).iter().map(|n| n.0).collect::<Vec<_>>(), [36_000, 60_000, 84_000]);
+}
+
+#[test]
+fn an_early_first_step_s_run_keeps_to_the_grid() {
+    let early = Step { offset: -12, ..chord(16) };
+    // A lane that turns it off on step 4 is heard on that step's note.
+    for bpm in 60..=180 {
+        let mut edits = arp_edits([UP, SIXTEENTH, 0.0, 0.5], &[(0, early)]);
+        edits.push(Edit::SetTempo(bpm as f32));
+        let target = Some(LaneTarget::Track(2 + arp_index(ap::MODE)));
+        edits.push(Edit::SetLane { track: 0, lane: 0, target, ramp: false });
+        for (step, value) in [(0, UP), (4, 0.0)] {
+            edits.push(Edit::SetPoint { track: 0, lane: 0, pattern: 0, step, value: Some(value) });
+        }
+        let frames = 48_000.0 * 15.0 / f64::from(bpm) * 7.0;
+        assert_eq!(starts(&edits, Command::Play, frames as usize).len(), 4, "{bpm} BPM");
+    }
+    // Along a ramp each note is on the frame of a step there.
+    let song = |steps: &[(u8, Step)]| {
+        let mut edits = arp_edits([UP, SIXTEENTH, 0.0, 0.5], steps);
+        for (index, bpm) in [(0, 140.0), (1, 70.0)] {
+            edits.push(Edit::InsertSongEntry { index, pattern: 0 });
+            edits.push(Edit::SetTempoPoint { index, bpm: Some(bpm) });
+        }
+        edits.push(Edit::SetTempoRamp(true));
+        starts(&edits, Command::PlaySong { entry: 0 }, 70_000)
+    };
+    let steps: Vec<_> = (0..16).map(|i| (i, Step::new(60, 100, 1))).collect();
+    assert_eq!(song(&[(0, early)]), song(&steps));
+}
+
+#[test]
+fn held_keys_swing_with_the_steps_in_every_pass() {
+    let (mut e, live, mut rx) = live_arp([UP, SIXTEENTH, 0.0, 0.5]);
+    e.handle(Command::Edit(Edit::SetSwing(70.0)));
+    e.handle(Command::Edit(Edit::SetPatternLength { pattern: 0, len: 5 }));
+    e.handle(Command::Play);
+    press(&live, 60, 100);
+    run(&mut e, 100_000);
+    let mut edits = arp_edits([UP, SIXTEENTH, 0.0, 0.5], &[]);
+    edits.extend((0..5).map(|i| at_step(i, Step::new(60, 100, 1))));
+    edits.extend([Edit::SetSwing(70.0), Edit::SetPatternLength { pattern: 0, len: 5 }]);
+    assert_eq!(notes(&mut rx).iter().map(|n| n.0).collect::<Vec<_>>(), starts(&edits, Command::Play, 100_000));
+}

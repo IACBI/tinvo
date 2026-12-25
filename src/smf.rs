@@ -1467,7 +1467,7 @@ mod tests {
             }
             // Two hits a frame or so apart are at one place in the file, which
             // leaves out the first.
-            sent.retain(|n| n.1.saturating_sub(n.0) > 60);
+            sent.retain(|n| n.1.saturating_sub(n.0) > 2);
             assert!(sent.is_empty(), "seed {seed}: not in the file: {sent:?}");
         }
         assert!(total > 5000 && ramps > 20, "{total} notes, {ramps} ramps");

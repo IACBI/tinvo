@@ -1397,9 +1397,9 @@ struct PendingOn {
     division: Division,
     /// Which of the step's ratchet repeats it is.
     repeat: u8,
-    /// Frames it sounds after its micro-timing puts it: an early hit that
-    /// playback had already passed.
-    late: i64,
+    /// How long after its micro-timing puts it that it sounds, in 16th
+    /// notes: an early hit that playback had already passed.
+    late: f64,
 }
 
 /// The arpeggios a track plays at once: its steps' and its live keys'.
@@ -1414,10 +1414,14 @@ struct StepArp {
     run: arp::Run,
     step: Step,
     /// As [`PendingOn::late`]: the whole run comes that much later.
-    late: i64,
+    late: f64,
     /// The frame of its next note.
     frame: u64,
 }
+
+/// How close before another step's hit, in frames, an arpeggio's note is
+/// left out: the two are at one place in the music, rounded apart.
+const ARP_MEETS: u64 = 2;
 
 /// The arpeggio of a track's live keys.
 #[derive(Clone, Copy)]
@@ -1432,9 +1436,8 @@ struct LiveArp {
 /// What a live arpeggio's notes are timed by.
 #[derive(Clone, Copy)]
 enum LiveClock {
-    /// The song's grid: the pulse of the next note and where it sounds, in
-    /// 16th notes.
-    Song(u64, f64),
+    /// The song's grid: the pulse of the next note.
+    Song(u64),
     /// The tempo alone, while nothing plays: the next note's frame,
     /// unrounded.
     Free(f64),
@@ -1623,7 +1626,11 @@ struct Track {
     on_count: usize,
     /// The arpeggio of the step that sounded last, while its length runs.
     step_arp: Option<StepArp>,
-    /// The frame and step pulse of the last hit the arpeggiator took.
+    /// A ratchet repeat due on this frame, until the steps on it are heard:
+    /// one may take over, or change what the arpeggiator is set to.
+    arp_repeat: Option<PendingOn>,
+    /// The frame of the last hit the arpeggiator took, and the pulse of the
+    /// latest step it took one of.
     arp_hit: Option<(u64, u64)>,
     /// The arpeggio of the live keys held on the track.
     live_arp: Option<LiveArp>,
@@ -1700,10 +1707,11 @@ impl Track {
                 pulse: 0,
                 division: Division::Sixteenth,
                 repeat: 0,
-                late: 0,
+                late: 0.0,
             }; MAX_PENDING_ONS],
             on_count: 0,
             step_arp: None,
+            arp_repeat: None,
             arp_hit: None,
             live_arp: None,
             arp_notes: [ArpNote::None; ARPS],
@@ -1866,34 +1874,52 @@ impl Track {
     /// arpeggiator. Either way it ends the arpeggio of the step before, so
     /// a track's steps play one run at a time.
     fn play_hit(&mut self, now: u64, on: &PendingOn, midi: &mut MidiSink) {
-        let Some(s) = self.arp(now).filter(arp::Settings::is_on) else {
+        if !self.arp(now).is_some_and(|s| s.is_on()) {
             self.end_step_arp(now, midi);
             self.hit(now, &on.step, on.gate, midi);
             return;
-        };
+        }
         // Of two steps sounding on one frame, the later one's run plays; and
         // a step's repeats end where a later step has begun.
         if self.arp_hit.is_some_and(|(frame, pulse)| (frame == now || on.repeat > 0) && pulse > on.pulse) {
             return;
         }
-        self.arp_hit = Some((now, on.pulse));
+        let latest = self.arp_hit.map_or(on.pulse, |(_, pulse)| pulse.max(on.pulse));
+        self.arp_hit = Some((now, latest));
         self.end_step_arp(now, midi);
         if on.step.ratchet > 1 {
-            // The repeats are the rate: each plays the next note.
-            let mut walk = arp::Walk(u32::from(on.repeat));
-            let draw = arp::draw(on.pulse, u32::from(on.repeat));
-            if let Some(note) = s.next_of(&on.step, &mut walk, draw) {
-                let off = now + ((on.gate as f64 * s.gate).round() as u64).max(1);
-                self.strike(STEP_ARP, now, (note, on.step.velocity), off, midi);
-            }
+            self.arp_repeat = Some(*on);
         } else {
             let run = arp::Run::new(on.pulse, on.division, on.step.length);
             self.step_arp = Some(StepArp { run, step: on.step, late: on.late, frame: now });
         }
     }
 
+    /// Plays the ratchet repeat that waited for the steps on frame `now`. The
+    /// repeats are the rate: each plays the arpeggio's next note.
+    fn play_arp_repeat(&mut self, now: u64, midi: &mut MidiSink) {
+        let Some(on) = self.arp_repeat.take() else { return };
+        let Some(s) = self.arp(now).filter(arp::Settings::is_on) else {
+            return self.hit(now, &on.step, on.gate, midi);
+        };
+        let (mut walk, n) = (arp::Walk(u32::from(on.repeat)), u32::from(on.repeat));
+        let note = s.next_of(&on.step, &mut walk, arp::draw(on.pulse, n));
+        if let Some(note) = note.filter(|_| !self.arp_meets_hit(now)) {
+            let off = now + ((on.gate as f64 * s.gate).round() as u64).max(1);
+            self.strike(STEP_ARP, now, (note, on.step.velocity), off, midi);
+        }
+    }
+
+    /// Whether a step's hit is due so soon after `now` that it, and not the
+    /// arpeggio before it, plays here.
+    fn arp_meets_hit(&self, now: u64) -> bool {
+        let latest = self.arp_hit.map_or(0, |(_, pulse)| pulse);
+        self.ons[..self.on_count].iter().any(|o| o.frame <= now + ARP_MEETS && (o.repeat == 0 || o.pulse >= latest))
+    }
+
     fn end_step_arp(&mut self, now: u64, midi: &mut MidiSink) {
         self.step_arp = None;
+        self.arp_repeat = None;
         self.let_go(STEP_ARP, now, midi);
     }
 
@@ -1941,6 +1967,7 @@ impl Track {
     /// Drops both arpeggios, whose notes something else has ended.
     fn forget_arps(&mut self) {
         self.step_arp = None;
+        self.arp_repeat = None;
         self.arp_hit = None;
         self.live_arp = None;
         self.arp_notes = [ArpNote::None; ARPS];
@@ -3751,7 +3778,7 @@ impl Engine {
             }
             let missed = here - last.1 < (next.1 - last.1) / 2.0;
             let (pulse, at) = if missed { last } else { next };
-            clock = LiveClock::Song(pulse, at);
+            clock = LiveClock::Song(pulse);
             if !missed {
                 frame = self.later_frame(at).max(self.now);
             }
@@ -3771,11 +3798,16 @@ impl Engine {
         }
         let gone = after.saturating_sub(e.start);
         let p = e.start + (gone / rate.pulses() + 1) * rate.pulses();
-        if p >= end {
-            let p = end.max(after + 1);
-            return (p, p as f64 / 6.0);
-        }
-        (p, self.live_position(t, &e, p, rate))
+        let p = if p >= end { end.max(after + 1) } else { p };
+        (p, self.live_spot(t, p, rate))
+    }
+
+    /// Where pulse `p` of that grid sounds: in the entry playing, or in the
+    /// next one, whose first point swings as the step there does.
+    fn live_spot(&self, t: usize, p: u64, rate: arp::Rate) -> f64 {
+        let now = self.entry_now();
+        let e = if p >= self.entry_end() { self.peek_upcoming() } else { now };
+        self.live_position(t, &e, p.max(e.start), rate)
     }
 
     /// Where pulse `p` of that grid sounds in entry `e`, in 16th notes.
@@ -3797,6 +3829,7 @@ impl Engine {
     /// Plays the arpeggios' notes due at `frame`.
     fn play_arps(&mut self, frame: u64) {
         for t in 0..self.track_count {
+            self.tracks[t].play_arp_repeat(frame, &mut self.midi);
             if self.tracks[t].step_arp.is_some_and(|a| a.frame <= frame) {
                 self.play_step_arp(t, frame);
             }
@@ -3814,7 +3847,7 @@ impl Engine {
         let next = self.step_arp_frame(&a).map(|f| StepArp { frame: f.max(frame + 1), ..a });
         let track = &mut self.tracks[t];
         track.step_arp = next;
-        if let Some(n) = note {
+        if let Some(n) = note.filter(|_| !track.arp_meets_hit(frame)) {
             track.strike(STEP_ARP, frame, (n, a.step.velocity), off, &mut self.midi);
         }
     }
@@ -3824,10 +3857,7 @@ impl Engine {
     /// goes on across tempo changes.
     fn arp_frame(&self, a: &StepArp, position: f64) -> u64 {
         let ticks = f64::from(a.step.offset) / f64::from(TICKS_PER_STEP);
-        let at = position + ticks * a.run.division().sixteenths();
-        // An early first step falls before the start, which `late` makes up.
-        let before = (at.min(0.0) * self.transport.step_frames(0.0)).round() as i64;
-        self.later_frame(at.max(0.0)).saturating_add_signed(before + a.late)
+        self.later_frame(position + ticks * a.run.division().sixteenths() + a.late)
     }
 
     /// The frame of the next note of `a`; `None` once its step is over.
@@ -3852,10 +3882,10 @@ impl Engine {
         let note = s.next(&mut a.walk, n, draw).map(|(k, up)| (arp::raised(keys[k].0, up), keys[k].1));
         a.count = a.count.wrapping_add(1);
         a.clock = match a.clock {
-            LiveClock::Song(pulse, _) => {
+            LiveClock::Song(pulse) => {
                 let (pulse, at) = self.live_point(t, pulse, s.rate);
                 a.frame = self.later_frame(at);
-                LiveClock::Song(pulse, at)
+                LiveClock::Song(pulse)
             }
             LiveClock::Free(at) => {
                 let bpm = self.count_in.map_or(f64::from(self.tempo_now), |c| c.bpm);
@@ -3873,7 +3903,8 @@ impl Engine {
         }
     }
 
-    /// Times the arpeggios' next notes again, after the tempo changed.
+    /// Times the arpeggios' next notes again, after the tempo, the swing or
+    /// the loop changed.
     fn time_arps_again(&mut self) {
         if !std::mem::take(&mut self.retime_arps) || !self.transport.is_playing() {
             return;
@@ -3883,8 +3914,9 @@ impl Engine {
                 let next = self.step_arp_frame(&a).map(|f| StepArp { frame: f.max(self.now), ..a });
                 self.tracks[t].step_arp = next;
             }
-            if let Some(LiveArp { clock: LiveClock::Song(_, at), .. }) = self.tracks[t].live_arp {
-                let frame = self.later_frame(at).max(self.now);
+            if let Some(LiveArp { clock: LiveClock::Song(pulse), .. }) = self.tracks[t].live_arp {
+                let Some(s) = self.tracks[t].arp(self.now) else { continue };
+                let frame = self.later_frame(self.live_spot(t, pulse, s.rate)).max(self.now);
                 if let Some(a) = &mut self.tracks[t].live_arp {
                     a.frame = frame;
                 }
@@ -3937,7 +3969,7 @@ impl Engine {
             t.instrument.start();
             // Keys held on keep their arpeggio, on the song's grid from here.
             if let Some(a) = &mut t.live_arp {
-                (a.frame, a.clock) = (at, LiveClock::Song(0, 0.0));
+                (a.frame, a.clock) = (at, LiveClock::Song(0));
             }
         }
         for t in 0..self.track_count {
@@ -4779,8 +4811,15 @@ impl Engine {
                     }
                 }
             }
-            Edit::SetLoop(region) => self.loop_region = region.and_then(loop_region),
-            Edit::SetSwing(percent) => self.transport.set_swing(percent),
+            // Either moves what comes next, arpeggios' notes included.
+            Edit::SetLoop(region) => {
+                self.loop_region = region.and_then(loop_region);
+                self.retime_arps = true;
+            }
+            Edit::SetSwing(percent) => {
+                self.transport.set_swing(percent);
+                self.retime_arps = true;
+            }
             Edit::InsertTrack { index, kind } => {
                 let i = usize::from(index);
                 if n < MAX_TRACKS && i <= n {
@@ -5557,8 +5596,19 @@ impl Engine {
         // tempo now, which also keeps it within the lookahead's reach.
         let tick = self.tick_frames(k.pulse, k.division, step.offset > 0);
         let shift = (f64::from(step.offset) * tick).round() as i64;
-        let at = start.saturating_add_signed(shift).max(self.cursor);
-        let late = (at as i64 - start as i64 - shift).max(0);
+        let (mut at, mut late) = (start.saturating_add_signed(shift).max(self.cursor), 0.0);
+        let arp = self.tracks[t].arp(start).is_some_and(|a| a.is_on());
+        if arp {
+            // By the music's time, as the arpeggio of the step before is
+            // moved: at a tempo that changes the two would miss each other.
+            let place = tr.step_position(k.pulse, k.division)
+                + f64::from(step.offset) / f64::from(TICKS_PER_STEP) * k.division.sixteenths();
+            at = self.later_frame(place.max(0.0));
+            if place < 0.0 || at < self.cursor {
+                at = at.max(self.cursor);
+                late = (tr.position_at(at) - place).max(0.0);
+            }
+        }
         let r = u64::from(step.ratchet);
         let gate = if r > 1 {
             (span / r).max(1)
@@ -5568,7 +5618,14 @@ impl Engine {
         };
         for i in 0..r {
             let (pulse, division, repeat) = (k.pulse, k.division, i as u8);
-            let frame = at + span * i / r;
+            let mut frame = at + span * i / r;
+            // One that falls where a step starts, its own or the next, is on
+            // that very frame: the arpeggiator tells there which of the two
+            // plays, and by what settings.
+            if arp && r > 1 {
+                let edge = [start, step_end].into_iter().find(|e| frame.abs_diff(*e) <= ARP_MEETS);
+                frame = edge.map_or(frame, |e| e.max(at));
+            }
             self.tracks[t].schedule_on(PendingOn { frame, step, gate, pulse, division, repeat, late });
         }
     }
