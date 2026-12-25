@@ -806,14 +806,14 @@ An independent review of the three parts together came before the release. What 
 
 Known limits: a sound names its samples and does not hold them; it moves to another computer only with samples kept in its own folder.
 
-### Phase 18: Writing music faster (medium)
+### Phase 18: Writing music faster (medium) ✅ (0.33.0)
 
 For getting from an empty project to something that sounds: sounds to start from, a scale to stay in and chords that play themselves.
 - Sounds that come with TINVO, so a new user has something to play at once.
 - A key and scale for the project, and the tempo tapped by hand.
 - An arpeggiator for each track.
 
-It comes in three parts, each merged on its own, and ships whole with 0.33.0, which freezes project format 24.
+It came in three parts, each merged on its own, all shipped in 0.33.0, which freezes project format 24.
 
 #### 18a: Sounds that come with TINVO ✅
 

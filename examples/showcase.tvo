@@ -6,12 +6,13 @@ pattern_length B 32
 pattern_length C 32
 pattern_length D 32
 master_gain_db 0
-song A B A B C D C D A B C D C D
+song A B A B C D C D A B C D C D E
 marker 0 intro
 marker 2 verse
 marker 4 chorus
 marker 8 break
 marker 10 finale
+marker 14 end
 mix delay_feedback 0.42
 mix delay_tone 3779.7617
 mix reverb_decay 2.8344977
@@ -64,6 +65,8 @@ step 10 60 100 1 100 1 0 -
 step 16 60 124 1 100 1 0 -
 step 24 60 100 1 100 1 0 -
 step 26 60 108 1 100 1 0 -
+pattern E
+step 0 60 124 1 100 1 0 -
 end
 
 track snare
@@ -73,7 +76,7 @@ pan 0
 mute false
 solo false
 parts - - . . . . . . - D
-param tune -1
+param tune 0
 param tone_decay 0.16
 param noise_decay 0.3
 param snappy 0.7
@@ -482,6 +485,8 @@ step 28 30 112 1 100 1 0 -
 step 29 30 84 1 100 1 0 -
 step 30 42 100 1 100 1 0 -
 step 31 30 84 1 100 1 0 -
+pattern E
+step 0 28 112 8 100 1 0 -
 end
 
 track synth
@@ -535,7 +540,7 @@ param comp_key 1
 param send_reverb -7
 param send_chorus -4
 lane 0 cutoff ramp
-step 0 52 92 16 100 1 0 3,7,14
+step 0 52 92 16 100 1 0 3,7,10
 step 16 48 92 16 100 1 0 7,11,16
 point 0 0 500.56454
 point 0 31 1500
@@ -545,15 +550,19 @@ step 16 54 92 16 100 1 0 3,8,10
 point 0 0 1500
 point 0 31 3178.3909
 pattern C
-step 0 52 92 16 100 1 0 3,7,14
+step 0 52 92 16 100 1 0 3,7,10
 step 16 48 92 16 100 1 0 7,11,16
-point 0 0 500.56454
-point 0 31 1500
+point 0 0 3178.3906
+point 0 31 4004.5222
 pattern D
 step 0 55 92 16 100 1 0 4,7,14
 step 16 54 92 16 100 1 0 3,8,10
-point 0 0 500.56454
-point 0 31 1500
+point 0 0 4004.522
+point 0 31 3178.3909
+pattern E
+step 0 52 92 12 100 1 0 3,7,12
+point 0 0 3178.3909
+point 0 15 891.9048
 end
 
 track fm
@@ -622,12 +631,12 @@ step 18 67 88 1 100 1 0 -
 step 19 72 72 1 100 1 0 -
 step 20 71 104 1 100 1 0 -
 step 21 67 76 1 100 1 0 -
-step 22 72 88 1 100 1 0 -
+step 22 64 88 1 100 1 0 -
 step 23 71 72 1 100 1 0 -
 step 24 64 104 1 100 1 0 -
 step 25 71 76 1 100 1 0 -
 step 26 67 88 1 100 1 0 -
-step 27 72 72 1 100 1 0 -
+step 27 64 72 1 100 1 0 -
 step 28 71 104 1 100 1 0 -
 step 29 67 76 1 100 1 0 -
 step 30 72 88 1 100 1 0 -
@@ -731,6 +740,8 @@ step 28 69 104 1 100 1 0 -
 step 29 66 76 1 100 1 0 -
 step 30 74 88 1 100 1 0 -
 step 31 69 72 1 100 1 0 -
+pattern E
+step 0 64 104 1 100 1 0 -
 end
 
 track synth
@@ -825,4 +836,6 @@ step 19 76 106 3 100 1 0 -
 step 22 74 114 6 100 1 0 -
 step 28 76 102 2 100 1 0 -
 step 30 74 98 2 100 1 0 -
+pattern E
+step 0 76 112 8 100 1 0 -
 end
