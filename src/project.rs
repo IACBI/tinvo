@@ -3749,7 +3749,7 @@ mod tests {
         let text = include_str!("../examples/showcase.tvo");
         let p = Project::from_text(text).expect("examples/showcase.tvo loads");
         assert_eq!(p.tracks.len(), 8);
-        assert_eq!(p.song.len(), 14);
+        assert_eq!(p.song.len(), 15);
         assert_eq!(Project::from_text(&p.to_text()).unwrap().to_text(), p.to_text());
     }
 
