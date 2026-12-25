@@ -46,6 +46,7 @@
 //! parts . . B -              # per song entry: . the entry's pattern, a pattern, - rest
 //! param decay 0.45
 //! param eq_mid_gain -3       # channel strip and sends; only values off their default
+//! param arp_mode 1           # the arpeggiator, likewise, on tracks whose notes are held
 //! insert 2 delay             # an effect in slot 2 of its insert chain
 //! insert_param 2 mix 0.5     # its settings; only values off their default
 //! lane 0 decay ramp          # lane, parameter id, hold or ramp (see below)
@@ -90,11 +91,12 @@
 //! to 4 ratchets), 12 (no MIDI channels, bend ranges or mod wheel), 13
 //! (no MIDI output), 14 (no groups, up to 16 tracks), 15 (no plugins) and
 //! 16 and 17 (no zones) and 18 (zones without a random range or a mode),
-//! up to 22 (no controllers) and 23 (no scale) are still read. A plugin is kept by its id whether or not it is
+//! up to 22 (no controllers) and 23 (no scale or arpeggiator) are still read. A plugin is kept by its id whether or not it is
 //! installed, so a project that names one missing saves as it was read.
 //! Floats are written with Rust's shortest round-trip formatting, so saving
 //! and loading is lossless.
 
+use crate::arp::ap;
 use crate::clap::PluginRef;
 use crate::clip::{ClipBank, ClipData, ClipList};
 use crate::engine::{ChainId, PluginAt};
@@ -110,7 +112,7 @@ use crate::mix::{MIX_PARAMS, mix_param_since, mp, send};
 use crate::sample::Bank;
 use crate::scale::Scale;
 use crate::stream::Streamer;
-use crate::strip::{sp, track_param, track_param_count, track_param_since};
+use crate::strip::{first_arp_param, sp, track_param, track_param_count, track_param_since};
 use std::fmt::{self, Write as _};
 use std::path::Path;
 use std::sync::Arc;
@@ -1416,7 +1418,8 @@ impl Project {
 
     /// The project with track `track` playing `sound`, another project's
     /// track, in place of its own instrument, strip and inserts. Its notes,
-    /// clips, volume, pan and place in the mix stay, and so do the lanes and
+    /// clips, volume, pan and place in the mix stay, and its arpeggiator unless
+    /// the sound has one that is on; so do the lanes and
     /// controllers whose parameters the new sound has, by name; also how
     /// many it has not, which go. A track still named after its instrument
     /// takes the sound's name. A lane kept on a plugin of the track's own has
@@ -1439,6 +1442,13 @@ impl Project {
         }
         t.kind = sound.kind;
         t.params.clone_from(&sound.params);
+        // With its arpeggiator off, the sound says nothing of one: the
+        // track's plays on, as what plays its notes rather than how they sound.
+        if let (Some(from), Some(to)) = (first_arp_param(old.kind), first_arp_param(sound.kind)) {
+            if sound.params[to + ap::MODE] == 0.0 {
+                t.params[to..to + ap::COUNT].copy_from_slice(&old.params[from..from + ap::COUNT]);
+            }
+        }
         t.sample.clone_from(&sound.sample);
         t.zones = Arc::clone(&sound.zones);
         t.chain.clone_from(&sound.chain);
@@ -1972,8 +1982,8 @@ impl Project {
             let n = t.kind.params().len();
             for (i, v) in t.params.iter().enumerate() {
                 let spec = track_param(t.kind, i).expect("one value per parameter");
-                // The strip and the sends are neutral by default; only
-                // settings are written.
+                // The strip, the sends and the arpeggiator are neutral by
+                // default; only settings are written.
                 if i < n || *v != spec.default {
                     let _ = writeln!(s, "param {} {}", spec.id, v);
                 }
@@ -5413,6 +5423,62 @@ pattern_division A 1/8
         assert_eq!(full.insert_count(), MAX_INSERTS);
         assert_eq!(full.with_sound(1, &sound.tracks[0]).unwrap_err(), EditError::TooManyInserts);
         assert!(full.with_sound(0, &sound.tracks[0]).is_ok(), "in place of the one there");
+    }
+
+    #[test]
+    fn a_sound_keeps_the_track_s_arpeggiator_unless_it_has_its_own() {
+        let mut p = Project::new();
+        for kind in [InstrumentKind::Synth, InstrumentKind::Kick] {
+            p.apply(Edit::AddTrack(kind)).unwrap();
+        }
+        let set = |t: &mut TrackData, v: [f32; ap::COUNT]| {
+            let first = first_arp_param(t.kind).unwrap();
+            t.params[first..].copy_from_slice(&v);
+        };
+        let of = |p: &Project| p.tracks[0].params[first_arp_param(p.tracks[0].kind).unwrap()..].to_vec();
+        set(&mut p.tracks[0], [3.0, 4.0, 1.0, 0.25]);
+        let mut fm = TrackData::new(InstrumentKind::Fm);
+        fm.params[first_arp_param(fm.kind).unwrap() + ap::GATE] = 0.9;
+        assert_eq!(of(&p.with_sound(0, &fm).unwrap().0), [3.0, 4.0, 1.0, 0.25], "off, whatever its gate");
+        set(&mut fm, [1.0, 5.0, 2.0, 0.75]);
+        assert_eq!(of(&p.with_sound(0, &fm).unwrap().0), [1.0, 5.0, 2.0, 0.75]);
+        // A drum has none to keep or to give.
+        let kick = TrackData::new(InstrumentKind::Kick);
+        assert_eq!(p.with_sound(0, &kick).unwrap().0.tracks[0].params, kick.params);
+        assert_eq!(p.with_sound(1, &fm).unwrap().0.tracks[1].params, fm.params);
+    }
+
+    #[test]
+    fn the_arpeggiator_is_saved_from_format_24_on() {
+        let text = "tinvo 24\n\ntrack synth\nparam arp_mode 3\nparam arp_gate 0.25\ncontrol 1 74 arp_octaves\n\
+                    lane 0 arp_rate hold\npoint 0 4 5\nend\n\ntrack kick\nend\n";
+        let p = Project::from_text(text).unwrap();
+        let first = first_arp_param(InstrumentKind::Synth).unwrap();
+        assert_eq!(p.tracks[0].params[first..], [3.0, 3.0, 0.0, 0.25]);
+        assert_eq!(p.tracks[0].lanes[0].target, Some(LaneTarget::Track((2 + first + 1) as u8)));
+        let saved = p.to_text();
+        assert_eq!(Project::from_text(&saved).unwrap(), p, "{saved}");
+        // Only what is set is written, so a project without it has no trace
+        // of it; and what an older format numbers stays where it was.
+        assert_eq!(saved.lines().filter(|l| l.starts_with("param arp")).count(), 2);
+        assert!(!Project::demo().to_text().contains("arp_"));
+        for kind in InstrumentKind::ALL {
+            let old = (0..track_param_count(kind)).take_while(|&i| track_param_since(kind, i) < 24).count();
+            assert_eq!(old, kind.params().len() + sp::COUNT + send::COUNT, "{}", kind.id());
+        }
+        let wrong = [
+            ("tinvo 24", "tinvo 23", "unknown parameter 'arp_mode'"),
+            ("param arp_mode 3", "param arp_mode 6", "arp_mode"),
+            ("param arp_mode 3", "param drive 3\nparam arp_gate 0.01", "arp_gate"),
+            ("track kick", "track kick\nparam arp_mode 1", "unknown parameter 'arp_mode' for kick"),
+        ];
+        for (from, to, why) in wrong {
+            let e = Project::from_text(&text.replacen(from, to, 1)).unwrap_err();
+            assert!(e.message.contains(why), "{to}: {e:?}");
+        }
+        for line in ["lane 0 arp_rate hold", "control 1 74 arp_octaves"] {
+            assert!(Project::from_text(&format!("tinvo 23\n\ntrack synth\n{line}\nend\n")).is_err(), "{line}");
+        }
     }
 
     #[test]

@@ -26,7 +26,7 @@ Every page starts with the track's `Volume` and `Pan`. `m` and `s` mute and solo
  Comp key          key bus   Drive             +4.0 dB   Send delay        -inf dB
  Send reverb       -inf dB   Send chorus       -inf dB   Key send          -inf dB
 
-Channel strip: high-pass, EQ, compressor, drive, sends (f: buses and master)
+Channel strip: high-pass, EQ, compressor, drive, sends (f: arpeggiator)
 ```
 
 In the order the sound goes through it:
@@ -38,6 +38,8 @@ In the order the sound goes through it:
 - **Sends**: how much of the track goes to the delay, reverb and chorus buses (`-inf dB` is none), and to the key bus.
 
 **Sidechain.** `Key send` sends a track to the key bus, and `Comp key` set to `key bus` makes a track's compressor listen to it instead of to the track itself. The demo does this: the kick sends to the key bus at full level, and the bass's compressor (on the screen above) is keyed to it, so the bass ducks under every kick.
+
+After the strip comes the arpeggiator's page, on the tracks that have one ([chapter 1](1-first-song.md#arpeggios)).
 
 ## Groups
 
@@ -62,7 +64,7 @@ A group sums several tracks before the master, with a strip, volume, mutes and s
 
 ## Buses and master
 
-**Press:** `↓` `f`
+**Press:** `↓` `f` ×2
 
 <!-- screen 100x24 rows 17-24 -->
 ```text

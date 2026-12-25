@@ -16,6 +16,7 @@
 //! the key bus), so the image stays put while it compresses. The
 //! one-channel [`Strip`] does exactly the arithmetic it always did.
 
+use crate::arp::{self, ap};
 use crate::dsp::biquad::{Biquad, Coefs, Shape};
 use crate::dsp::drive::Drive;
 use crate::dsp::dynamics::Compressor;
@@ -70,7 +71,7 @@ pub const SPECS: [ParamSpec; sp::COUNT] = [
 ];
 
 /// A track's parameters: the instrument's, then the strip's, then its
-/// sends.
+/// sends, then the arpeggiator's, on a track that has one.
 pub fn track_param(kind: InstrumentKind, index: usize) -> Option<&'static ParamSpec> {
     let n = kind.params().len();
     if index < n {
@@ -78,19 +79,26 @@ pub fn track_param(kind: InstrumentKind, index: usize) -> Option<&'static ParamS
     } else if index < n + sp::COUNT {
         PARAMS.get(index - n)
     } else {
-        SEND_PARAMS.get(index - n - sp::COUNT)
+        let i = index - n - sp::COUNT;
+        SEND_PARAMS.get(i).or_else(|| arp::PARAMS.get(i - send::COUNT).filter(|_| arp::plays(kind)))
     }
+}
+
+/// The first of the arpeggiator's parameters ([`arp::PARAMS`]) among a
+/// track's; `None` for a kind of track without one.
+pub fn first_arp_param(kind: InstrumentKind) -> Option<usize> {
+    arp::plays(kind).then(|| kind.params().len() + sp::COUNT + send::COUNT)
 }
 
 /// Number of [`track_param`]s of a track of `kind`.
 pub fn track_param_count(kind: InstrumentKind) -> usize {
-    kind.params().len() + sp::COUNT + send::COUNT
+    kind.params().len() + sp::COUNT + send::COUNT + if arp::plays(kind) { ap::COUNT } else { 0 }
 }
 
 /// The project file format that introduced track parameter `index`: the
 /// strip arrived in format 7, the delay and reverb sends in 8, the
 /// compressor key and the chorus and key sends in 9, the synth's LFO sync
-/// in 12.
+/// in 12, the arpeggiator in 24.
 pub fn track_param_since(kind: InstrumentKind, index: usize) -> u32 {
     let n = kind.params().len();
     if index < n {
@@ -100,6 +108,7 @@ pub fn track_param_since(kind: InstrumentKind, index: usize) -> u32 {
     } else {
         match index - n - sp::COUNT {
             send::DELAY | send::REVERB => 8,
+            send::COUNT.. => 24,
             _ => 9,
         }
     }

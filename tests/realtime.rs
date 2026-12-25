@@ -17,6 +17,7 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::io::Write as _;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use tinvo::arp::{self, ap};
 use tinvo::clap::PluginRef;
 use tinvo::clap::host::{Instance, Mode, PluginHost, Role};
 use tinvo::clip::{ClipAudio, ClipData, ClipList};
@@ -38,7 +39,7 @@ use tinvo::rt::mailbox::Mailbox;
 use tinvo::rt::spsc::{self, Consumer, Producer};
 use tinvo::sample::Sample;
 use tinvo::stream::Streamer;
-use tinvo::strip::{sp, track_param, track_param_count};
+use tinvo::strip::{first_arp_param, sp, track_param, track_param_count};
 
 struct Counting;
 
@@ -510,6 +511,67 @@ fn live_notes() -> usize {
         }
         calls += rig.callback();
     }
+    calls
+}
+
+/// Every track that can arpeggiates: chords as long as the pattern on every
+/// step, over four octaves in 1/32, sounding or sent to the MIDI output,
+/// with lanes on the settings; and keys and pedals on four channels, while
+/// the settings, the tempo and the transport change.
+fn arpeggios() -> usize {
+    let mut p = heavy_project();
+    let ok = |r: Result<Edit, _>| r.map(drop).unwrap();
+    for _ in 0..3 {
+        ok(p.apply(Edit::AddTrack(InstrumentKind::Synth)));
+        ok(p.apply(Edit::AddTrack(InstrumentKind::Fm)));
+    }
+    let arps: Vec<(u8, usize)> =
+        (0..p.tracks.len()).filter_map(|t| first_arp_param(p.tracks[t].kind).map(|first| (t as u8, first))).collect();
+    assert!(arps.len() >= 8);
+    for (k, &(track, first)) in arps.iter().enumerate() {
+        for (i, value) in [(ap::MODE, 1.0 + (k % 5) as f32), (ap::RATE, 5.0), (ap::OCTAVES, 3.0)] {
+            ok(p.apply(Edit::SetParam { track, index: (first + i) as u8, value }));
+        }
+        let i = k % ap::COUNT;
+        let target = Some(LaneTarget::Track((2 + first + i) as u8));
+        ok(p.apply(Edit::SetLane { track, lane: 2, target, ramp: k % 2 == 0 }));
+        for (step, at) in [(0, 0.3), (7, 1.0), (12, 0.0)] {
+            let value = Some(arp::PARAMS[i].from_unit(at));
+            ok(p.apply(Edit::SetPoint { track, lane: 2, pattern: 0, step, value }));
+        }
+        for step in 0..16 {
+            let chord = Step { chord: [3, 7, 10], ratchet: 1 + step % 5 / 4 * 7, ..Step::new(40 + step, 100, 64) };
+            ok(p.apply(Edit::SetStep { track, pattern: 0, step, value: Some(chord) }));
+        }
+        ok(p.apply(Edit::SetMidiOut { track, on: k % 3 == 2 }));
+        ok(p.apply(Edit::SetChannel { track, channel: (k < 4).then_some(k as u8) }));
+    }
+    let mut rig = Rig::new(&p);
+    let (tx, mut rx) = spsc::channel::<OutEvent>(tinvo::engine::MIDI_OUT_QUEUE);
+    rig.engine.attach_midi_out(tx);
+    let mut rng = Rng::new(12);
+    let (mut calls, mut sent) = (0, 0);
+    for i in 0..3000u64 {
+        let mut r = |n: u64| rng.next_u64() % n;
+        match i % 300 {
+            0 => rig.send(Command::PlaySong { entry: 0 }),
+            200 => rig.send(Command::Stop),
+            _ => {}
+        }
+        if i % 7 == 0 {
+            let (track, first) = arps[r(arps.len() as u64) as usize];
+            let k = r(ap::COUNT as u64) as usize;
+            let value = arp::PARAMS[k].from_unit(r(101) as f32 / 100.0);
+            rig.send(Command::Edit(Edit::SetParam { track, index: (first + k) as u8, value }));
+            rig.send(Command::Edit(Edit::SetTempo(60.0 + r(240) as f32)));
+        }
+        for _ in 0..rng.next_u64() % 6 {
+            let _ = rig.live.push(random_message(&mut rng));
+        }
+        calls += rig.callback();
+        sent += std::iter::from_fn(|| rx.pop()).filter(|e| matches!(e, OutEvent::Message { .. })).count();
+    }
+    assert!(sent > 1000, "{sent} messages");
     calls
 }
 
@@ -1009,7 +1071,7 @@ fn streamed_clips() -> usize {
 type Check = fn() -> usize;
 
 fn main() {
-    let checks: [(&str, Check); 13] = [
+    let checks: [(&str, Check); 14] = [
         ("the demo song", demo_song),
         ("every strip stage, bus and ramp, with a sample", heavy_song),
         ("as many tracks as a project holds, likewise", full_song),
@@ -1017,6 +1079,7 @@ fn main() {
         ("audio clips replaced, moved and cut while playing", clips),
         ("long audio clips streamed from disk", streamed_clips),
         ("live notes", live_notes),
+        ("arpeggios of steps and live keys", arpeggios),
         ("recording notes and count-ins", recording_notes),
         ("MIDI out and its clock", midi_out),
         ("the capture side of recording", capture),

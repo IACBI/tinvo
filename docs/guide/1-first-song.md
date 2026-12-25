@@ -168,9 +168,30 @@ Added Synth track
 
 `Tab` goes back to the grid. Chapter 2, [Sounds](2-sounds.md), goes through what the instruments can do.
 
+## Arpeggios
+
+A track can also play its chords a note at a time. `f` turns the panel's page, and the synth's third page is its arpeggiator. `Arp mode` turns it on and says in which order the notes come; three presses of `→` make it go up and down again:
+
+**Press:** `f` ×2 `Tab` `→` ×3
+
+<!-- screen 100x24 rows 20-24 -->
+```text
+── Keys · Synth · arpeggiator ────────────────────────────────────────── step 1: C3maj v100 len16 ──
+ Volume            +0.0 dB   Pan                     C   Arp mode          up-down
+ Arp rate             1/16   Arp octaves             1   Arp gate           50.0 %
+
+Arpeggiator: held chords as runs of single notes (f: buses and master)
+```
+
+`Arp rate` is how fast the notes follow each other, `Arp octaves` repeats the chord in the octaves above, and `Arp gate` is how much of its time each note sounds: low is short and dry, `100 %` joins them. The run starts with each step and lasts as long as the step does, so a chord held for a bar fills the bar. Listen with `Space`; keys you hold on a MIDI keyboard are arpeggiated the same way.
+
+This song keeps its chords whole, so `0` turns it off again, and `f` goes back round to the first page:
+
+**Press:** `0` `Tab` `f` ×3
+
 ## Staying in key
 
-The bass plays a D# and the chord an E, a semitone apart: they do not belong to the same key. `h` gives the project a key and a scale, to see such notes by:
+The bass plays a D#, the minor third above C, and the chord an E, the major one: a semitone apart, they clash. `h` gives the project a key and a scale, to see such notes by:
 
 **Press:** `h` type `C minor` `Enter` `v`
 

@@ -821,7 +821,9 @@ It comes in three parts, each merged on its own, and ships whole with 0.33.0, wh
 - They go on a track the way a file does, as one undo step. The list stays open to try the next one, plays the track's first note when nothing is playing, and plays and stops with `Space`.
 - Tests: every sound played through the engine and measured for its level at 0 dB and against its group, four notes at full velocity below -1 dBFS, tuning within 5 cents at three notes of its range, DC, clicks at a note's start and end, its tail, steadiness while held, and its difference from the others of its group; in the editor, the groups, trying one after another, undo, names, and the refusals a file gets.
 
-Known limits: the sounds were balanced by measurement, not by ear. Some send to the project's delay, reverb and chorus, and so follow its settings. A drum put on a track with low notes plays low.
+The sounds were balanced by measurement, then listened to one after another before the release.
+
+Known limits: some send to the project's delay, reverb and chorus, and so follow its settings. A drum put on a track with low notes plays low.
 
 #### 18b: Scale and tap tempo ✅
 
@@ -830,7 +832,17 @@ Known limits: the sounds were balanced by measurement, not by ear. Some send to 
 - `j` taps the tempo: from the third tap, the mean of the intervals near their median, in whole BPM, one undo step a run.
 - Tests: each way a `scale` line can be wrong, older formats, undo and redo, chords at the ends of MIDI's range, every degree of the seven-note scales, kits and drums, the header at each width, uneven, missed and doubled taps, and held keys; the fuzzer reads projects with a scale and moves their steps along it.
 
-Known limits: an instrument sampled with one key to each zone is taken for a kit, and a drum plugin for a melodic one. The scale is one for the whole project and names its black keys as sharps. Beats slower than 30 BPM cannot be tapped. Only the Windows console tells a held key for certain; elsewhere it goes by the time between presses.
+Known limits: an instrument sampled with one key to each zone is taken for a kit, and a drum plugin for a melodic one. The scale is one for the whole project and names its black keys as sharps. Beats slower than 30 BPM cannot be tapped. Only the Windows console tells a held key for certain; elsewhere it goes by the time between presses, and a third tap held down there has already dropped what could be redone.
+
+#### 18c: Arpeggiator ✅
+
+- Four track parameters after the strip and sends (format 24): mode, rate, octaves and gate, on every kind whose notes are held. Lanes, controllers, sounds and undo treat them as any other.
+- A step's run counts from the step and swings with its pattern, along tempo points and ramps; the next step to sound takes over. Ratchets take the chord's notes in turn. Random order is the same on each Play and in each export.
+- Live keys keep to the song's grid, or run at the tempo while nothing plays. Takes record the keys.
+- `arp.rs` holds the order and timing for both the engine and MIDI export. Only the next note is ever held, so queues do not grow with the rate or the length.
+- Tests: order for each mode and octave, frames at several tempos and along a ramp, any buffer size, takeover, ratchets, micro-timing, lanes, every way a key can end, releases on MIDI out, random songs compared note by note with their MIDI files, an export against playback, a plugin instrument, and no allocation.
+
+Known limits: drum tracks have none. A key tapped just before its grid point while the song plays is silent. A chord struck while it is off is not picked up when it turns on. A MIDI file holds every chance step, so there each one takes over.
 
 ## Known limitations of the foundation
 

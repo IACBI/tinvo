@@ -767,6 +767,7 @@ fn project_seeds() -> Vec<Vec<u8>> {
             "tinvo 21\nsong A B\n\ntrack audio\nclip 0 0 0 48000 0 0 0 a.wav\nclip 1 6 100 9 -6 1 2 b c.wav\nend\n",
             "tinvo 22\nsong A B\nloop 1 1\n\ntrack audio\nclip 1 0 10 100 0 0 0 t.wav\ntake 1 0 10 100 t.wav\ntake 1 0 0 90 u v.wav\nend\n",
             "tinvo 23\nmaster_insert 1 eq\n\ngroup G\ninsert 2 drive\nend\n\ncontrol 1 20 reverb_decay\ncontrol 1 21 master.insert1.bypass\ncontrol 2 20 group1.volume\ncontrol 16 119 group1.insert2.bypass\n\ntrack synth\ninsert 0 chorus\ncontrol 1 74 cutoff\ncontrol 1 7 volume\ncontrol 1 71 insert0.bypass\nlane 0 cutoff ramp\nend\n",
+            "tinvo 24\ntempo 97\nswing 61\n\ntrack synth\nparam arp_mode 5\nparam arp_rate 5\nparam arp_octaves 3\nparam arp_gate 0.05\ncontrol 1 74 arp_gate\nlane 0 arp_mode ramp\nstep 0 60 100 64 100 1 7 4,7,11\nstep 3 48 90 3 50 1 -12 12\npoint 0 0 1\npoint 0 9 5\nend\n",
             "tinvo 24\nscale F# dorian\n\ntrack synth\nstep 0 60 100 1 100 1 0 1,4,10\nend\n",
             "tinvo 16\nmaster_insert 0 plugin org.tinvo.fuzz.fx\n\ngroup G\ninsert 7 plugin org.tinvo.fuzz.fx\nend\n\ntrack plugin org.tinvo.fuzz.synth\ngroup 1\nparam send_reverb -12\ninsert 1 plugin org.tinvo.fuzz.fx\ninsert_param 1 bypass 1\nstep 0 60 100 1 100 1 0 -\nend\n",
         ]

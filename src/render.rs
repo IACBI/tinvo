@@ -788,6 +788,36 @@ mod tests {
     }
 
     #[test]
+    fn an_export_has_the_random_arpeggio_playback_has() {
+        let mut p = Project::new();
+        p.apply(Edit::AddTrack(InstrumentKind::Synth)).unwrap();
+        let first = crate::strip::first_arp_param(InstrumentKind::Synth).unwrap();
+        for (i, v) in [5.0, 5.0, 3.0, 0.7].into_iter().enumerate() {
+            p.apply(Edit::SetParam { track: 0, index: (first + i) as u8, value: v }).unwrap();
+        }
+        p.tracks[0].steps[0][0] = Some(Step { chord: [4, 7, 11], ..Step::new(48, 100, 16) });
+        p.mix[crate::mix::mp::LIMITER] = 0.0;
+        let opts = RenderOptions { loops: 2, max_tail_seconds: 0.0, source: Source::Pattern(0), ..Default::default() };
+        let out = render(&p, &[], &opts);
+        assert!(out.iter().any(|x| x.abs() > 0.01));
+        for size in [1, 77, 4096] {
+            let mut e = Engine::with_edits(opts.sample_rate as f32, &p.to_edits(), Arc::new(Shared::new()), None);
+            // Played a while and stopped before, as an editor's engine is.
+            e.handle(Command::Play);
+            e.process(&mut vec![0.0; 2 * 7000]);
+            e.handle(Command::Stop);
+            e.process(&mut vec![0.0; 2 * 480_000]);
+            e.handle(Command::Play);
+            let mut heard = vec![0.0; out.len()];
+            heard.chunks_mut(2 * size).for_each(|b| e.process(b));
+            // The voices stolen and their phases start afresh; so does what
+            // is heard, but for the last bits of what rang before.
+            let worst = heard.iter().zip(&out).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+            assert!(worst < 1e-4, "{size}-frame buffers: {worst}");
+        }
+    }
+
+    #[test]
     fn a_song_with_tempo_points_renders_as_long_as_the_engine_plays_it() {
         let mut p = two_patterns();
         p.song = vec![0, 0, 0];

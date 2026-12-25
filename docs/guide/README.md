@@ -3,7 +3,7 @@
 How to make music with TINVO, from the first beat to a finished mix. The [README](../../README.md) covers installing it; this guide starts once `tinvo` runs.
 
 1. [Your first song](1-first-song.md): a beat, a bass line, chords, a song and an export, step by step.
-2. [Sounds](2-sounds.md): the synths, drums, sampler, slicing, plugins and automation.
+2. [Sounds](2-sounds.md): the sounds that come with TINVO, the synths, drums, sampler, slicing, plugins and automation.
 3. [Recording](3-recording.md): a MIDI keyboard, vocals and guitars on audio tracks, takes and comps, and fitting recordings to the song.
 4. [Mixing and export](4-mixing.md): the channel strip, groups, sends and inserts, the master, loudness and stems.
 5. [Troubleshooting](5-troubleshooting.md): when something does not work.
@@ -17,7 +17,7 @@ A few words the guide uses throughout:
 - **Pattern**: a loop of 1 to 64 steps for every track at once, `A` to `P`. Each has its own step length and time signature.
 - **Song**: a row of up to 256 entries, each playing a pattern. In an entry, a track can play another pattern or rest. Markers name sections; a loop region repeats part of the song.
 - **Clip**: a stretch of a WAV file placed on an audio track, at a song entry and a point inside it. A **take** is a recording that became a clip.
-- **Panel**: the selected track's parameters, a page at a time (`f`): instrument, channel strip, group, buses and master, insert effects.
+- **Panel**: the selected track's parameters, a page at a time (`f`): instrument, channel strip, arpeggiator, group, buses and master, insert effects.
 - **Undo**: almost everything is one undo step (`u`), up to 1000 back, and `U` redoes.
 
 ## Reading this guide
