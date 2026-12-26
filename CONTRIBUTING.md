@@ -39,10 +39,10 @@ If you changed an audio backend, run `tinvo probe` on that platform and say in t
 
 A release is a pull request that sets the version in `Cargo.toml` and dates its section in `CHANGELOG.md`; the release workflow (`.github/workflows/release.yml`) builds and tries the downloads on it. Once it is merged, the tag `vVERSION` on `main` makes the workflow build them again and publish the GitHub release with the changelog's section as its notes.
 
-The package managers follow once the release is out. Take the checksums from its `SHA256SUMS`:
+The package managers follow once the release is out:
 
-- **Homebrew:** in [IACBI/homebrew-tap](https://github.com/IACBI/homebrew-tap), open a pull request that sets the version in the four URLs of `Formula/tinvo.rb` and the `sha256` under each. Its checks install and test the formula on macOS and Linux; merge once they pass.
-- **winget** (once `IACBI.TINVO` is in the community repository): copy the package's last folder in [microsoft/winget-pkgs](https://github.com/microsoft/winget-pkgs) to `manifests/i/IACBI/TINVO/VERSION`, then set the version, URLs, nested paths, `InstallerSha256`, `ReleaseDate` and `ReleaseNotesUrl`. Check it with `winget validate --manifest FOLDER`, try it with that repository's `Tools/SandboxTest.ps1`, and open a pull request with that one version.
+- **Homebrew:** [IACBI/homebrew-tap](https://github.com/IACBI/homebrew-tap) looks for a release once a day, tests the new formula on macOS and Linux and publishes it if that passes. Start it at once with `gh workflow run update.yml -R IACBI/homebrew-tap`, and see that the run is green. GitHub turns the daily run off after 60 days without a commit there; `gh workflow enable update.yml -R IACBI/homebrew-tap` turns it on again.
+- **winget** (once `IACBI.TINVO` is in the community repository): copy the package's last folder in [microsoft/winget-pkgs](https://github.com/microsoft/winget-pkgs) to `manifests/i/IACBI/TINVO/VERSION`, then set the version, URLs, nested paths, `InstallerSha256` (from the release's `SHA256SUMS`), `ReleaseDate` and `ReleaseNotesUrl`. Check it with `winget validate --manifest FOLDER`, try it with that repository's `Tools/SandboxTest.ps1`, and open a pull request with that one version.
 
 ## Style
 
