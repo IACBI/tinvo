@@ -73,7 +73,15 @@ The roadmap is in [docs/ROADMAP.md](https://github.com/IACBI/tinvo/blob/main/doc
 
 ### Installation
 
-Download the file for your system from the [latest release](https://github.com/IACBI/tinvo/releases/latest) and unpack it; there is nothing to install. Run `tinvo` from a terminal in the unpacked folder (`.\tinvo` in PowerShell, `./tinvo` on Linux and macOS).
+On macOS and Linux, with [Homebrew](https://brew.sh):
+
+```bash
+brew install IACBI/tap/tinvo
+```
+
+`brew upgrade tinvo` updates it.
+
+Or download the file for your system from the [latest release](https://github.com/IACBI/tinvo/releases/latest) and unpack it; there is nothing to install. Run `tinvo` from a terminal in the unpacked folder (`.\tinvo` in PowerShell, `./tinvo` on Linux and macOS).
 
 | System | File |
 |---|---|
@@ -81,7 +89,7 @@ Download the file for your system from the [latest release](https://github.com/I
 | macOS (Apple silicon and Intel) | `tinvo-VERSION-macos-universal.tar.gz` |
 | Linux | `tinvo-VERSION-linux-x86_64.tar.gz`, or `-linux-arm64.tar.gz` on an ARM machine |
 
-The programs are not signed with a paid certificate, so the first start may be held up. On macOS, run `xattr -d com.apple.quarantine tinvo` in the folder; on Windows, if SmartScreen steps in, choose "More info", then "Run anyway". `SHA256SUMS` lists each file's checksum, and `gh attestation verify FILE --repo IACBI/tinvo` proves that this repository's release workflow built each archive.
+The programs are not signed with a paid certificate, so the first start of a downloaded file may be held up. On macOS, run `xattr -d com.apple.quarantine tinvo` in the folder; on Windows, if SmartScreen steps in, choose "More info", then "Run anyway". `SHA256SUMS` lists each file's checksum, and `gh attestation verify FILE --repo IACBI/tinvo` proves that this repository's release workflow built each archive.
 
 Or build it yourself:
 
@@ -296,7 +304,15 @@ Yol haritası [docs/ROADMAP.md](https://github.com/IACBI/tinvo/blob/main/docs/RO
 
 ### Kurulum
 
-[Son sürümden](https://github.com/IACBI/tinvo/releases/latest) sistemine uyan dosyayı indirip aç, kurulum gerekmez. Açtığın klasörde bir terminalden `tinvo`'yu çalıştır (PowerShell'de `.\tinvo`, Linux ve macOS'ta `./tinvo`).
+macOS ve Linux'ta [Homebrew](https://brew.sh) ile:
+
+```bash
+brew install IACBI/tap/tinvo
+```
+
+Güncellemek için `brew upgrade tinvo` yeterli.
+
+Homebrew kullanmıyorsan [son sürümden](https://github.com/IACBI/tinvo/releases/latest) sistemine uyan dosyayı indirip aç, kurulum gerekmez. Açtığın klasörde bir terminalden `tinvo`'yu çalıştır (PowerShell'de `.\tinvo`, Linux ve macOS'ta `./tinvo`).
 
 | Sistem | Dosya |
 |---|---|
@@ -304,7 +320,7 @@ Yol haritası [docs/ROADMAP.md](https://github.com/IACBI/tinvo/blob/main/docs/RO
 | macOS (Apple silicon ve Intel) | `tinvo-VERSION-macos-universal.tar.gz` |
 | Linux | `tinvo-VERSION-linux-x86_64.tar.gz`, ARM bir makinede `-linux-arm64.tar.gz` |
 
-Programlar ücretli bir sertifikayla imzalanmadığı için sistem ilk açılışta engelleyebilir. macOS'ta klasörün içinde `xattr -d com.apple.quarantine tinvo` çalıştır; Windows'ta SmartScreen çıkarsa "Ek bilgi", ardından "Yine de çalıştır" de. Dosyaların sağlama toplamları `SHA256SUMS` içinde; `gh attestation verify FILE --repo IACBI/tinvo` da her arşivi bu deponun release workflow'unun derlediğini kanıtlar.
+Programlar ücretli bir sertifikayla imzalanmadığı için sistem, indirdiğin dosyayı ilk açılışta engelleyebilir. macOS'ta klasörün içinde `xattr -d com.apple.quarantine tinvo` çalıştır; Windows'ta SmartScreen çıkarsa "Ek bilgi", ardından "Yine de çalıştır" de. Dosyaların sağlama toplamları `SHA256SUMS` içinde; `gh attestation verify FILE --repo IACBI/tinvo` da her arşivi bu deponun release workflow'unun derlediğini kanıtlar.
 
 Kendin derlemek istersen:
 
