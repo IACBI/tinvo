@@ -10,7 +10,7 @@ Author: 𝓐.𝓒.𝓑
 - A `terminal` theme, which keeps to your terminal's background and its own 16 colours. It looks as the default theme did until now.
 
 ### Changed
-- The `default` and `light` themes have colours and a background of their own, so they look the same in every terminal and can be read in all of them. The old look of `default` is now `base = terminal` (`F2`, Colours), which is made for a dark background; the old `light`, which took the terminal's background, is gone. Colours you set yourself stay as they are; the new role `canvas` is the background. A settings file made from all of `tinvo settings` names every colour: delete its colour lines to get the new ones.
+- The `default` and `light` themes have colours and a background of their own, so they look the same in every terminal and can be read in all of them. The old look of `default` is now `base = terminal` (`F2`, Colours), which is made for a dark background; the old `light`, which took the terminal's background, is gone. Colours you set yourself stay as they are; the new role `canvas` is the background. A settings file made from all of `tinvo settings` names every colour. With the old `default` it opens as `terminal`, and choosing another theme replaces its colours; with the old `light`, delete its colour lines to get the new ones.
 - These no longer differ by colour alone: in the grid a chord is bold and a step that may not play is underlined, the piano roll draws such a step lighter, and the clip view marks muted tracks with `M` and underlines the loop.
 - The level meters of tracks below each other no longer run into one block.
 - An empty project's bottom line shows how to add a track.

@@ -328,9 +328,9 @@ pub fn parse(text: &str) -> Result<Settings, String> {
     keys.yield_late_defaults(&bound);
     keys.check()?;
     let mut base = base.unwrap_or(theme::BUILT_IN[0]);
-    // A file that names every colour but the canvas was printed before there
-    // was one. Its colours are those `terminal` has now: as that theme they
-    // look as they did, and another theme replaces them.
+    // A full file from before the canvas has the colours that `terminal` has
+    // now: as that theme they look as they did, and another theme replaces
+    // them.
     if base == "default" && from_before_the_canvas(&styles) {
         base = "terminal";
     }
@@ -341,13 +341,13 @@ pub fn parse(text: &str) -> Result<Settings, String> {
     Ok(Settings { keys, base, theme, ..settings })
 }
 
-/// Whether `styles` names every role but the canvas, most of them in the
-/// colours the default theme had before there was one.
+/// Whether `styles` are the colours `tinvo settings` printed before there
+/// was a canvas: that role is not named, and most of all roles (older
+/// releases had fewer) have the default theme's colours of then.
 fn from_before_the_canvas(styles: &[(Role, crate::tui::Style)]) -> bool {
     let old = Theme::built_in("terminal").unwrap_or_default();
-    styles.len() == Role::ALL.len() - 1
-        && styles.iter().all(|&(r, _)| r != Role::Canvas)
-        && styles.iter().filter(|&&(r, s)| old.get(r) == s).count() > styles.len() / 2
+    styles.iter().all(|&(r, _)| r != Role::Canvas)
+        && styles.iter().filter(|&&(r, s)| old.get(r) == s).count() > Role::ALL.len() / 2
 }
 
 impl Settings {
@@ -678,19 +678,31 @@ mod tests {
 
     #[test]
     fn a_full_file_from_before_the_canvas_keeps_its_look() {
-        // As 0.33.0 printed it, with one colour of the user's own.
+        // As 0.33.0, 0.30.0 and 0.25.0 printed it, with one colour of the
+        // user's own.
         let old = Settings { base: "terminal", theme: Theme::built_in("terminal").unwrap(), ..Settings::default() };
-        let text = old.to_text().replace("base = terminal", "base = default").replace("canvas = default\n", "");
-        let text = text.replace("drum = bright-cyan", "drum = red");
-        let mut s = parse(&text).unwrap();
-        assert_eq!(s.base, "terminal");
-        assert_eq!(s.theme.get(Role::Title), old.theme.get(Role::Title));
-        s.set_base("light");
-        let light = Theme::built_in("light").unwrap();
-        for &r in Role::ALL.iter().filter(|&&r| r != Role::Drum) {
-            assert_eq!(s.theme.get(r), light.get(r), "{}", r.id());
+        let printed = |missing: &[&str]| {
+            let text =
+                old.to_text().replace("base = terminal", "base = default").replace("drum = bright-cyan", "drum = red");
+            let named = |l: &&str| !missing.iter().any(|m| l.starts_with(&format!("{m} = ")));
+            text.lines().filter(named).map(|l| format!("{l}\n")).collect::<String>()
+        };
+        let text = printed(&["canvas"]);
+        for missing in [
+            &["canvas"][..],
+            &["canvas", "off_scale", "in_scale"],
+            &["canvas", "off_scale", "in_scale", "clip", "clip_start", "clip_selected"],
+        ] {
+            let mut s = parse(&printed(missing)).unwrap();
+            assert_eq!(s.base, "terminal", "without {missing:?}");
+            assert_eq!(s.theme.get(Role::Title), old.theme.get(Role::Title));
+            s.set_base("light");
+            let light = Theme::built_in("light").unwrap();
+            for &r in Role::ALL.iter().filter(|&&r| r != Role::Drum) {
+                assert_eq!(s.theme.get(r), light.get(r), "{}", r.id());
+            }
+            assert_eq!(s.theme.get(Role::Drum), theme::parse_style("red").unwrap());
         }
-        assert_eq!(s.theme.get(Role::Drum), theme::parse_style("red").unwrap());
         // Whatever changes, the file still reads back as it was set.
         let mut changed = vec![parse(&text).unwrap(); 5];
         changed[0].mouse = false;
