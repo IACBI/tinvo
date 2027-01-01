@@ -310,7 +310,7 @@ mod tests {
         let faint = [BlackKey, MeterEmpty];
         let backgrounds = [PlayColumn, CursorColumn, StatusBar];
         // Text the playing step's background, or the cursor's column, can be
-        // under.
+        // under: a role with a background of its own keeps that.
         let played = [Note, Chord, Chance, Muted, Entry, EntryLoop, Marker];
         let on_cursor_column = [Note, Chord, Chance, Entry, EntryLoop, Marker];
         for name in ["default", "light"] {

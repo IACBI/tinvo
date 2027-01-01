@@ -12,7 +12,7 @@ What to try when something does not work, roughly in the order people run into i
 
 **"TINVO needs at least 64x16".** Make the terminal window larger, or the font smaller. 100×30 or more shows a whole pattern and most of the panel.
 
-**Lines and blocks look broken.** TINVO draws with Unicode box and block characters and ANSI colours. Use a terminal with UTF-8 and a font that has them: Windows Terminal on Windows, and any current terminal on Linux and macOS. The default theme is dark and brings its own background; `light` is for bright rooms, and `terminal` uses your terminal's own colours (`F2`, Colours, `base`). Use `terminal` too if the colours look wrong, as in a terminal with only 16 of them.
+**Lines and blocks look broken.** TINVO draws with Unicode box and block characters and ANSI colours. Use a terminal with UTF-8 and a font that has them: Windows Terminal on Windows, and any current terminal on Linux and macOS. The default theme is dark and brings its own background; `light` is for bright rooms, and `terminal` uses your terminal's own colours and is made for a dark background (`F2`, Colours, `base`). Use `terminal` too if the colours look wrong, as in a terminal with only 16 of them.
 
 **"… is open in another TINVO session".** A project is opened by one session at a time. Close it there. If that session is gone (it crashed or the machine restarted), the lock goes with it and the project opens normally.
 

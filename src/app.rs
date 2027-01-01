@@ -9010,7 +9010,9 @@ impl App {
                     _ if self.beat_at(i).is_some() => (" · ".to_string(), self.style(Role::Beat)),
                     _ => (" · ".to_string(), dim),
                 };
-                if self.play_step(self.track) == Some(i) {
+                // A note outside the scale keeps its own background, which
+                // its colour is read on.
+                if self.play_step(self.track) == Some(i) && st.bg == Color::Default {
                     st.bg = self.style(Role::PlayColumn).bg;
                 }
                 if i == self.step && pitch == self.roll_note {
@@ -9563,7 +9565,7 @@ impl App {
                 if (t.mute || group_muted) && t.steps[self.pattern][i].is_some() && !outside {
                     st.fg = self.style(Role::Muted).fg;
                 }
-                if self.play_step(ti) == Some(i) {
+                if self.play_step(ti) == Some(i) && st.bg == Color::Default {
                     st.bg = self.style(Role::PlayColumn).bg;
                 }
                 if selected && i == self.step {
@@ -9961,16 +9963,7 @@ impl App {
                         self.prompt_with_help(s, y, w, &what, help, " file: ")
                     }
                 };
-                // Typing or pasting more is cut; the line says why, first,
-                // so a long label cannot hide it.
-                let label = if text.len() + 4 > MAX_PROMPT {
-                    format!("[{MAX_PROMPT} bytes, full] {label}")
-                } else if self.paste_cut {
-                    format!("[paste cut] {label}")
-                } else {
-                    label
-                };
-                self.draw_input(s, 0, y, w, &label, text);
+                self.draw_input(s, 0, y, w, &self.cut_label(label, text), text);
             }
             Mode::Confirm(Confirm::Quit) => {
                 s.put(0, y, "Unsaved changes. Quit anyway? (y/n)", prompt);
@@ -10271,7 +10264,7 @@ impl App {
             }
         }
         if let Mode::Prompt(PromptKind::Style(r), text) = &self.mode {
-            self.draw_input(s, 2, h.saturating_sub(2), s.width(), &style_prompt(*r), text);
+            self.draw_input(s, 2, h.saturating_sub(2), s.width(), &self.cut_label(style_prompt(*r), text), text);
             return;
         }
         let hint = if page.capture {
@@ -10288,6 +10281,18 @@ impl App {
             fit_hints(&hints, "Esc close", list_cols(s))
         };
         self.draw_list_end(s, &hint);
+    }
+
+    /// A prompt's label; where typing or pasting more into `text` is cut it
+    /// says why, first, so a long label cannot hide it.
+    fn cut_label(&self, label: String, text: &str) -> String {
+        if text.len() + 4 > MAX_PROMPT {
+            format!("[{MAX_PROMPT} bytes, full] {label}")
+        } else if self.paste_cut {
+            format!("[paste cut] {label}")
+        } else {
+            label
+        }
     }
 
     /// A list's entries from row 4 down to above the hint line, keeping the
@@ -15221,6 +15226,17 @@ mod tests {
         a.theme = Theme::default();
         a.project.tracks[3].mute = true;
         assert_eq!(frame(&a).style_at(LEFT + CELL, 5), a.style(Role::OffScale), "readable on a muted track");
+        // Readable while it plays too, where the column is pale.
+        a.theme = Theme::built_in("light").unwrap();
+        a.project.tracks[3].mute = false;
+        for (step, role) in [(0u8, Role::Note), (1, Role::OffScale)] {
+            a.play_pos = Some(PlayPosition { entry: None, pattern: 0, step, pulse: 6 * u16::from(step) });
+            let played = frame(&a).style_at(LEFT + u16::from(step) * CELL, 5);
+            let bg = if role == Role::Note { Role::PlayColumn } else { role };
+            assert_eq!(played, Style { bg: a.style(bg).bg, ..a.style(role) });
+        }
+        a.play_pos = None;
+        a.theme = Theme::default();
 
         keys(&mut a, &[Key::Home, Key::Char('v')]);
         a.roll_note = 61;
@@ -15461,6 +15477,10 @@ mod tests {
         let mut narrow = Screen::new(MIN_W, 24);
         a.draw(&mut narrow);
         assert!(narrow.row_text(23).starts_with("[4096 bytes, full] Export"), "{}", narrow.row_text(23));
+        // The colour prompt is drawn by the settings page.
+        a.mode = Mode::Prompt(PromptKind::Style(Role::Title), "a".repeat(MAX_PROMPT - 1));
+        a.draw(&mut s);
+        assert!(s.row_text(22).contains("[4096 bytes, full] Colour of title"), "{}", s.row_text(22));
         a.mode = Mode::Prompt(PromptKind::Rename, "a".repeat(MAX_PROMPT - 4));
         a.draw(&mut s);
         assert!(!s.row_text(23).contains("full"), "{}", s.row_text(23));
