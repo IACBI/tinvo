@@ -343,7 +343,7 @@ fn cmd_render(args: &[String]) -> Result<(), String> {
     render::check_length(&project, &opts, format)?;
     let mut plugins = plugin_source(&project)?;
     let start = Instant::now();
-    let mut file = wav::FileWriter::create(out.as_ref(), 2, opts.sample_rate, format)?;
+    let mut file = wav::FileWriter::create_over(out.as_ref(), 2, opts.sample_rate, format)?;
     let mut meter = ExportMeter::new(opts.sample_rate);
     let frames = render::render_into(&project, &track_samples, &clips, &opts, &mut *plugins, &mut |b| {
         meter.push(b);
@@ -354,7 +354,7 @@ fn cmd_render(args: &[String]) -> Result<(), String> {
     // that fails leaves the mix as it was too.
     let mut files = Vec::new();
     for (path, part) in stem_paths {
-        let mut file = wav::FileWriter::create(&path, 2, opts.sample_rate, format)?;
+        let mut file = wav::FileWriter::create_over(&path, 2, opts.sample_rate, format)?;
         let stem = render::stem_project(&project, part);
         render::render_into(&stem, &track_samples, &clips, &opts, &mut *plugins, &mut |b| file.write(b))?;
         files.push((path, file));
@@ -406,28 +406,9 @@ fn cmd_render(args: &[String]) -> Result<(), String> {
 /// Reads a MIDI file into a new project file, which must not exist yet.
 fn cmd_import(args: &[String]) -> Result<(), String> {
     let [input, out] = args else { return Err(format!("import needs SONG.mid and OUT.tvo{SEE_HELP}")) };
-    let out_path = std::path::Path::new(out);
-    if out_path.exists() {
-        return Err(format!("{} exists; import writes a new project", shown(out)));
-    }
+    let new = NewProject::at(out, "import")?;
     let imported = smf::load(input.as_ref())?;
-    // Written beside it and given its name only if that is still free.
-    let failed = |e: std::io::Error| format!("{}: {e}", shown(out));
-    let (mut file, temp) = tinvo::fsutil::create_temp_beside(out_path).map_err(failed)?;
-    let written = std::io::Write::write_all(&mut file, imported.project.to_text().as_bytes())
-        .and_then(|()| file.sync_all())
-        .and_then(|()| {
-            drop(file);
-            tinvo::fsutil::rename_new(&temp, out_path)
-        });
-    if let Err(e) = written {
-        let _ = std::fs::remove_file(&temp);
-        return Err(if e.kind() == std::io::ErrorKind::AlreadyExists {
-            format!("{} exists; import writes a new project", shown(out))
-        } else {
-            failed(e)
-        });
-    }
+    new.write(&imported.project)?;
     println!("Imported {} to {}: {}", shown(input), shown(out), imported.summary());
     Ok(())
 }
@@ -571,44 +552,61 @@ fn cmd_rework(args: &[String], name: &str, work: impl Fn(&[String]) -> Result<Wo
 
 fn cmd_demo(args: &[String]) -> Result<(), String> {
     let [out] = args else { return Err(format!("demo needs exactly one OUT.tvo{SEE_HELP}")) };
-    if out.starts_with('-') {
-        return Err(format!("unknown option '{}'{SEE_HELP}", shown(out)));
-    }
-    // Only a project's name: never a WAV file or another file's.
-    if !std::path::Path::new(out).extension().is_some_and(|e| e.eq_ignore_ascii_case("tvo")) {
-        return Err(format!("{}: give a name ending in .tvo", shown(out)));
-    }
-    // Not under a project a session has open, even with its file gone: its
-    // next save would replace the demo.
-    let path = std::path::Path::new(out);
-    // Where a lock cannot be made (a name too long for `.lock`), the demo is
-    // still written, as a save is.
-    let _lock = match tinvo::lock::Lock::acquire(path) {
-        Err(e @ tinvo::lock::Error::Held(_)) => return Err(e.describe(path)),
-        lock => lock.ok(),
-    };
-    let exists = || format!("{} exists; demo writes a new project", shown(out));
-    if std::fs::symlink_metadata(path).is_ok() {
-        return Err(exists());
-    }
-    // Written beside it and given its name only if that is still free.
-    let failed = |e: std::io::Error| format!("{}: {e}", shown(out));
-    let (mut file, temp) = tinvo::fsutil::create_temp_beside(path).map_err(failed)?;
-    let written = std::io::Write::write_all(&mut file, Project::demo().to_text().as_bytes())
-        .and_then(|()| file.sync_all())
-        .and_then(|()| {
-            drop(file);
-            tinvo::fsutil::rename_new(&temp, path)
-        });
-    if let Err(e) = written {
-        let _ = std::fs::remove_file(&temp);
-        return Err(if e.kind() == std::io::ErrorKind::AlreadyExists { exists() } else { failed(e) });
-    }
+    NewProject::at(out, "demo")?.write(&Project::demo())?;
     println!("Wrote demo project to {}", shown(out));
     Ok(())
 }
 
-/// Outputs silence through the real device and reports callback timing.
+/// A project file a command makes, which must not exist yet.
+struct NewProject<'a> {
+    path: &'a std::path::Path,
+    /// The command, for its errors.
+    command: &'a str,
+    _lock: Option<tinvo::lock::Lock>,
+}
+
+impl<'a> NewProject<'a> {
+    fn at(out: &'a str, command: &'a str) -> Result<Self, String> {
+        if out.starts_with('-') {
+            return Err(format!("unknown option '{}'{SEE_HELP}", shown(out)));
+        }
+        // Only a project's name: never a WAV file or another file's.
+        let path = std::path::Path::new(out);
+        if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("tvo")) {
+            return Err(format!("{}: give a name ending in .tvo", shown(out)));
+        }
+        // Not under a project a session has open, even with its file gone:
+        // its next save would replace this one. Where a lock cannot be made
+        // (a name too long for `.lock`), it is still written, as a save is.
+        let _lock = match tinvo::lock::Lock::acquire(path) {
+            Err(e @ tinvo::lock::Error::Held(_)) => return Err(e.describe(path)),
+            lock => lock.ok(),
+        };
+        let new = Self { path, command, _lock };
+        if std::fs::symlink_metadata(path).is_ok() { Err(new.exists()) } else { Ok(new) }
+    }
+
+    fn exists(&self) -> String {
+        format!("{} exists; {} writes a new project", tinvo::fsutil::shown(self.path), self.command)
+    }
+
+    /// Written beside it and given its name only if that is still free.
+    fn write(&self, project: &Project) -> Result<(), String> {
+        let failed = |e: std::io::Error| format!("{}: {e}", tinvo::fsutil::shown(self.path));
+        let (mut file, temp) = tinvo::fsutil::create_temp_beside(self.path).map_err(failed)?;
+        let written = std::io::Write::write_all(&mut file, project.to_text().as_bytes())
+            .and_then(|()| file.sync_all())
+            .and_then(|()| {
+                drop(file);
+                tinvo::fsutil::rename_new(&temp, self.path)
+            });
+        written.map_err(|e| {
+            let _ = std::fs::remove_file(&temp);
+            if e.kind() == std::io::ErrorKind::AlreadyExists { self.exists() } else { failed(e) }
+        })
+    }
+}
+
 /// Takes the audio options out of `args`, returning the rest.
 fn audio_options(args: &[String]) -> Result<(StreamConfig, Vec<String>), String> {
     let mut config = StreamConfig::default();
@@ -902,6 +900,7 @@ fn cmd_plugins(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// Outputs silence through the real device and reports callback timing.
 fn cmd_probe(args: &[String]) -> Result<(), String> {
     let (config, args) = audio_options(args)?;
     let seconds: f64 = match args.as_slice() {

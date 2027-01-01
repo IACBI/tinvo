@@ -246,6 +246,38 @@ impl Action {
 /// active together, is taken from one of these instead of being refused, so
 /// a file written for an earlier TINVO still loads.
 const LATE: &[Action] = &[
+    Action::Marker,
+    Action::PrevMarker,
+    Action::NextMarker,
+    Action::LoopSection,
+    Action::SongPrev,
+    Action::SongNext,
+    Action::Settings,
+    Action::StepsFiner,
+    Action::StepsCoarser,
+    Action::BeatsDown,
+    Action::BeatsUp,
+    Action::BeatUnit,
+    Action::TempoPointDown,
+    Action::TempoPointUp,
+    Action::TempoPointClear,
+    Action::TempoRamp,
+    Action::MidiOutputs,
+    Action::RecordNotes,
+    Action::MidiChannel,
+    Action::MidiOut,
+    Action::TrackGroup,
+    Action::NewGroup,
+    Action::RenameGroup,
+    Action::MuteGroup,
+    Action::DeleteGroup,
+    Action::PrevEffect,
+    Action::NextEffect,
+    Action::EffectEarlier,
+    Action::EffectLater,
+    Action::RemoveEffect,
+    Action::InsertChain,
+    Action::Plugins,
     Action::PluginWindow,
     Action::Slice,
     Action::ClipView,
@@ -559,6 +591,16 @@ mod tests {
         k.yield_late_defaults(&[Action::Left, Action::Down]);
         k.check().unwrap();
         assert!(k.keys(Action::Scale).is_empty() && k.keys(Action::TapTempo).is_empty());
+        // As do keys whose default came right after settings files did.
+        for (key, late) in
+            [('d', Action::NewGroup), ('V', Action::MidiOut), ('J', Action::BeatUnit), ('C', Action::RecordNotes)]
+        {
+            let mut k = Keymap::default();
+            k.bind(Action::SaveAs, vec![c(key)]);
+            k.yield_late_defaults(&[Action::SaveAs]);
+            k.check().unwrap();
+            assert!(!k.keys(late).contains(&c(key)), "{key}");
+        }
     }
 
     #[test]
