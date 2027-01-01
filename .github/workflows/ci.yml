@@ -66,7 +66,7 @@ jobs:
       # against a real stream.
       - name: Install a virtual sound card
         if: runner.os == 'Windows'
-        uses: LABSN/sound-ci-helpers@e9d6ba52163a3283714a68412036ddf33f78d49c
+        uses: LABSN/sound-ci-helpers@55846af113d30a2e6aa99be178b41a59ea92c759
       # Windows refuses capture (E_ACCESSDENIED) until microphone access is
       # allowed, for desktop programs too.
       - name: Allow recording from it
