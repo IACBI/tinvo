@@ -101,7 +101,6 @@ pub struct Writer<W: Write + Seek> {
     buf: Vec<u8>,
 }
 
-/// Bytes before the sample data: RIFF + fmt (+ fact for float) + data headers.
 /// Whether a file of `samples` interleaved samples in `format` fits the
 /// sizes a WAV header holds.
 pub fn fits(samples: u64, format: SampleFormat) -> bool {
@@ -110,6 +109,7 @@ pub fn fits(samples: u64, format: SampleFormat) -> bool {
     (header_len(format) - 8).saturating_add(data_len).saturating_add(data_len & 1) <= u64::from(u32::MAX)
 }
 
+/// Bytes before the sample data: RIFF + fmt (+ fact for float) + data headers.
 fn header_len(format: SampleFormat) -> u64 {
     if format == SampleFormat::Float32 { 12 + 8 + 18 + 12 + 8 } else { 12 + 8 + 16 + 8 }
 }
@@ -269,6 +269,20 @@ impl FileWriter {
         let writer =
             Writer::new(BufWriter::with_capacity(1 << 16, file), channels, sample_rate, format, FILE_DITHER_SEED);
         w.inner = Some(writer.map_err(|e| w.error(&e))?);
+        Ok(w)
+    }
+
+    /// Like [`FileWriter::create`], for a file [`FileWriter::finish`] may
+    /// replace: as a save does, it replaces the file a symbolic link leads
+    /// to and not the link, and keeps its permissions on Unix.
+    pub fn create_over(path: &Path, channels: u16, sample_rate: u32, format: SampleFormat) -> Result<Self, String> {
+        let shown = |e: std::io::Error| format!("{}: {e}", crate::fsutil::shown(path));
+        let target = crate::fsutil::link_target(path).map_err(shown)?;
+        let w = Self::create(&target, channels, sample_rate, format)?;
+        #[cfg(unix)]
+        if let (Ok(old), Some(tmp)) = (std::fs::metadata(&target), &w.tmp) {
+            std::fs::set_permissions(tmp, old.permissions()).map_err(shown)?;
+        }
         Ok(w)
     }
 
@@ -607,6 +621,36 @@ pub(crate) mod tests {
 
     fn test_signal() -> Vec<f32> {
         (0..2000).map(|i| (i as f32 * 0.031).sin() * 0.8).collect()
+    }
+
+    #[test]
+    fn an_export_over_a_link_replaces_what_it_leads_to() {
+        let dir = std::env::temp_dir().join(format!("tinvo-wav-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("real")).unwrap();
+        let (real, link) = (dir.join("real").join("mix.wav"), dir.join("mix.wav"));
+        std::fs::write(&real, "old").unwrap();
+        if let Err(e) = crate::fsutil::tests::symlink_file(Path::new("real/mix.wav"), &link) {
+            eprintln!("skipped: no symbolic links here ({e})");
+            std::fs::remove_dir_all(&dir).unwrap();
+            return;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o640)).unwrap();
+        }
+        let mut w = FileWriter::create_over(&link, 1, 44_100, SampleFormat::Pcm16).unwrap();
+        w.write(&[0.5; 10]).unwrap();
+        w.finish().unwrap();
+        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert_eq!(decode(&std::fs::read(&real).unwrap()).unwrap().channels, 1);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&real).unwrap().permissions().mode() & 0o777, 0o640);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

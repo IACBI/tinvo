@@ -469,6 +469,12 @@ fn track_hits(
             if arp.is_some() {
                 let (pulse, division, shift, repeat) = (g.pulse, g.division, at - start, i as u32);
                 arp_hits.push(ArpHit { on, gate, pulse, division, step, repeat, shift });
+                // Each plays a note, unless the next comes at the same time:
+                // far more than can be written are refused before they are
+                // all held.
+                if arp_hits.len() > 2 * MAX_EVENTS {
+                    return Err(too_many());
+                }
                 continue;
             }
             let mut add = |note: u8| hits.push(hit(note, step.velocity, on, on + gate));
@@ -679,7 +685,8 @@ pub struct Import {
     pub project: Project,
     /// Notes placed on steps.
     pub notes: usize,
-    /// Notes left out: on drums TINVO does not have, past the 16th track,
+    /// Notes left out: on drums TINVO does not have, past the last track
+    /// it holds,
     /// a chord's fifth note or more, or past the most notes read.
     pub dropped: usize,
     /// The bars past the last pattern or song entry TINVO can hold were
@@ -1631,6 +1638,10 @@ mod tests {
         assert!(write(&p, Source::Song, 1).unwrap_err().contains("more than 1000000 MIDI events"));
         p.song.truncate(MAX_SONG / 2);
         assert!(write(&p, Source::Song, 1).is_ok());
+        // Refused too when an arpeggiator has to work the notes out first.
+        p.song = vec![0; MAX_SONG];
+        p.tracks[0].params[first_arp_param(InstrumentKind::Synth).unwrap()] = 1.0;
+        assert!(write(&p, Source::Song, MAX_LOOPS).unwrap_err().contains("more than 1000000 MIDI events"));
     }
 
     #[test]

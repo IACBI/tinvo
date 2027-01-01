@@ -286,7 +286,7 @@ fn set_queue_device(queue: AudioQueueRef, uid: &str) -> Result<(), String> {
         status
     };
     if status != 0 {
-        return Err(format!("opening the chosen output device (is it still connected?) (OSStatus {status})"));
+        return Err(format!("opening the chosen input device (is it still connected?) (OSStatus {status})"));
     }
     Ok(())
 }

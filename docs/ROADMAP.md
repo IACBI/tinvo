@@ -201,7 +201,7 @@ Known limits:
 
 Known limits:
 - Some keys are fixed: answering questions (`y`, `n`, `Esc`), the instrument number after adding a track, and editing text in prompts.
-- The built-in themes use the 16 ANSI colours, which each terminal's palette defines, so they look different from one terminal to another. The light theme's contrast was computed from the xterm and Windows Terminal (Campbell) palettes on a white background, and its views were looked at drawn with those palettes; it has not been looked at in a real light terminal.
+- The built-in themes used the 16 ANSI colours, which each terminal's palette defines, so their contrast differed from one terminal to another and was often too low. Since the review after 0.33.0 they have colours and a background of their own; the `terminal` theme still follows the terminal.
 - 24-bit colours need a terminal that supports them; others show something else or nothing.
 - A note held past the pattern's end is drawn as the pattern repeating. In a song whose next entry is another pattern, the note still sounds over it, but the roll does not show that.
 - There is no editor for the settings inside TINVO; the file is edited by hand.
@@ -423,7 +423,6 @@ A second review of the whole project, made with an independent model reading the
 - Dead code: accessors nothing used were removed, and the DSP module's documentation now names the two parts that allocate and run off the audio thread.
 
 Known limits (found bounded, and left for later):
-- A long note's release and the song view's length look up each song entry's tempo by searching the tempo points, so the work is bounded but grows with the square of the song's size; a table per entry, rebuilt on edits, would make it constant.
 - A change to one synth or mix parameter recomputes all of that instrument's or the mix's coefficients (both envelopes of every voice, every reverb gain), up to every 32 frames under automation.
 - Each synth voice computes its filter's `exp2` and `tan` every sample, also when nothing modulates the cutoff.
 - The piano roll formats a new string for every cell it draws.
@@ -511,6 +510,19 @@ Known limits (left as they are):
 - Of loopback MIDI ports, only Midi Through is refused as both input and output: others (loopMIDI, IAC) cannot be told from a device whose input and output share a name, and notes on a MIDI-out track go round through them for ever.
 - On macOS, a MIDI device plugged in after the start may not be listed until TINVO is started again (read in the code, not seen on a Mac).
 - Not run on real hardware: a device unplugged with plugin windows open, the ALSA sequencer's port types, and X errors on a plugin's connection. Their logic is unit-tested.
+
+## Review: the whole project after 0.33.0 ✅
+
+A review of all of 0.33.0 by three independent reviewers and by running the editor at three widths in every theme. Each finding was checked against the code, and each fix a test can show has one:
+- The editor's look: themes with colours and a background of their own, and their contrast computed by a test; chords, unsure steps, muted audio tracks and the loop are also shown by weight, an underline or a letter; key hints end with the way out at any width; long news is shown whole and for longer; the meters of neighbouring tracks stay apart; wide plugin names keep to their cell.
+- The engine: each song entry's tempo is in a table rebuilt by edits. Long notes under a tempo ramp searched the whole song for each entry ahead, on the audio thread, and could take longer than the buffer lasts.
+- The editor: a click that ends the wait for a MIDI knob says so, and a random walk of keys, clicks and notes checks that nothing panics, that the project saves and loads, and that undo and redo lead back and forth.
+- Documents: doc comments that had moved to the wrong item, and small mismatches in the guide.
+
+Known limits (left as they are):
+- The screens were looked at drawn from what the editor writes, with the palettes of common terminals, not in each terminal.
+- In a terminal with only 16 colours, `default` and `light` look as it rounds them; `terminal` is made for it.
+- A panic in a thread other than the editor's leaves the alternate screen while the editor goes on.
 
 ## More kinds of music
 

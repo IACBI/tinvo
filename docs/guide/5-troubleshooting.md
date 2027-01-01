@@ -12,7 +12,7 @@ What to try when something does not work, roughly in the order people run into i
 
 **"TINVO needs at least 64x16".** Make the terminal window larger, or the font smaller. 100×30 or more shows a whole pattern and most of the panel.
 
-**Lines and blocks look broken.** TINVO draws with Unicode box and block characters and ANSI colours. Use a terminal with UTF-8 and a font that has them: Windows Terminal on Windows, and any current terminal on Linux and macOS. On a light background, set a light theme (`F2`, Colours, `base`).
+**Lines and blocks look broken.** TINVO draws with Unicode box and block characters and ANSI colours. Use a terminal with UTF-8 and a font that has them: Windows Terminal on Windows, and any current terminal on Linux and macOS. The default theme is dark and brings its own background; `light` is for bright rooms, and `terminal` uses your terminal's own colours and is made for a dark background (`F2`, Colours, `base`). Use `terminal` too if the colours look wrong, as in a terminal with only 16 of them.
 
 **"… is open in another TINVO session".** A project is opened by one session at a time. Close it there. If that session is gone (it crashed or the machine restarted), the lock goes with it and the project opens normally.
 
@@ -26,7 +26,7 @@ What to try when something does not work, roughly in the order people run into i
 
 **Crackles or dropouts.** The header shows how much of each audio callback TINVO uses (`CPU`). As it nears 100 %, the computer cannot keep up: turn off low-latency output (`O`, `Tab`), use fewer voices of unison, fewer plugins or fewer effects. `tinvo bench` measures how fast this machine renders. An export never crackles: it renders offline, as fast as it can.
 
-**Linux: JACK or PipeWire.** TINVO uses ALSA's `default` unless you start it with `--device jack`. With PipeWire, `pw-jack tinvo --device jack` makes sure PipeWire's JACK library is the one it loads.
+**Linux: JACK or PipeWire.** TINVO uses ALSA's `default` unless you pick JACK from the device list (`O`), which shows it while its server runs, or start it with `--device jack`. With PipeWire, `pw-jack tinvo --device jack` makes sure PipeWire's JACK library is the one it loads.
 
 **Recorded takes are late.** Measure the round trip (`tinvo loopback --input NAME --save`, chapter 3) with the devices and buffer settings you record with.
 

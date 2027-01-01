@@ -45,7 +45,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use transport::Transport;
-pub use transport::{Division, Meter, PULSES_PER_BEAT, entry_tempo, span_frames};
+pub use transport::{Division, Meter, PULSES_PER_BEAT, entry_tempo, entry_tempos, span_frames};
 
 pub const MAX_TRACKS: usize = 32;
 /// Removed tracks fading out at once; a removal while all are busy cuts
@@ -1777,8 +1777,6 @@ impl Track {
         self.clip_mark = None;
     }
 
-    /// Writes an automation value (`None`: the base value) to `target`.
-    /// Returns whether the mixer gains need updating.
     /// Sends the track to `group` (`None`: the master) over a crossfade of
     /// `fade` frames. Back where it came from before a fade is over, the
     /// fade turns round where it is; a third place takes the share still on
@@ -1790,6 +1788,8 @@ impl Track {
         self.route_left = left;
     }
 
+    /// Writes an automation value (`None`: the base value) to `target`.
+    /// Returns whether the mixer gains need updating.
     fn write_target(&mut self, target: u8, value: Option<f32>) -> bool {
         match target {
             0 => self.auto_gain = value,
@@ -2266,6 +2266,12 @@ pub struct Engine {
     /// starts or jumps partway through it.
     song_frames: [f64; MAX_SONG + 1],
     song_frames_ok: bool,
+    /// The tempo each song entry starts at and its slope (see
+    /// [`entry_tempos`]), kept up to date by [`Engine::lay_out_tempos`]: a
+    /// note far ahead looks up hundreds of them.
+    entry_tempos: [(f64, f64); MAX_SONG],
+    /// Whether the song has a tempo point.
+    tempo_pointed: bool,
     /// The frame the entry playing started on, unrounded.
     entry_frame: f64,
     /// The frame the entry playing began on, if it began late: after an
@@ -2395,6 +2401,8 @@ impl Engine {
             clock_pulse: None,
             song_frames: [0.0; MAX_SONG + 1],
             song_frames_ok: false,
+            entry_tempos: [(120.0, 0.0); MAX_SONG],
+            tempo_pointed: false,
             entry_frame: 0.0,
             entry_began: 0,
             clips_pending: 0,
@@ -2432,14 +2440,14 @@ impl Engine {
         e
     }
 
-    /// Frames by which the output lags the sequencer: the look-ahead of
-    /// the effects on the slowest path, of the master's and of the master
-    /// limiter while it is on.
     /// Frames handed to the device since the engine began.
     pub fn now(&self) -> u64 {
         self.now
     }
 
+    /// Frames by which the output lags the sequencer: the look-ahead of
+    /// the effects on the slowest path, of the master's and of the master
+    /// limiter while it is on.
     pub fn latency(&self) -> usize {
         self.mix.latency() + self.compensation + self.master_chain.latency()
     }
@@ -3541,17 +3549,7 @@ impl Engine {
             return;
         }
         let bpm = match entry {
-            Some(e) if self.song_len > 0 => {
-                entry_tempo(
-                    usize::from(e).min(self.song_len - 1),
-                    self.song_len,
-                    self.tempo_ramp,
-                    self.tempo,
-                    |j| self.tempo_points[j],
-                    |j| self.pattern_pulses(self.song[j]),
-                )
-                .0
-            }
+            Some(e) if self.song_len > 0 => self.entry_tempos[usize::from(e).min(self.song_len - 1)].0,
             _ => f64::from(self.tempo),
         };
         let bar_beats = u32::from(bar_beats.max(1));
@@ -4009,21 +4007,27 @@ impl Engine {
 
     /// Whether the song's tempo points set the tempo now.
     fn tempo_lane(&self) -> bool {
-        self.song_mode && self.tempo_points[..self.song_len].iter().any(Option::is_some)
+        self.song_mode && self.tempo_pointed
+    }
+
+    /// Works out the song's tempos anew, after an edit to anything they
+    /// follow from.
+    fn lay_out_tempos(&mut self) {
+        let (song, lens, divisions, points) = (&self.song, &self.pattern_lens, &self.divisions, &self.tempo_points);
+        let pulses = |j: usize| {
+            let p = usize::from(song[j]);
+            u64::from(lens[p]) * u64::from(divisions[p].pulses())
+        };
+        entry_tempos(&mut self.entry_tempos, self.song_len, self.tempo_ramp, self.tempo, |j| points[j], pulses);
+        self.tempo_pointed = points[..self.song_len].iter().any(Option::is_some);
+        self.song_frames_ok = false;
     }
 
     /// The tempo at the start of entry `e` and its slope (see
     /// [`entry_tempo`]).
     fn entry_tempo(&self, e: &EntryPos) -> (f64, f64) {
         match e.entry {
-            Some(i) if self.song_mode => entry_tempo(
-                usize::from(i),
-                self.song_len,
-                self.tempo_ramp,
-                self.tempo,
-                |j| self.tempo_points[j],
-                |j| self.pattern_pulses(self.song[j]),
-            ),
+            Some(i) if self.song_mode => self.entry_tempos[usize::from(i)],
             _ => (f64::from(self.tempo), 0.0),
         }
     }
@@ -4427,11 +4431,10 @@ impl Engine {
             return;
         }
         let mut frames = [0.0; MAX_SONG + 1];
-        let pulses = |j: usize| self.pattern_pulses(self.song[j]);
         for i in 0..self.song_len {
-            let (bpm, slope) =
-                entry_tempo(i, self.song_len, self.tempo_ramp, self.tempo, |j| self.tempo_points[j], pulses);
-            frames[i + 1] = frames[i] + span_frames(bpm, slope, pulses(i) as f64 / 6.0, self.sample_rate);
+            let (bpm, slope) = self.entry_tempos[i];
+            let sixteenths = self.pattern_pulses(self.song[i]) as f64 / 6.0;
+            frames[i + 1] = frames[i] + span_frames(bpm, slope, sixteenths, self.sample_rate);
         }
         self.song_frames = frames;
         self.song_frames_ok = true;
@@ -4440,8 +4443,7 @@ impl Engine {
     /// Frames from the start of song entry `i` to `pulse` pulses into it,
     /// at the tempo it sets.
     fn frames_into(&self, i: usize, pulse: u16) -> f64 {
-        let pulses = |j: usize| self.pattern_pulses(self.song[j]);
-        let (bpm, slope) = entry_tempo(i, self.song_len, self.tempo_ramp, self.tempo, |j| self.tempo_points[j], pulses);
+        let (bpm, slope) = self.entry_tempos[i];
         span_frames(bpm, slope, f64::from(pulse) / 6.0, self.sample_rate)
     }
 
@@ -4690,22 +4692,10 @@ impl Engine {
 
     fn apply_edit_inner(&mut self, edit: Edit) {
         let n = self.track_count;
-        if matches!(
-            edit,
-            Edit::SetTempo(_)
-                | Edit::SetPatternLength { .. }
-                | Edit::SetPatternDivision { .. }
-                | Edit::InsertSongEntry { .. }
-                | Edit::RemoveSongEntry(_)
-                | Edit::SetSongEntry { .. }
-                | Edit::SetTempoPoint { .. }
-                | Edit::SetTempoRamp(_)
-        ) {
-            self.song_frames_ok = false;
-        }
         match edit {
             Edit::SetTempo(bpm) => {
                 self.tempo = bpm.clamp(MIN_TEMPO, MAX_TEMPO);
+                self.lay_out_tempos();
                 if self.tempo_lane() || self.transport.tempo().1 != 0.0 {
                     self.retempo();
                     // Stopped, nothing is retimed, but auditions and live
@@ -4724,12 +4714,14 @@ impl Engine {
             Edit::SetPatternLength { pattern, len } => {
                 if let Some(l) = self.pattern_lens.get_mut(usize::from(pattern)) {
                     *l = len.clamp(1, MAX_STEPS as u8);
+                    self.lay_out_tempos();
                     self.retempo();
                 }
             }
             Edit::SetPatternDivision { pattern, division } => {
                 if let Some(d) = self.divisions.get_mut(usize::from(pattern)) {
                     *d = division;
+                    self.lay_out_tempos();
                     self.realign();
                     self.retempo();
                 }
@@ -4751,6 +4743,7 @@ impl Engine {
                     self.tempo_points.copy_within(i..self.song_len, i + 1);
                     self.tempo_points[i] = None;
                     self.song_len += 1;
+                    self.lay_out_tempos();
                     for t in &mut self.tracks[..n] {
                         if let Some(p) = t.instrument.player() {
                             p.insert_entry(index);
@@ -4771,6 +4764,7 @@ impl Engine {
                     self.tempo_points.copy_within(i + 1..self.song_len, i);
                     self.tempo_points[self.song_len - 1] = None;
                     self.song_len -= 1;
+                    self.lay_out_tempos();
                     for t in &mut self.tracks[..n] {
                         if let Some(p) = t.instrument.player() {
                             p.remove_entry(index);
@@ -4785,6 +4779,7 @@ impl Engine {
             Edit::SetSongEntry { index, pattern } => {
                 if usize::from(index) < self.song_len && usize::from(pattern) < MAX_PATTERNS {
                     self.song[usize::from(index)] = pattern;
+                    self.lay_out_tempos();
                     self.realign();
                     self.retempo();
                 }
@@ -4792,11 +4787,13 @@ impl Engine {
             Edit::SetTempoPoint { index, bpm } => {
                 if let Some(p) = self.tempo_points[..self.song_len].get_mut(usize::from(index)) {
                     *p = bpm.filter(|b| b.is_finite()).map(|b| b.clamp(MIN_TEMPO, MAX_TEMPO));
+                    self.lay_out_tempos();
                     self.retempo();
                 }
             }
             Edit::SetTempoRamp(ramp) => {
                 self.tempo_ramp = ramp;
+                self.lay_out_tempos();
                 self.retempo();
             }
             Edit::SetPart { track, index, part } => {

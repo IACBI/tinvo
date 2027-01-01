@@ -164,7 +164,7 @@ fn copy_new(from: &Path, to: &Path) -> io::Result<()> {
 
 /// Where the symbolic links at `path` lead, one to the next; `path`
 /// itself if it is no link. A link's target is found from its folder.
-fn link_target(path: &Path) -> io::Result<PathBuf> {
+pub(crate) fn link_target(path: &Path) -> io::Result<PathBuf> {
     let mut at = path.to_path_buf();
     // As many as Linux follows.
     for _ in 0..40 {

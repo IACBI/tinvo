@@ -63,6 +63,12 @@ use std::time::{Duration, Instant};
 const COMMAND_QUEUE: usize = 4096;
 const AUDITION_SECONDS: f32 = 0.25;
 const STATUS_SECONDS: u64 = 5;
+/// The news read in [`STATUS_SECONDS`], in columns; longer news stays a
+/// second more for every [`NEWS_COLUMNS_A_SECOND`] past them.
+const NEWS_COLUMNS: usize = 60;
+const NEWS_COLUMNS_A_SECOND: usize = 12;
+/// The most lines news takes over the panel; the rest is cut.
+const NEWS_LINES: usize = 3;
 const LEFT: u16 = 36;
 /// Where the song view's entry columns start, after the row labels.
 const SONG_LEFT: u16 = 15;
@@ -1713,6 +1719,36 @@ impl App {
 
     pub fn status_text(&self) -> Option<&str> {
         self.status.as_ref().map(|(s, _)| s.as_str())
+    }
+
+    /// The news, while it is new.
+    fn news(&self) -> Option<&str> {
+        let fresh = |(m, t): &&(String, Instant)| !m.is_empty() && t.elapsed() < news_time(m);
+        self.status.as_ref().filter(fresh).map(|(m, _)| m.as_str())
+    }
+
+    /// Draws news over the rows from `y - lines + 1` to `y`: as many as it
+    /// needs, up to [`NEWS_LINES`].
+    fn draw_news(&self, s: &mut Screen, y: u16, text: &str) {
+        let lines = news_lines(text, usize::from(s.width()), NEWS_LINES);
+        let first = y.saturating_sub(lines.len() as u16 - 1);
+        for (y, line) in (first..).zip(&lines) {
+            s.fill(0, y, s.width(), ' ', self.style(Role::StatusBar));
+            s.put(0, y, line, self.style(Role::Message));
+            // What is under it cannot be seen, so not clicked either.
+            self.hit(0, y, s.width(), Target::Inert);
+        }
+    }
+
+    /// Draws news below a full-screen list, and the list's key hints under
+    /// it: a row lower while the news takes two, so it covers no entry.
+    fn draw_list_end(&self, s: &mut Screen, hints: &str) {
+        let y = s.height().saturating_sub(2);
+        let lines = self.news().map_or(Vec::new(), |m| news_lines(m, list_cols(s), 2));
+        for (k, line) in lines.iter().enumerate() {
+            s.put(2, y.saturating_sub(1) + k as u16, line, self.style(Role::Message));
+        }
+        s.put(2, y + u16::from(lines.len() > 1), hints, self.style(Role::Dim));
     }
 
     /// Called when the audio stream dies; the session continues offline
@@ -3768,14 +3804,12 @@ impl App {
         ));
     }
 
-    /// Pulls playhead, meters and load from the audio thread.
     /// Marks the project changed since it was last saved.
     fn touch(&mut self) {
         self.dirty = true;
         self.revision += 1;
     }
 
-    /// Writes the autosave when unsaved edits are due.
     /// Says when a streamed clip dropped out or its file failed to read.
     fn tick_streams(&mut self) {
         let s = self.streamer.stats();
@@ -3793,6 +3827,7 @@ impl App {
         self.stream_seen = now;
     }
 
+    /// Writes the autosave when unsaved edits are due.
     fn tick_autosave(&mut self, now: Instant) {
         if self.dirty && self.autosave.due(self.revision, now) {
             self.write_autosave(now);
@@ -3836,6 +3871,7 @@ impl App {
         self.plugins.serve_main_thread(ready, round);
     }
 
+    /// Pulls playhead, meters and load from the audio thread.
     pub fn tick(&mut self) {
         self.tick_autosave(Instant::now());
         self.tick_recording();
@@ -4483,7 +4519,9 @@ impl App {
             return;
         }
         if matches!(m.kind, MouseKind::Press(_)) {
-            self.learning = None;
+            if let Some(l) = self.learning.take() {
+                self.end_learning(l, false);
+            }
         }
         let target = self.target_at(m.x, m.y);
         match self.mode.clone() {
@@ -5497,7 +5535,6 @@ impl App {
         self.set_status(status);
     }
 
-    /// The status line for the Group page, shown for a track in a group.
     fn inserts_page_status(&self) -> String {
         let name = self.chain_name(self.insert_chain());
         format!(
@@ -6367,6 +6404,7 @@ impl App {
         self.set_status(self.inserts_page_status());
     }
 
+    /// The status line for the Group page, shown for a track in a group.
     fn group_page_status(&self) -> String {
         let name = self.track_group().map_or("", |g| self.project.groups[usize::from(g)].name.as_str());
         format!("{name}: the track's group, its strip and sends ({})", self.next_page_hint(Page::Group))
@@ -8544,7 +8582,8 @@ impl App {
         // ask of the main thread cannot wait for the whole export.
         let (live, mut asked) = (&mut self.plugins, Vec::new());
         let mut served = Instant::now();
-        let result = wav::FileWriter::create(path, 2, self.sample_rate, self.export_format).and_then(|mut file| {
+        let create = if replace { wav::FileWriter::create_over } else { wav::FileWriter::create };
+        let result = create(path, 2, self.sample_rate, self.export_format).and_then(|mut file| {
             let frames =
                 render::render_into(&self.project, &samples, &self.clip_bank, &opts, &mut *plugins, &mut |b| {
                     asked.extend(live.poll());
@@ -8607,6 +8646,7 @@ impl App {
 
     pub fn draw(&self, s: &mut Screen) {
         self.hits.borrow_mut().clear();
+        s.set_canvas(self.style(Role::Canvas));
         s.clear();
         let (w, h) = (s.width(), s.height());
         self.hidden.set(w < MIN_W || h < MIN_H);
@@ -8793,7 +8833,7 @@ impl App {
         } else if screen::text_width(&file) <= space {
             file
         } else if space >= 2 {
-            format!("{}…", screen::fit(&file, space - 1))
+            screen::shorten(&file, space).into_owned()
         } else {
             String::new()
         };
@@ -8841,8 +8881,6 @@ impl App {
         t.sample.is_none() && shows("wavetable", "file") && (shows("osc1_wave", "table") || shows("osc2_wave", "table"))
     }
 
-    /// The tempo in the top bar: the set tempo, and while the song's tempo
-    /// points set another, that one first.
     /// The tempo playing now: the entry's, while a song with tempo points
     /// plays, else the set one.
     fn tempo_now(&self) -> f64 {
@@ -8857,6 +8895,8 @@ impl App {
         }
     }
 
+    /// The tempo in the top bar: the set tempo, and while the song's tempo
+    /// points set another, that one first.
     fn tempo_label(&self) -> String {
         let (now, set) = (self.tempo_now(), f64::from(self.project.tempo));
         if (now - set).abs() >= 0.5 { format!(" {now:.0} BPM (set {set:.0})  ") } else { format!(" {set:.0} BPM  ") }
@@ -8959,7 +8999,7 @@ impl App {
                     Some(sp) if sp.has_note(pitch) => {
                         let (block, role) = match in_scale {
                             Some(false) => ('□', Role::OffScale),
-                            _ if sp.chance < 100 => ('■', Role::Chance),
+                            _ if sp.chance < 100 => ('▒', Role::Chance),
                             _ => ('■', Role::Note),
                         };
                         let r = if sp.ratchet > 1 { char::from(b'0' + sp.ratchet) } else { block };
@@ -8970,7 +9010,9 @@ impl App {
                     _ if self.beat_at(i).is_some() => (" · ".to_string(), self.style(Role::Beat)),
                     _ => (" · ".to_string(), dim),
                 };
-                if self.play_step(self.track) == Some(i) {
+                // A note outside the scale keeps its own background, which
+                // its colour is read on.
+                if self.play_step(self.track) == Some(i) && st.bg == Color::Default {
                     st.bg = self.style(Role::PlayColumn).bg;
                 }
                 if i == self.step && pitch == self.roll_note {
@@ -9100,7 +9142,7 @@ impl App {
         for (col, e) in (first..(first + cap).min(p.song.len())).enumerate() {
             let x = LEFT + col as u16 * 2;
             let (c, mut st) = match self.entry_pattern(self.track, e) {
-                Some(q) if q == edited => (pattern_name(q), self.style(Role::Entry)),
+                Some(q) if q == edited => (pattern_name(q), self.style(Role::Entry).bold()),
                 Some(q) => (pattern_name(q), self.style(Role::Dim)),
                 None => ('-', self.style(Role::Dim)),
             };
@@ -9143,25 +9185,23 @@ impl App {
                 title.push_str(&format!(" · {bpm:.0}→{end:.0} BPM"));
             }
         }
-        s.put(1, 1, &title, self.style(Role::Title));
-        let k = &self.keys;
-        let keys = format!(
-            "{} row  {} pattern  {} repeat  {} remove  {} loop  {} no loop  {} marker  {} jump  {} loop section  {} tempo  {} no tempo  {} ramp  {} play  {} grid",
-            k.labels(&[Action::Up, Action::Down]),
-            k.labels(&[Action::SongPrev, Action::SongNext]),
-            k.label(Action::Enter),
-            k.label(Action::Clear),
-            k.labels(&[Action::LoopStart, Action::LoopEnd]),
-            k.label(Action::NoLoop),
-            k.label(Action::Marker),
-            k.labels(&[Action::PrevMarker, Action::NextMarker]),
-            k.label(Action::LoopSection),
-            k.labels(&[Action::TempoPointDown, Action::TempoPointUp]),
-            k.label(Action::TempoPointClear),
-            k.label(Action::TempoRamp),
-            k.label(Action::Play),
-            k.label(Action::SongView),
-        );
+        s.put(1, 1, &screen::shorten(&title, usize::from(w - 1)), self.style(Role::Title));
+        let keys = self.key_hints(&[
+            (&[Action::Up, Action::Down], "row"),
+            (&[Action::SongPrev, Action::SongNext], "pattern"),
+            (&[Action::Enter], "repeat"),
+            (&[Action::Clear], "remove"),
+            (&[Action::LoopStart, Action::LoopEnd], "loop"),
+            (&[Action::NoLoop], "no loop"),
+            (&[Action::Marker], "marker"),
+            (&[Action::PrevMarker, Action::NextMarker], "jump"),
+            (&[Action::LoopSection], "loop section"),
+            (&[Action::TempoPointDown, Action::TempoPointUp], "tempo"),
+            (&[Action::TempoPointClear], "no tempo"),
+            (&[Action::TempoRamp], "ramp"),
+            (&[Action::Play], "play"),
+        ]);
+        let keys = fit_hints(&keys, &format!("{} grid", self.k(Action::SongView)), usize::from(w - 1));
         // On its own row, below the Tempo row.
         if rows > 3 {
             s.put(1, 1 + rows, &keys, self.style(Role::Dim));
@@ -9274,30 +9314,28 @@ impl App {
         let p = &self.project;
         let tl = self.clip_timeline();
         let dim = self.style(Role::Dim);
-        let k = &self.keys;
-        let keys = format!(
-            "{} column  {} track  {} place  {} remove  {} move  {} start  {} end  {} fade in  {} fade out  {} gain  {} columns  {} clip  {} split  {} take  {} stretch  {} transpose  {} tune  {} record  {} play  {} grid",
-            k.labels(&[Action::Left, Action::Right]),
-            k.labels(&[Action::Up, Action::Down]),
-            k.label(Action::Enter),
-            k.label(Action::Clear),
-            k.labels(&[Action::ClipEarlier, Action::ClipLater]),
-            k.labels(&[Action::ClipStartEarlier, Action::ClipStartLater]),
-            k.labels(&[Action::ClipEndEarlier, Action::ClipEndLater]),
-            k.labels(&[Action::FadeInShorter, Action::FadeInLonger]),
-            k.labels(&[Action::FadeOutShorter, Action::FadeOutLonger]),
-            k.labels(&[Action::ClipGainDown, Action::ClipGainUp]),
-            k.label(Action::ClipZoom),
-            k.labels(&[Action::PrevClip, Action::NextClip]),
-            k.label(Action::ClipSplit),
-            k.labels(&[Action::TakePrev, Action::TakeNext]),
-            k.label(Action::ClipStretch),
-            k.label(Action::ClipTranspose),
-            k.label(Action::ClipTune),
-            k.label(Action::Record),
-            k.label(Action::Play),
-            k.label(Action::ClipView),
-        );
+        let keys = self.key_hints(&[
+            (&[Action::Left, Action::Right], "column"),
+            (&[Action::Up, Action::Down], "track"),
+            (&[Action::Enter], "place"),
+            (&[Action::Clear], "remove"),
+            (&[Action::ClipEarlier, Action::ClipLater], "move"),
+            (&[Action::ClipStartEarlier, Action::ClipStartLater], "start"),
+            (&[Action::ClipEndEarlier, Action::ClipEndLater], "end"),
+            (&[Action::FadeInShorter, Action::FadeInLonger], "fade in"),
+            (&[Action::FadeOutShorter, Action::FadeOutLonger], "fade out"),
+            (&[Action::ClipGainDown, Action::ClipGainUp], "gain"),
+            (&[Action::ClipZoom], "columns"),
+            (&[Action::PrevClip, Action::NextClip], "clip"),
+            (&[Action::ClipSplit], "split"),
+            (&[Action::TakePrev, Action::TakeNext], "take"),
+            (&[Action::ClipStretch], "stretch"),
+            (&[Action::ClipTranspose], "transpose"),
+            (&[Action::ClipTune], "tune"),
+            (&[Action::Record], "record"),
+            (&[Action::Play], "play"),
+        ]);
+        let keys = fit_hints(&keys, &format!("{} grid", self.k(Action::ClipView)), usize::from(w - 1));
         // On its own row, below the tracks.
         if rows > 3 {
             s.put(1, 1 + rows, &keys, dim);
@@ -9325,7 +9363,7 @@ impl App {
             };
             title.push_str(&format!(" · {}{hidden}: {what}", p.tracks[t].name));
         }
-        s.put(1, 1, &title, self.style(Role::Title));
+        s.put(1, 1, &screen::shorten(&title, usize::from(w - 1)), self.style(Role::Title));
         let audio: Vec<usize> =
             (0..self.track_count()).filter(|&i| p.tracks[i].kind == InstrumentKind::Audio).collect();
         if audio.is_empty() {
@@ -9361,7 +9399,9 @@ impl App {
                     None if looped => Role::EntryLoop,
                     None => Role::Entry,
                 };
-                (pattern_name(pattern), self.style(role))
+                // Underlined too, for the loop to be seen without its colour
+                // and under a marker's.
+                (pattern_name(pattern), self.style(role).underlined(looped))
             } else {
                 match p.meters[usize::from(pattern)].beat_at(pulse as u32) {
                     Some((_, 1)) => ('|', self.style(Role::Beat)),
@@ -9386,8 +9426,12 @@ impl App {
             let track = &p.tracks[t];
             let on = Some(t) == selected;
             s.put(0, y, if on { "▸" } else { " " }, self.style(Role::Selected));
-            let name = format!("{:>2} {}", t + 1, screen::pad(&track.name, 10));
+            let room = if track.mute { 8 } else { 10 };
+            let name = format!("{:>2} {}", t + 1, screen::pad(&track.name, room));
             s.put(1, y, &name, self.style(if on { Role::SelectedName } else { Role::Text }));
+            if track.mute {
+                s.put(SONG_LEFT - 2, y, "M", self.style(Role::Mute));
+            }
             s.put(SONG_LEFT - 1, y, "│", dim);
             self.hit(0, y, SONG_LEFT, Target::ClipCell(t, cursor_col));
             let spans = self.clip_spans(t, &tl);
@@ -9510,12 +9554,18 @@ impl App {
                     None if self.beat_at(i).is_some() => (" · ".to_string(), self.style(Role::Beat)),
                     None => (" · ".to_string(), dim),
                 };
+                // Told by more than a colour: a chord is bold, a step that
+                // may not play underlined.
+                if let Some(step) = t.steps[self.pattern][i] {
+                    st.bold |= step.note_count() > 1;
+                    st = st.underlined(step.chance < 100);
+                }
                 // Greyed out on its own background, a note outside the scale
                 // could not be read; the track's M still says it is muted.
                 if (t.mute || group_muted) && t.steps[self.pattern][i].is_some() && !outside {
                     st.fg = self.style(Role::Muted).fg;
                 }
-                if self.play_step(ti) == Some(i) {
+                if self.play_step(ti) == Some(i) && st.bg == Color::Default {
                     st.bg = self.style(Role::PlayColumn).bg;
                 }
                 if selected && i == self.step {
@@ -9580,14 +9630,15 @@ impl App {
             // Shared by all tracks, so shown with or without one.
             (Page::Mix, _) => {
                 let lufs = |v: f32| if v.is_nan() { "  -  ".to_string() } else { format!("{v:5.1}") };
-                let [m, st, i] = self.loudness;
-                format!(
-                    " Buses & master (all tracks) · limiter {} · M {} S {} I {} LUFS ",
-                    reduction_text(self.limiter_reduction),
-                    lufs(m),
-                    lufs(st),
-                    lufs(i)
-                )
+                let [m, st, i] = self.loudness.map(lufs);
+                let limiter = reduction_text(self.limiter_reduction);
+                let whole = format!(" Buses & master (all tracks) · limiter {limiter} · M {m} S {st} I {i} LUFS ");
+                let room = usize::from(w.saturating_sub(2)).saturating_sub(screen::text_width(&part));
+                if screen::text_width(&whole) <= room {
+                    whole
+                } else {
+                    format!(" Master · {limiter} · M {m} S {st} I {i} LUFS ")
+                }
             }
             (Page::Plugin, _) => {
                 let (chain, slot) = (self.plugin_page.0, self.plugin_page.1 + 1);
@@ -9671,12 +9722,18 @@ impl App {
             }
         };
         let title_style = self.style(if self.focus == Focus::Params { Role::PanelFocus } else { Role::Panel });
+        // What follows the title is never cut: which of the panel's pages
+        // it is, and a group's level.
+        let group = self.track_group().filter(|_| self.page == Page::Group);
+        let after = screen::text_width(&part) + if group.is_some() { 10 } else { 0 };
+        let title = screen::shorten(&title, usize::from(w.saturating_sub(2)).saturating_sub(after));
         let x = s.put(2, y, &title, title_style);
         let x = 2 + x + s.put(2 + x, y, &part, title_style);
-        if let (Page::Group, Some(g)) = (self.page, self.track_group()) {
+        if let Some(g) = group {
             self.draw_meter(s, x + 1, y, 8, self.group_meters[usize::from(g)], Color::Default);
         }
-        if let Some(t) = track.filter(|_| self.page != Page::Mix) {
+        // An audio track has clips, and no steps to say anything of.
+        if let Some(t) = track.filter(|t| self.page != Page::Mix && t.kind != InstrumentKind::Audio) {
             let scaled = self.scale_on(self.track).is_some();
             let brush = match t.steps[self.pattern].get(self.step).copied().flatten() {
                 Some(s) => format!(" step {}: {} ", self.step + 1, step_summary(&s, scaled)),
@@ -9684,7 +9741,7 @@ impl App {
             };
             // It gives way to the title, which may say what is missing.
             let bx = w.saturating_sub(screen::text_width(&brush) as u16 + 2);
-            let taken = if self.page == Page::Group { x + 10 } else { x };
+            let taken = if group.is_some() { x + 10 } else { x };
             if bx > taken {
                 s.put(bx, y, &brush, dim);
             }
@@ -9698,7 +9755,7 @@ impl App {
             let yy = y + 1 + (row - first_row) as u16;
             let (label, value) = self.param_text(i);
             let mark = if moved_by(i).is_some() { '•' } else { ' ' };
-            let text = format!("{label:<15.15}{mark}{value:>9.9}");
+            let text = param_cell(&label, mark, &value);
             let role = if i == self.param && self.focus == Focus::Params {
                 Role::Cursor
             } else if i == self.param {
@@ -9711,7 +9768,11 @@ impl App {
         }
     }
 
-    /// The key hints for the bottom line.
+    /// Each group of actions' keys with what they do, for [`fit_hints`].
+    fn key_hints(&self, hints: &[(&[Action], &str)]) -> Vec<String> {
+        hints.iter().map(|(a, what)| format!("{} {what}", self.keys.labels(a))).collect()
+    }
+
     /// The bottom line's key hints for what has the keys, most useful
     /// first; the key list's hint is not among them (see [`App::hint_line`]).
     fn hints(&self) -> Vec<String> {
@@ -9758,6 +9819,13 @@ impl App {
                 one(Action::RemoveLane, "remove lane"),
                 one(Action::Automate, "grid"),
                 one(Action::Undo, "undo"),
+            ],
+            Focus::Grid if self.track_count() == 0 => vec![
+                one(Action::AddTrack, "add a track"),
+                one(Action::Plugins, "add a plugin"),
+                one(Action::Undo, "undo"),
+                one(Action::Settings, "settings"),
+                one(Action::Quit, "quit"),
             ],
             Focus::Grid => vec![
                 two(&[Action::Left, Action::Right, Action::Up, Action::Down], "move"),
@@ -9806,16 +9874,7 @@ impl App {
     /// The hints that fit in `w` columns, whole, always ending with the key
     /// list's: the one hint that leads to all the others.
     fn hint_line(&self, w: usize) -> String {
-        let help = format!("{} help", self.k(Action::Help));
-        let mut line = String::new();
-        for h in self.hints() {
-            if screen::text_width(&line) + screen::text_width(&h) + 2 + screen::text_width(&help) > w {
-                break;
-            }
-            line.push_str(&h);
-            line.push_str("  ");
-        }
-        line + &help
+        fit_hints(&self.hints(), &format!("{} help", self.k(Action::Help)), w)
     }
 
     /// A text prompt from column `x` to `w`: the label, cut if it would
@@ -9897,23 +9956,14 @@ impl App {
                             _ if screen::text_width(&source) <= EXPORT_NAME => source,
                             // A quoted name keeps its closing quote.
                             Some(open) => format!("{}…'", screen::fit(open, EXPORT_NAME - 2)),
-                            None => format!("{}…", screen::fit(&source, EXPORT_NAME - 1)),
+                            None => screen::shorten(&source, EXPORT_NAME).into_owned(),
                         };
                         let what = format!("Export [{}, {source} ×{}]", self.export_format.label(), self.export_loops);
                         let help = "(←→ what, Tab format, ↑↓ repeats; .mid for MIDI)";
                         self.prompt_with_help(s, y, w, &what, help, " file: ")
                     }
                 };
-                // Typing or pasting more is cut; the line says why, first,
-                // so a long label cannot hide it.
-                let label = if text.len() + 4 > MAX_PROMPT {
-                    format!("[{MAX_PROMPT} bytes, full] {label}")
-                } else if self.paste_cut {
-                    format!("[paste cut] {label}")
-                } else {
-                    label
-                };
-                self.draw_input(s, 0, y, w, &label, text);
+                self.draw_input(s, 0, y, w, &self.cut_label(label, text), text);
             }
             Mode::Confirm(Confirm::Quit) => {
                 s.put(0, y, "Unsaved changes. Quit anyway? (y/n)", prompt);
@@ -9940,13 +9990,12 @@ impl App {
                 let fits = screen::text_width(ADD_TRACK_PROMPT) <= usize::from(w);
                 s.put(0, y, if fits { ADD_TRACK_PROMPT } else { ADD_TRACK_SHORT }, prompt);
             }
-            _ => {
-                let recent = self.status.as_ref().filter(|(_, t)| t.elapsed() < Duration::from_secs(STATUS_SECONDS));
-                match recent {
-                    Some((m, _)) => s.put(0, y, m, self.style(Role::Message)),
-                    None => s.put(0, y, &self.hint_line(usize::from(w)), self.style(Role::Hint)),
-                };
-            }
+            _ => match self.news() {
+                Some(m) => self.draw_news(s, y, m),
+                None => {
+                    s.put(0, y, &self.hint_line(usize::from(w)), self.style(Role::Hint));
+                }
+            },
         }
     }
 }
@@ -9961,7 +10010,6 @@ struct HelpLine {
 
 impl App {
     fn draw_midi(&self, s: &mut Screen, p: &MidiPicker) {
-        let h = s.height();
         let dim = self.style(Role::Dim);
         let (open, what) = if p.output { (&self.midi_output, "output") } else { (&self.midi_input, "input") };
         s.put(2, 1, &format!("MIDI {what}"), self.style(Role::Title));
@@ -9976,7 +10024,7 @@ impl App {
         } else {
             format!("Now: {now}")
         };
-        s.put(2, 2, &about, dim);
+        s.put(2, 2, &screen::shorten(&about, list_cols(s)), dim);
         let current = open.as_ref().map(|(id, _)| id.as_str());
         let mut entries = vec![(format!("None (MIDI {what} off)"), current.is_none())];
         entries.extend(p.ports.iter().map(|port| (port.name.clone(), current == Some(port.id.as_str()))));
@@ -9984,25 +10032,22 @@ impl App {
             entries.push((format!("(no MIDI {what}s connected)"), false));
         }
         self.draw_list(s, &entries, p.cursor);
-        let hint = format!(
-            "{} choose  {} open  Esc cancel",
-            self.keys.labels(&[Action::Up, Action::Down]),
-            self.k(Action::Enter)
-        );
-        s.put(2, h.saturating_sub(2), &hint, dim);
+        let hints = self.key_hints(&[(&[Action::Up, Action::Down], "choose"), (&[Action::Enter], "open")]);
+        self.draw_list_end(s, &fit_hints(&hints, "Esc cancel", list_cols(s)));
     }
 
     fn draw_sounds(&self, s: &mut Screen, p: &SoundPicker) {
         let dim = self.style(Role::Dim);
         let Some(t) = self.project.tracks.get(self.track) else { return };
-        s.put(2, 1, &format!("Sounds, for track {} ({})", self.track + 1, t.name), self.style(Role::Title));
+        let title = format!("Sounds, for track {} ({})", self.track + 1, t.name);
+        s.put(2, 1, &screen::shorten(&title, list_cols(s)), self.style(Role::Title));
         let about = match self.sounds_dir() {
             Some(d) => {
                 format!("The track keeps its notes, volume and pan. Yours are in {}", crate::fsutil::shown(&d))
             }
             None => "The track keeps its notes, volume and pan.".to_string(),
         };
-        s.put(2, 2, &about, dim);
+        s.put(2, 2, &screen::shorten(&about, list_cols(s)), dim);
         // Each row: what it says, and the entry it is (headings are none).
         let mut rows = vec![
             (format!("  Save the sound of {}...", t.name), Some(0)),
@@ -10019,7 +10064,8 @@ impl App {
                 None => "not a sound",
             };
             let mark = if p.loaded == Some(i) { '●' } else { ' ' };
-            rows.push((format!("{mark} {:<18} {kind}", e.name), Some(i)));
+            let name = screen::pad(&e.name, screen::text_width(&e.name).max(18));
+            rows.push((format!("{mark} {name} {kind}"), Some(i)));
         }
         let visible = usize::from(s.height().saturating_sub(7)).max(1);
         let at = rows.iter().position(|r| r.1 == Some(p.cursor)).unwrap_or(0);
@@ -10034,6 +10080,7 @@ impl App {
         };
         let first = first.min(rows.len().saturating_sub(visible));
         p.top.set(Some(first));
+        let widest = rows.iter().map(|(line, _)| screen::text_width(line) + 1).max().unwrap_or(0).min(list_cols(s));
         for (y, (line, item)) in rows.iter().skip(first).take(visible).enumerate() {
             let y = 4 + y as u16;
             let role = match item {
@@ -10041,26 +10088,21 @@ impl App {
                 Some(i) if *i == p.cursor => Role::ListCursor,
                 Some(_) => Role::Text,
             };
-            let n = s.put(2, y, line, self.style(role));
+            let n = s.put(2, y, &screen::pad(&screen::shorten(line, widest), widest), self.style(role));
             if let Some(i) = item {
                 self.hit(2, y, n, Target::Item(*i));
             }
         }
-        if let Some(msg) = self.status_text() {
-            s.put(2, s.height().saturating_sub(3), msg, self.style(Role::Message));
-        }
-        let hint = format!(
-            "{} choose  {} group  {} use  {} play  Esc close",
-            self.keys.labels(&[Action::Up, Action::Down]),
-            self.keys.labels(&[Action::Left, Action::Right]),
-            self.k(Action::Enter),
-            self.k(Action::Play)
-        );
-        s.put(2, s.height().saturating_sub(2), &hint, dim);
+        let hints = self.key_hints(&[
+            (&[Action::Up, Action::Down], "choose"),
+            (&[Action::Left, Action::Right], "group"),
+            (&[Action::Enter], "use"),
+            (&[Action::Play], "play"),
+        ]);
+        self.draw_list_end(s, &fit_hints(&hints, "Esc close", list_cols(s)));
     }
 
     fn draw_plugins(&self, s: &mut Screen, p: &PluginPicker) {
-        let h = s.height();
         let dim = self.style(Role::Dim);
         let (title, current) = match p.target {
             PluginFor::Track => ("CLAP instruments, for a new track".to_string(), None),
@@ -10069,7 +10111,7 @@ impl App {
                 self.slot_data(chain, slot).and_then(|d| d.kind.plugin()),
             ),
         };
-        s.put(2, 1, &title, self.style(Role::Title));
+        s.put(2, 1, &screen::shorten(&title, list_cols(s)), self.style(Role::Title));
         let choices = self.plugins.choices(p.target.role());
         let about = match (self.plugins.catalog(), self.plugins.scan_error()) {
             _ if self.plugins.scanning() => "Reading the installed plugins...".to_string(),
@@ -10079,7 +10121,7 @@ impl App {
                 format!("{} found in CLAP's folders and CLAP_PATH (tinvo plugins lists every file)", choices.len())
             }
         };
-        s.put(2, 2, &about, dim);
+        s.put(2, 2, &screen::shorten(&about, list_cols(s)), dim);
         let mut entries: Vec<(String, bool)> = choices
             .iter()
             .map(|c| {
@@ -10092,23 +10134,17 @@ impl App {
             entries.push(("(none to choose from)".to_string(), false));
         }
         self.draw_list(s, &entries, p.cursor);
-        let hint = format!(
-            "{} choose  {} use  Esc close",
-            self.keys.labels(&[Action::Up, Action::Down]),
-            self.k(Action::Enter)
-        );
-        s.put(2, h.saturating_sub(2), &hint, dim);
+        let hints = self.key_hints(&[(&[Action::Up, Action::Down], "choose"), (&[Action::Enter], "use")]);
+        self.draw_list_end(s, &fit_hints(&hints, "Esc close", list_cols(s)));
     }
 
     fn draw_devices(&self, s: &mut Screen, p: &DevicePicker) {
-        let h = s.height();
         let (on, off) = (self.style(Role::TabOn), self.style(Role::Dim));
         let x = s.put(2, 1, " Audio output ", if p.input_page { off } else { on });
         let x2 = s.put(3 + x, 1, " Audio input ", if p.input_page { on } else { off });
         self.hit(2, 1, x, Target::Tab(false));
         self.hit(3 + x, 1, x2, Target::Tab(true));
-        let pages = self.keys.labels(&[Action::Left, Action::Right]);
-        let choose = self.keys.labels(&[Action::Up, Action::Down]);
+        let (pages, choose) = ([Action::Left, Action::Right], [Action::Up, Action::Down]);
         if p.input_page {
             let current = self.input_device.as_deref();
             let mut entries = vec![("System default".to_string(), current.is_none())];
@@ -10117,13 +10153,14 @@ impl App {
                 entries.push((format!("{}{default}", d.name), current == Some(d.id.as_str())));
             }
             let what = format!("Records into the selected sampler or audio track with {}", self.k(Action::Record));
-            s.put(2, 2, &what, off);
+            s.put(2, 2, &screen::shorten(&what, list_cols(s)), off);
             self.draw_list(s, &entries, p.input_cursor);
-            let hint = format!("{pages} output/input  {choose} choose  {} use  Esc cancel", self.k(Action::Enter));
-            s.put(2, h.saturating_sub(2), &hint, off);
+            let hints = self.key_hints(&[(&pages, "output/input"), (&choose, "choose"), (&[Action::Enter], "use")]);
+            self.draw_list_end(s, &fit_hints(&hints, "Esc cancel", list_cols(s)));
             return;
         }
-        s.put(2, 2, &format!("Now: {}", self.audio_label), off);
+        let now = format!("Now: {}", self.audio_label);
+        s.put(2, 2, &screen::shorten(&now, list_cols(s)), off);
         let current = self.audio_config.device.as_deref();
         let mut entries = vec![("System default (follows changes)".to_string(), current.is_none())];
         for d in &p.devices {
@@ -10132,12 +10169,14 @@ impl App {
         }
         self.draw_list(s, &entries, p.cursor);
         let ll = if p.low_latency { "on" } else { "off" };
-        let hint = format!(
-            "{pages} output/input  {choose} choose  {} switch  {} low latency: {ll}  Esc cancel",
-            self.k(Action::Enter),
-            self.k(Action::Focus)
-        );
-        s.put(2, h.saturating_sub(2), &hint, off);
+        // What it can change comes first; moving about explains itself.
+        let hints = self.key_hints(&[
+            (&[Action::Enter], "switch"),
+            (&[Action::Focus], &format!("low latency: {ll}")),
+            (&pages, "output/input"),
+            (&choose, "choose"),
+        ]);
+        self.draw_list_end(s, &fit_hints(&hints, "Esc cancel", list_cols(s)));
     }
 
     fn draw_settings(&self, s: &mut Screen) {
@@ -10151,10 +10190,10 @@ impl App {
             x += n + 1;
         }
         let file = match &self.settings_path {
-            Some(p) => format!("Changes apply at once and are saved to {} when this page closes", p.display()),
+            Some(p) => format!("Changes apply at once; closing this page saves them to {}", p.display()),
             None => "Changes apply until TINVO quits: there is no settings folder".to_string(),
         };
-        s.put(2, 2, &file, off);
+        s.put(2, 2, &screen::shorten(&file, list_cols(s)), off);
         let cursor = page.cursor[page.tab as usize];
         let text = self.style(Role::Text);
         // Each row: what it says, its style, and the entry it is (headings
@@ -10198,7 +10237,7 @@ impl App {
             SettingsTab::Colours => cursor.checked_sub(1).and_then(|i| Role::ALL.get(i)).map(|r| r.help()),
             SettingsTab::Options => OPTIONS.get(cursor).map(|o| o.2),
         };
-        let about = about.map_or(Vec::new(), |t| wrap(t, usize::from(s.width().saturating_sub(4)).max(20)));
+        let about = about.map_or(Vec::new(), |t| wrap(t, list_cols(s).max(20)));
         let room = usize::from(h.saturating_sub(7));
         let about: Vec<String> = if room >= about.len() + 4 { about } else { Vec::new() };
         let visible = (room - if about.is_empty() { 0 } else { about.len() + 1 }).max(1);
@@ -10211,7 +10250,12 @@ impl App {
         for (y, (line, style, item, role)) in rows.iter().skip(first).take(visible).enumerate() {
             let y = 4 + y as u16;
             let st = if *item == Some(cursor) { self.style(Role::ListCursor) } else { *style };
-            let n = s.put(2, y, line, st);
+            // Entries are all as wide, as the cursor's bar and for clicks: a
+            // colour's leaves room for its sample.
+            let cols = if page.tab == SettingsTab::Colours { 49 } else { list_cols(s) };
+            let line = screen::shorten(line, cols);
+            let line = if item.is_some() { screen::pad(&line, cols) } else { line.into_owned() };
+            let n = s.put(2, y, &line, st);
             if let Some(i) = item {
                 self.hit(2, y, n, Target::Item(*i));
             }
@@ -10219,25 +10263,36 @@ impl App {
                 s.put(3 + n, y, " Sample ", self.style(*r));
             }
         }
-        if let Some(msg) = self.status_text() {
-            s.put(2, h.saturating_sub(3), msg, self.style(Role::Message));
-        }
         if let Mode::Prompt(PromptKind::Style(r), text) = &self.mode {
-            self.draw_input(s, 2, h.saturating_sub(2), s.width(), &style_prompt(*r), text);
+            self.draw_input(s, 2, h.saturating_sub(2), s.width(), &self.cut_label(style_prompt(*r), text), text);
             return;
         }
         let hint = if page.capture {
             let a = actions_by_context()[page.cursor[0]];
             format!("Press the key to add to {} (Esc: none)", a.id())
         } else {
-            let what = match page.tab {
-                SettingsTab::Keys => "Enter add a key  Del remove the last",
-                SettingsTab::Colours => "Enter change (the base: next theme)",
-                SettingsTab::Options => "Enter switch",
+            let what: &[&str] = match page.tab {
+                SettingsTab::Keys => &["Enter add a key", "Del remove the last"],
+                SettingsTab::Colours if cursor == 0 => &["Enter next theme"],
+                SettingsTab::Colours => &["Enter change"],
+                SettingsTab::Options => &["Enter switch"],
             };
-            format!("←→ page  ↑↓ choose  {what}  r default  Esc close")
+            let hints = [what, &["r default", "←→ page", "↑↓ choose"]].concat();
+            fit_hints(&hints, "Esc close", list_cols(s))
         };
-        s.put(2, h.saturating_sub(2), &hint, off);
+        self.draw_list_end(s, &hint);
+    }
+
+    /// A prompt's label; where typing or pasting more into `text` is cut it
+    /// says why, first, so a long label cannot hide it.
+    fn cut_label(&self, label: String, text: &str) -> String {
+        if text.len() + 4 > MAX_PROMPT {
+            format!("[{MAX_PROMPT} bytes, full] {label}")
+        } else if self.paste_cut {
+            format!("[paste cut] {label}")
+        } else {
+            label
+        }
     }
 
     /// A list's entries from row 4 down to above the hint line, keeping the
@@ -10245,10 +10300,15 @@ impl App {
     fn draw_list(&self, s: &mut Screen, entries: &[(String, bool)], cursor: usize) {
         let rows = usize::from(s.height().saturating_sub(7)).max(1);
         let first = cursor.saturating_sub(rows - 1);
+        // All as wide as the widest, so the cursor's bar keeps its length as
+        // it moves and a click beside a short name counts.
+        let widest = entries.iter().map(|(name, _)| screen::text_width(name)).max().unwrap_or(0);
+        let cols = widest.min(list_cols(s).saturating_sub(3));
         for (row, (i, (name, chosen))) in entries.iter().enumerate().skip(first).take(rows).enumerate() {
             let mark = if *chosen { "● " } else { "  " };
             let st = self.style(if i == cursor { Role::ListCursor } else { Role::Text });
-            let n = s.put(2, 4 + row as u16, &format!("{mark}{name}"), st);
+            let line = format!("{mark}{} ", screen::pad(&screen::shorten(name, cols), cols));
+            let n = s.put(2, 4 + row as u16, &line, st);
             self.hit(2, 4 + row as u16, n, Target::Item(i));
         }
     }
@@ -10274,7 +10334,7 @@ impl App {
             self.keys.all_labels(Action::Quit)
         );
         for (keys, text) in [
-            ("y n", "answer a question (quit, delete a track)"),
+            ("y n", "answer a question (quit, delete a track, replace a file)"),
             (
                 "0-9",
                 "the type of a new track, after add_track (8: a CLAP plugin, from a list; 9: the FM synth; 0: an audio track)",
@@ -10317,15 +10377,12 @@ impl App {
         self.help_rows.set(rows);
         let top = top.min(lines.len().saturating_sub(rows));
         let more = if top + rows < lines.len() { "  ↓ more" } else { "" };
-        let title = format!(
-            "TINVO keys ({}-{} of {}{more}). {} PgUp PgDn scroll, other keys close. Change them: {}",
-            top + 1,
-            (top + rows).min(lines.len()),
-            lines.len(),
-            self.keys.labels(&[Action::Up, Action::Down]),
-            self.k(Action::Settings),
-        );
-        s.put(1, 0, &title, self.style(Role::Title));
+        let title = format!("TINVO keys  {}-{} of {}{more}  ", top + 1, (top + rows).min(lines.len()), lines.len());
+        let x = 1 + s.put(1, 0, &title, self.style(Role::Title));
+        let scroll = format!("{} PgUp PgDn scroll", self.keys.labels(&[Action::Up, Action::Down]));
+        let change = format!("{} change them", self.k(Action::Settings));
+        let hints = fit_hints(&[scroll, change], "any other key closes", usize::from(s.width().saturating_sub(x)));
+        s.put(x, 0, &hints, self.style(Role::Dim));
         for (row, line) in lines.iter().skip(top).take(rows).enumerate() {
             let y = row as u16 + 2;
             if line.heading {
@@ -10337,7 +10394,8 @@ impl App {
         }
     }
 
-    /// Level meter on a -48..0 dBFS scale.
+    /// Level meter on a -48..0 dBFS scale. Its blocks leave the top of the
+    /// row free, so the meters of tracks below each other stay apart.
     fn draw_meter(&self, s: &mut Screen, x: u16, y: u16, width: u16, level: f32, bg: Color) {
         let db = gain_to_db(level);
         let frac = ((db + 48.0) / 48.0).clamp(0.0, 1.0);
@@ -10349,7 +10407,7 @@ impl App {
         } else {
             Role::MeterLow
         };
-        s.fill(x, y, filled, '█', Style::fg(self.style(role).fg).on(bg));
+        s.fill(x, y, filled, '▇', Style::fg(self.style(role).fg).on(bg));
         s.fill(x + filled, y, width - filled, '·', Style::fg(self.style(Role::MeterEmpty).fg).on(bg));
     }
 }
@@ -10421,8 +10479,56 @@ fn velocity_glyph(v: u8) -> char {
 
 pub use crate::instrument::note_name;
 
+/// A parameter's cell in the panel: its name, `mark` and its value at the
+/// right, cut and padded by columns, as a plugin's names may be wide.
+fn param_cell(label: &str, mark: char, value: &str) -> String {
+    let value = screen::fit(value, 9);
+    let gap = 9 - screen::text_width(value);
+    format!("{}{mark}{:gap$}{value}", screen::pad(label, 15), "")
+}
+
+/// The columns of a line of a full-screen list, inside its margins.
+fn list_cols(s: &Screen) -> usize {
+    usize::from(s.width().saturating_sub(4))
+}
+
+/// As many of `hints` as fit in `cols` columns, whole and in their order,
+/// then `last`, which is there at any width: the way out, or to the rest.
+fn fit_hints<T: AsRef<str>>(hints: &[T], last: &str, cols: usize) -> String {
+    let mut line = String::new();
+    for h in hints.iter().map(AsRef::as_ref) {
+        if screen::text_width(&line) + screen::text_width(h) + 2 + screen::text_width(last) > cols {
+            break;
+        }
+        line.push_str(h);
+        line.push_str("  ");
+    }
+    line + last
+}
+
+/// The news `text` in lines of `cols` columns, at most `most` of them; an
+/// `…` ends the last where more was cut.
+fn news_lines(text: &str, cols: usize, most: usize) -> Vec<String> {
+    let cols = cols.max(1);
+    if screen::text_width(text) <= cols {
+        return vec![text.to_string()];
+    }
+    let mut lines = wrap(text, cols);
+    if lines.len() > most {
+        let rest = lines.split_off(most - 1).join(" ");
+        lines.push(screen::shorten(&rest, cols).into_owned());
+    }
+    lines
+}
+
+/// How long the news `text` stays: longer the longer it takes to read.
+fn news_time(text: &str) -> Duration {
+    let past = screen::text_width(text).saturating_sub(NEWS_COLUMNS);
+    Duration::from_secs(STATUS_SECONDS + past.div_ceil(NEWS_COLUMNS_A_SECOND) as u64)
+}
+
 /// `text` in lines of at most `cols` columns, broken between words; a word
-/// longer than a line is cut.
+/// longer than a line, such as a path, goes on in the next.
 fn wrap(text: &str, cols: usize) -> Vec<String> {
     let mut lines = Vec::new();
     let mut line = String::new();
@@ -10433,6 +10539,17 @@ fn wrap(text: &str, cols: usize) -> Vec<String> {
         }
         if !line.is_empty() {
             line.push(' ');
+        }
+        let mut word = word;
+        while screen::text_width(word) > cols {
+            let part = match screen::fit(word, cols) {
+                // A wide character in a single column: cut, or this would
+                // never end.
+                "" => break,
+                part => part,
+            };
+            lines.push(part.to_string());
+            word = &word[part.len()..];
         }
         line.push_str(screen::fit(word, cols));
     }
@@ -11216,9 +11333,6 @@ pub unsafe fn run(
     Ok(())
 }
 
-/// Locks the settings file at `path` for one save, waiting a moment for
-/// another session's to end. Without the lock nothing is saved: two
-/// sessions saving unlocked could each lose the other's change.
 /// Sets the round trip in the settings file at `path` to `us`
 /// microseconds, keeping the rest of it as it is. An editor running
 /// takes it up the next time it saves its settings.
@@ -11239,6 +11353,9 @@ pub fn save_round_trip(path: &Path, us: u32) -> Result<(), String> {
     crate::fsutil::write_atomic(path, text.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// Locks the settings file at `path` for one save, waiting a moment for
+/// another session's to end. Without the lock nothing is saved: two
+/// sessions saving unlocked could each lose the other's change.
 fn lock_settings(path: &Path) -> Result<Lock, String> {
     for _ in 0..50 {
         match Lock::acquire(path) {
@@ -11348,6 +11465,7 @@ fn ask_recovery(
         }
         let (w, h) = term.size();
         screen.resize(w, h);
+        screen.set_canvas(theme.get(Role::Canvas));
         screen.clear();
         // Too short to show the answers, only quitting is taken: the
         // autosave stays for the next start.
@@ -11636,7 +11754,8 @@ mod tests {
             keys(&mut a, &[Key::Char('f')]);
             let mut s = Screen::new(MIN_W, MIN_H);
             a.draw(&mut s);
-            assert!(s.row_text(MIN_H - 1).contains("(f: instrument)"), "{}", s.row_text(MIN_H - 1));
+            let news = s.row_text(MIN_H - 2) + &s.row_text(MIN_H - 1);
+            assert!(news.contains("(f: instrument)"), "{news}");
         }
     }
 
@@ -12003,7 +12122,7 @@ mod tests {
         a.tick();
         let text = screen_text(&a);
         let title = text.lines().find(|l| l.contains("· comp GR -6")).unwrap_or_else(|| panic!("{text}"));
-        assert!(title.contains("███"), "the group's level: {title}");
+        assert!(title.contains("▇▇▇"), "the group's level: {title}");
     }
 
     #[test]
@@ -14249,7 +14368,7 @@ mod tests {
         assert!(row.starts_with(" Song: A in 1 of 4 entries"), "{row}");
         assert_eq!(&row[row.find('│').unwrap() + '│'.len_utf8()..].trim_end(), &"A C B -");
         let x = |e: u16| LEFT + e * 2;
-        assert_eq!(s.style_at(x(0), y), a.style(Role::Entry), "the edited pattern stands out");
+        assert_eq!(s.style_at(x(0), y), a.style(Role::Entry).bold(), "the edited pattern stands out");
         assert_eq!(s.style_at(x(1), y), a.style(Role::Dim));
         // The entry playing now is marked, whatever the track plays there.
         a.play_pos = Some(PlayPosition { entry: Some(2), pattern: 1, step: 0, pulse: 0 });
@@ -14347,7 +14466,9 @@ mod tests {
         assert!(s.row_text(1).trim_end().ends_with("· no loop · in verse"), "{}", s.row_text(1));
         assert!(s.row_text(2).contains("|verse 3  |chorus 5"), "{}", s.row_text(2));
         assert!(s.row_text(3).contains(" A   A  |A   A  |A   A "), "{}", s.row_text(3));
-        let keys_line = (0..30).map(|y| s.row_text(y)).find(|r| r.contains("loop section")).unwrap_or_default();
+        let mut wide = Screen::new(180, 30);
+        a.draw(&mut wide);
+        let keys_line = (0..30).map(|y| wide.row_text(y)).find(|r| r.contains("loop section")).unwrap_or_default();
         assert!(keys_line.contains("m marker  PgUp PgDn jump  = loop section"), "{keys_line}");
         click(&mut a, Target::Marker(1));
         assert_eq!(a.song_cursor, 4);
@@ -15098,12 +15219,24 @@ mod tests {
             a.theme = Theme::built_in(theme).unwrap();
             let s = frame(&a);
             let at = |i: u16| s.style_at(LEFT + i * CELL, 5);
-            assert_eq!((at(0), at(1), at(2)), (a.style(Role::Note), a.style(Role::OffScale), a.style(Role::OffScale)));
+            let outside = a.style(Role::OffScale);
+            assert_eq!((at(0), at(1), at(2)), (a.style(Role::Note), outside, outside.bold()), "the third is a chord");
         }
         assert_eq!(plain.style_at(LEFT + CELL, 5), Theme::default().get(Role::Note));
         a.theme = Theme::default();
         a.project.tracks[3].mute = true;
         assert_eq!(frame(&a).style_at(LEFT + CELL, 5), a.style(Role::OffScale), "readable on a muted track");
+        // Readable while it plays too, where the column is pale.
+        a.theme = Theme::built_in("light").unwrap();
+        a.project.tracks[3].mute = false;
+        for (step, role) in [(0u8, Role::Note), (1, Role::OffScale)] {
+            a.play_pos = Some(PlayPosition { entry: None, pattern: 0, step, pulse: 6 * u16::from(step) });
+            let played = frame(&a).style_at(LEFT + u16::from(step) * CELL, 5);
+            let bg = if role == Role::Note { Role::PlayColumn } else { role };
+            assert_eq!(played, Style { bg: a.style(bg).bg, ..a.style(role) });
+        }
+        a.play_pos = None;
+        a.theme = Theme::default();
 
         keys(&mut a, &[Key::Home, Key::Char('v')]);
         a.roll_note = 61;
@@ -15344,6 +15477,10 @@ mod tests {
         let mut narrow = Screen::new(MIN_W, 24);
         a.draw(&mut narrow);
         assert!(narrow.row_text(23).starts_with("[4096 bytes, full] Export"), "{}", narrow.row_text(23));
+        // The colour prompt is drawn by the settings page.
+        a.mode = Mode::Prompt(PromptKind::Style(Role::Title), "a".repeat(MAX_PROMPT - 1));
+        a.draw(&mut s);
+        assert!(s.row_text(22).contains("[4096 bytes, full] Colour of title"), "{}", s.row_text(22));
         a.mode = Mode::Prompt(PromptKind::Rename, "a".repeat(MAX_PROMPT - 4));
         a.draw(&mut s);
         assert!(!s.row_text(23).contains("full"), "{}", s.row_text(23));
@@ -17096,20 +17233,231 @@ mod tests {
     }
 
     #[test]
+    fn what_a_step_is_shows_without_its_colour() {
+        let mut a = app();
+        let track = a.project.tracks.iter().position(|t| t.kind == InstrumentKind::Synth).unwrap();
+        let note = Step::new(60, 100, 1);
+        let steps = [note, note.with_notes(&[60, 64, 67]), Step { chance: 50, ..note }];
+        for (i, st) in steps.into_iter().enumerate() {
+            a.edit(Edit::SetStep { track: track as u8, pattern: 0, step: i as u8, value: Some(st) });
+        }
+        let s = frame(&a);
+        let look = |i: u16| s.style_at(LEFT + i * CELL, 2 + track as u16);
+        assert_eq!(
+            [0, 1, 2].map(|i| (look(i).bold, look(i).underline)),
+            [(false, false), (true, false), (false, true)]
+        );
+        // In the piano roll a step that may not play is drawn lighter.
+        a.track = track;
+        a.roll_note = 60;
+        keys(&mut a, &[Key::Char('v')]);
+        let rows = screen_text(&a);
+        assert!(rows.contains('■') && rows.contains('▒'), "{rows}");
+    }
+
+    #[test]
+    fn wide_names_keep_to_their_cell_of_the_panel() {
+        assert_eq!(param_cell("Cutoff", ' ', "1200.0 Hz"), "Cutoff          1200.0 Hz");
+        for (label, value) in [("カットオフ周波数エンベロープ", "0.5"), ("A name past its cell", "低音ベース低音")]
+        {
+            let cell = param_cell(label, '•', value);
+            assert_eq!(screen::text_width(&cell), 25, "{cell}");
+        }
+    }
+
+    /// One step of a random walk through the editor: a key, a click, a note
+    /// or an answer to a prompt. Prompts for files are cancelled.
+    fn random_input(a: &mut App, r: &mut crate::dsp::noise::Rng, (w, h): (u16, u16)) {
+        const ANSWERS: [&str; 12] = [
+            "A minor",
+            "fit",
+            "off",
+            "t 80",
+            "8",
+            "110%",
+            "+3",
+            "x y",
+            "",
+            "chromatic 10% 0ms",
+            "鼓鼓鼓鼓鼓鼓鼓",
+            "red on blue bold",
+        ];
+        const KEYS: [Key; 16] = [
+            Key::Up,
+            Key::Down,
+            Key::Left,
+            Key::Right,
+            Key::Enter,
+            Key::Tab,
+            Key::Delete,
+            Key::Home,
+            Key::End,
+            Key::PageUp,
+            Key::PageDown,
+            Key::Char(' '),
+            Key::Ctrl('z'),
+            Key::Ctrl('y'),
+            Key::F(2),
+            Key::Esc,
+        ];
+        let mut pick = |n: usize| (r.next_u64() % n as u64) as usize;
+        if let Mode::Prompt(kind, _) = &a.mode {
+            use PromptKind::*;
+            if !matches!(kind, SaveAs | Export | LoadSample | PlaceClip | SaveSound | LoadSound) {
+                (0..40).for_each(|_| a.handle_key(Key::Backspace));
+                ANSWERS[pick(ANSWERS.len())].chars().for_each(|c| a.handle_key(Key::Char(c)));
+                a.handle_key(Key::Enter);
+            }
+            if matches!(a.mode, Mode::Prompt(..)) {
+                a.handle_key(Key::Esc);
+            }
+            return;
+        }
+        let byte = pick(128) as u8;
+        match pick(20) {
+            0..=12 => a.handle_key(Key::Char(char::from(33 + pick(94) as u8))),
+            13..=16 => a.handle_key(KEYS[pick(KEYS.len())]),
+            17 => a.midi_message(match pick(3) {
+                0 => Message::NoteOn { channel: 0, note: byte, velocity: 90 },
+                1 => Message::NoteOff { channel: 0, note: byte },
+                _ => Message::Control { channel: 0, controller: pick(30) as u8, value: byte },
+            }),
+            _ => {
+                let kind = [
+                    MouseKind::Press(Button::Left),
+                    MouseKind::Press(Button::Right),
+                    MouseKind::Drag(Button::Left),
+                    MouseKind::Release,
+                    MouseKind::ScrollUp,
+                    MouseKind::ScrollDown,
+                ][pick(6)];
+                a.handle_mouse(Mouse { kind, x: pick(usize::from(w)) as u16, y: pick(usize::from(h)) as u16 });
+            }
+        }
+    }
+
+    /// Whatever is pressed: nothing panics, the project can be saved and
+    /// loaded at any time, and undo goes back to the start and redo to the
+    /// end.
+    #[test]
+    fn random_walks_through_the_editor_leave_a_project_that_saves_and_undoes() {
+        const SIZES: [(u16, u16); 8] =
+            [(64, 16), (64, 40), (80, 24), (110, 30), (300, 17), (200, 60), (40, 10), (1, 1)];
+        for seed in 0..48 {
+            let start = if seed % 2 == 0 { Project::demo() } else { Project::starter() };
+            let mut r = crate::dsp::noise::Rng::new(seed);
+            let mut a = App::new(start.clone(), None, None, 48_000, "test".into());
+            a.home = std::env::temp_dir().join("tinvo-no-such-home");
+            let mut size = SIZES[3];
+            for n in 0..300 {
+                if r.next_u64() % 40 == 0 {
+                    size = SIZES[(r.next_u64() % SIZES.len() as u64) as usize];
+                }
+                random_input(&mut a, &mut r, size);
+                a.quit = false;
+                a.draw(&mut Screen::new(size.0, size.1));
+                if n % 25 == 24 {
+                    assert!(
+                        Project::from_text(&a.project.to_text()).as_ref() == Ok(&a.project),
+                        "walk {seed}, step {n}"
+                    );
+                }
+            }
+            let (end, steps) = (a.project.clone(), a.undo.len());
+            a.redo.clear();
+            (0..steps).for_each(|_| a.undo());
+            assert!(a.project == start, "walk {seed}: undo leads elsewhere");
+            (0..steps).for_each(|_| a.redo());
+            assert!(a.project == end, "walk {seed}: redo leads elsewhere");
+        }
+    }
+
+    #[test]
+    fn hints_are_whole_and_end_with_the_way_out_at_any_width() {
+        let mut a = app();
+        keys(&mut a, &[Key::Char('S')]);
+        a.edit(Edit::InsertSongEntry { index: 0, pattern: 0 });
+        a.status = None;
+        for w in [MIN_W, 96, 180] {
+            let mut s = Screen::new(w, 30);
+            a.draw(&mut s);
+            let line = (2..29).map(|y| s.row_text(y)).find(|r| r.contains(" row  ")).unwrap();
+            assert!(line.trim_end().ends_with("  S grid"), "{w}: {line}");
+        }
+        let hints = ["a one", "b two", "c three"];
+        assert_eq!(fit_hints(&hints, "Esc close", 100), "a one  b two  c three  Esc close");
+        assert_eq!(fit_hints(&hints, "Esc close", 31), "a one  b two  Esc close");
+        assert_eq!(fit_hints(&hints, "Esc close", 5), "Esc close");
+    }
+
+    #[test]
+    fn long_news_takes_the_rows_above_and_stays_as_long_as_it_takes_to_read() {
+        let mut a = app();
+        let mut s = Screen::new(MIN_W, MIN_H);
+        let end = "The system cannot find the path specified. (os error 3)";
+        a.set_status(format!("Cannot save C:\\Users\\someone\\Music\\{}\\song.tvo: {end}", "a folder ".repeat(4)));
+        a.draw(&mut s);
+        let rows: Vec<String> = (0..MIN_H).map(|y| s.row_text(y).trim_end().to_string()).collect();
+        let news = rows[usize::from(MIN_H) - 3..].join(" ");
+        assert!(news.contains("Cannot save") && news.ends_with(end), "{news}");
+        // What it covers is not clicked through it.
+        assert_eq!(a.target_at(3, MIN_H - 2), Some(Target::Inert));
+        // More than three rows of it are cut, and seen to be.
+        a.set_status("word ".repeat(80));
+        a.draw(&mut s);
+        assert!(s.row_text(MIN_H - 1).trim_end().ends_with('…'), "{}", s.row_text(MIN_H - 1));
+        assert!(!s.row_text(MIN_H - 4).contains("word"));
+        // A path without a space goes on in the next row.
+        assert_eq!(wrap("to /a/very/long/path", 8), ["to", "/a/very/", "long/pat", "h"]);
+        assert_eq!(wrap("鼓", 1), [""], "what no row can hold ends too");
+        assert_eq!(news_time("Group 1 muted"), Duration::from_secs(STATUS_SECONDS));
+        assert_eq!(news_time(&"x".repeat(180)), Duration::from_secs(15));
+    }
+
+    #[test]
+    fn an_audio_track_s_panel_says_nothing_of_steps() {
+        let mut a = app();
+        assert!(a.edit(Edit::AddTrack(InstrumentKind::Audio)));
+        for (t, says) in [(0, true), (a.project.tracks.len() - 1, false)] {
+            a.track = t;
+            let rows = screen_text(&a);
+            assert_eq!(rows.contains("new step:") || rows.contains(" step 1:"), says, "{rows}");
+        }
+    }
+
+    #[test]
+    fn a_click_that_ends_a_wait_for_a_knob_says_so() {
+        let (mut a, _) = knobs_app();
+        press(&mut a, '*');
+        assert!(a.learning.is_some());
+        frame(&a);
+        a.handle_mouse(Mouse { kind: MouseKind::Press(Button::Left), x: 50, y: 0 });
+        assert!(a.learning.is_none());
+        assert!(a.status_text().unwrap().starts_with("No controller moved"), "{:?}", a.status_text());
+    }
+
+    #[test]
     fn the_theme_colours_the_screen() {
         let mut a = app();
         let mut s = Screen::new(100, 30);
         a.draw(&mut s);
-        let header = Style::fg(Color::BrightWhite).on(Color::Blue);
-        assert_eq!(s.style_at(0, 0), header.bold(), "the default theme as before");
-        assert_eq!(s.style_at(99, 0).bg, Color::Blue, "the meter on the bar");
+        let header = Style::fg(Color::Indexed(231)).on(Color::Indexed(24));
+        assert_eq!(s.style_at(0, 0), header.bold());
+        assert_eq!(s.style_at(99, 0).bg, Color::Indexed(24), "the meter on the bar");
         let cursor = (LEFT, 2);
-        assert_eq!(s.style_at(cursor.0, cursor.1), Style::fg(Color::Black).on(Color::BrightWhite));
+        assert_eq!(s.style_at(cursor.0, cursor.1), Style::fg(Color::Indexed(16)).on(Color::Indexed(231)));
         a = a.with_settings(settings::parse("[theme]\nbase = light\nheader = bright-white on #102030 bold\n").unwrap());
         a.draw(&mut s);
         assert_eq!(s.style_at(0, 0), Style::fg(Color::BrightWhite).on(Color::Rgb(16, 32, 48)).bold());
         assert_eq!(s.style_at(cursor.0, cursor.1), Theme::built_in("light").unwrap().get(Role::Cursor));
-        assert_eq!(s.style_at(0, 29).bg, Color::White, "the light status bar");
+        assert_eq!(s.style_at(0, 29).bg, Color::Indexed(252), "the light status bar");
+        // The terminal's own colours, and its own background behind them.
+        a = a.with_settings(settings::parse("[theme]\nbase = terminal\n").unwrap());
+        a.draw(&mut s);
+        assert_eq!(s.style_at(0, 0), Style::fg(Color::BrightWhite).on(Color::Blue).bold());
+        let mut out = String::new();
+        s.flush_into(&mut out);
+        assert!(!out.contains("38;5;") && !out.contains("48;5;"), "{out}");
     }
 
     #[test]

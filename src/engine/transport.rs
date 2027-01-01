@@ -165,6 +165,45 @@ pub fn entry_tempo(
     (f64::from(va), 0.0)
 }
 
+/// What [`entry_tempo`] says of every entry of a song of `len`, in one pass
+/// instead of a search for each; what is past the song holds its last tempo.
+pub fn entry_tempos(
+    out: &mut [(f64, f64)],
+    len: usize,
+    ramp: bool,
+    base: f32,
+    point: impl Fn(usize) -> Option<f32>,
+    pulses: impl Fn(usize) -> u64,
+) {
+    let len = len.min(out.len());
+    let mut hold = (f64::from(base), 0.0);
+    let mut i = 0;
+    while i < len {
+        let Some(va) = point(i) else {
+            out[i] = hold;
+            i += 1;
+            continue;
+        };
+        hold = (f64::from(va), 0.0);
+        let next = (i + 1..len).find_map(|j| point(j).map(|v| (j, v)));
+        let end = next.map_or(len, |(b, _)| b);
+        let total: u64 = (i..end).map(&pulses).sum();
+        match next {
+            Some((_, vb)) if ramp && total > 0 => {
+                let per_pulse = f64::from(vb - va) / total as f64;
+                let mut done = 0;
+                for (j, o) in (i..end).zip(&mut out[i..end]) {
+                    *o = (f64::from(va) + per_pulse * done as f64, per_pulse * f64::from(PULSES_PER_16TH));
+                    done += pulses(j);
+                }
+            }
+            _ => out[i..end].fill(hold),
+        }
+        i = end;
+    }
+    out[len..].fill(hold);
+}
+
 /// Frames that `sixteenths` take starting at `bpm` and changing by `slope`
 /// BPM per 16th note: the integral of the time per 16th, `15 sr / bpm`.
 pub fn span_frames(bpm: f64, slope: f64, sixteenths: f64, sample_rate: f32) -> f64 {
@@ -444,6 +483,27 @@ mod tests {
         // A tempo the slope barely moves is the straight line.
         assert!((span_frames(120.0, 1e-12, 16.0, 48_000.0) - 96_000.0).abs() < 1e-3);
         assert_eq!(span_frames(120.0, 0.0, 16.0, 48_000.0), 96_000.0);
+    }
+
+    #[test]
+    fn the_tempos_of_a_whole_song_are_those_of_each_entry() {
+        // Songs with points here and there, entries without length, and none.
+        let mut rng = crate::dsp::noise::Rng::new(7);
+        let mut random = |n: u32| (rng.next_u64() % u64::from(n)) as usize;
+        for round in 0..400 {
+            let len = random(24);
+            let every = 1 + random(6) as u32;
+            let points: Vec<Option<f32>> =
+                (0..24).map(|i| (i < len && random(every) == 0).then(|| 20.0 + random(280) as f32)).collect();
+            let pulses: Vec<u64> = (0..24).map(|_| 6 * random(20) as u64).collect();
+            for ramp in [false, true] {
+                let mut all = [(0.0, 0.0); 24];
+                entry_tempos(&mut all, len, ramp, 120.0, |j| points[j], |j| pulses[j]);
+                let each: Vec<_> =
+                    (0..24).map(|i| entry_tempo(i, len, ramp, 120.0, |j| points[j], |j| pulses[j])).collect();
+                assert_eq!(all[..], each[..], "round {round}, {len} entries, ramp {ramp}: {points:?} {pulses:?}");
+            }
+        }
     }
 
     #[test]

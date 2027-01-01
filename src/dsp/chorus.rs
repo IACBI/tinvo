@@ -10,9 +10,9 @@
 
 use std::f64::consts::TAU;
 
-/// Centre of the sweep in seconds.
 /// Frames between pulls of the sweep back to unit amplitude.
 const NORM_FRAMES: u32 = 256;
+/// Centre of the sweep in seconds.
 const CENTRE: f32 = 0.012;
 /// Widest sweep either side of the centre, in seconds.
 pub const MAX_DEPTH: f32 = 0.008;

@@ -1,5 +1,6 @@
 //! Double-buffered character grid with minimal ANSI diff output.
 
+use std::borrow::Cow;
 use std::fmt::Write as _;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,13 +72,14 @@ pub struct Style {
     pub fg: Color,
     pub bg: Color,
     pub bold: bool,
+    pub underline: bool,
 }
 
 impl Style {
-    pub const DEFAULT: Style = Style { fg: Color::Default, bg: Color::Default, bold: false };
+    pub const DEFAULT: Style = Style { fg: Color::Default, bg: Color::Default, bold: false, underline: false };
 
     pub const fn fg(fg: Color) -> Self {
-        Style { fg, bg: Color::Default, bold: false }
+        Style { fg, ..Style::DEFAULT }
     }
 
     pub const fn on(self, bg: Color) -> Self {
@@ -86,6 +88,17 @@ impl Style {
 
     pub const fn bold(self) -> Self {
         Style { bold: true, ..self }
+    }
+
+    /// The style underlined where `on`, and as it is otherwise.
+    pub const fn underlined(self, on: bool) -> Self {
+        Style { underline: on || self.underline, ..self }
+    }
+
+    /// The style with `under`'s colours where it has none of its own.
+    fn over(self, under: Style) -> Self {
+        let or = |c, otherwise| if c == Color::Default { otherwise } else { c };
+        Style { fg: or(self.fg, under.fg), bg: or(self.bg, under.bg), ..self }
     }
 }
 
@@ -151,6 +164,18 @@ pub fn fit(text: &str, cols: usize) -> &str {
     text
 }
 
+/// `text` if it fits in `cols` columns, else its start and an `…`, so that
+/// it can be seen that there is more.
+pub fn shorten(text: &str, cols: usize) -> Cow<'_, str> {
+    if text_width(text) <= cols {
+        return text.into();
+    }
+    match cols {
+        0 => "".into(),
+        _ => format!("{}…", fit(text, cols - 1)).into(),
+    }
+}
+
 /// `text` cut to `cols` columns and padded with spaces to fill them.
 pub fn pad(text: &str, cols: usize) -> String {
     let cut = fit(text, cols);
@@ -188,13 +213,16 @@ pub fn char_width(ch: char) -> usize {
         | '\u{64B}'..='\u{65F}'
         | '\u{1AB0}'..='\u{1AFF}'
         | '\u{1DC0}'..='\u{1DFF}'
+        | '\u{61C}'
+        | '\u{180E}'
         | '\u{200B}'..='\u{200F}'
         | '\u{202A}'..='\u{202E}'
-        | '\u{2060}'..='\u{2064}'
+        | '\u{2060}'..='\u{206F}'
         | '\u{20D0}'..='\u{20FF}'
         | '\u{FE00}'..='\u{FE0F}'
         | '\u{FE20}'..='\u{FE2F}'
         | '\u{FEFF}'
+        | '\u{E0000}'..='\u{E007F}'
         | '\u{E0100}'..='\u{E01EF}' => 0,
         '\u{1100}'..='\u{115F}'
         | '\u{2E80}'..='\u{303E}'
@@ -221,13 +249,25 @@ pub struct Screen {
     back: Vec<Cell>,
     front: Vec<Cell>,
     full_redraw: bool,
+    /// The colours of cells that have none of their own.
+    canvas: Style,
 }
 
 impl Screen {
     pub fn new(width: u16, height: u16) -> Self {
         let (width, height) = (width.min(MAX_WIDTH), height.min(MAX_HEIGHT));
         let n = usize::from(width) * usize::from(height);
-        Self { width, height, back: vec![BLANK; n], front: vec![BLANK; n], full_redraw: true }
+        Self { width, height, back: vec![BLANK; n], front: vec![BLANK; n], full_redraw: true, canvas: Style::DEFAULT }
+    }
+
+    /// Sets the colours behind everything: cells drawn in the terminal's
+    /// default ones take these. With [`Style::DEFAULT`], the terminal's own
+    /// show, as they do until this is called.
+    pub fn set_canvas(&mut self, canvas: Style) {
+        if canvas != self.canvas {
+            self.canvas = canvas;
+            self.full_redraw = true;
+        }
     }
 
     pub fn width(&self) -> u16 {
@@ -242,7 +282,7 @@ impl Screen {
     pub fn resize(&mut self, width: u16, height: u16) {
         let (width, height) = (width.min(MAX_WIDTH), height.min(MAX_HEIGHT));
         if (width, height) != (self.width, self.height) {
-            *self = Self::new(width, height);
+            *self = Self { canvas: self.canvas, ..Self::new(width, height) };
         }
     }
 
@@ -338,7 +378,15 @@ impl Screen {
         let mut cursor: Option<(usize, usize)> = None;
         let mut style: Option<Style> = None;
         if self.full_redraw {
-            out.push_str("\x1b[0m\x1b[2J");
+            // Erased in the canvas's background, which the cells past the
+            // largest screen keep.
+            out.push_str("\x1b[0m");
+            if self.canvas.bg != Color::Default {
+                out.push_str("\x1b[");
+                self.canvas.bg.write_sgr(out, true);
+                out.push('m');
+            }
+            out.push_str("\x1b[2J");
         }
         for y in 0..usize::from(self.height) {
             for x in 0..w {
@@ -355,7 +403,7 @@ impl Screen {
                     let _ = write!(out, "\x1b[{};{}H", y + 1, x + 1);
                 }
                 if style != Some(cell.style) {
-                    let s = cell.style;
+                    let s = cell.style.over(self.canvas);
                     out.push_str("\x1b[0;");
                     s.fg.write_sgr(out, false);
                     out.push(';');
@@ -363,8 +411,11 @@ impl Screen {
                     if s.bold {
                         out.push_str(";1");
                     }
+                    if s.underline {
+                        out.push_str(";4");
+                    }
                     out.push('m');
-                    style = Some(s);
+                    style = Some(cell.style);
                 }
                 out.push(cell.ch);
                 if cell.mark != '\0' {
@@ -535,6 +586,82 @@ mod tests {
         s.flush_into(&mut out);
         assert_eq!(out, "\x1b[1;1H\x1b[0;38;5;208;48;2;1;2;3;1ma\x1b[0;97;48;5;0mb\x1b[0m");
         assert_eq!(s.style_at(1, 0).bg, Color::Indexed(0));
+    }
+
+    #[test]
+    fn shortened_text_shows_that_there_is_more() {
+        assert_eq!(shorten("tempo", 5), "tempo");
+        assert_eq!(shorten("tempo", 4), "tem…");
+        assert_eq!(shorten("tempo", 1), "…");
+        assert_eq!(shorten("tempo", 0), "");
+        assert_eq!(shorten("", 0), "");
+        // Wide characters take two columns each.
+        assert_eq!(shorten("鼓鼓鼓", 5), "鼓鼓…");
+        assert_eq!(shorten("鼓鼓鼓", 4), "鼓…");
+    }
+
+    #[test]
+    fn cells_alike_share_one_colour_sequence() {
+        let canvas = Style { bg: Color::Indexed(233), ..Style::fg(Color::Indexed(252)) };
+        for canvas in [Style::fg(Color::Default), canvas] {
+            let mut s = Screen::new(100, 1);
+            s.set_canvas(canvas);
+            s.put(0, 0, &"x".repeat(100), Style::fg(Color::Default));
+            let mut out = String::new();
+            s.flush_into(&mut out);
+            assert_eq!(out.matches("\x1b[0;").count(), 1, "{out:?}");
+        }
+    }
+
+    #[test]
+    fn what_reorders_a_line_never_reaches_the_terminal() {
+        for c in ('\u{202A}'..='\u{202E}').chain('\u{2060}'..='\u{206F}').chain([
+            '\u{61C}',
+            '\u{180E}',
+            '\u{200F}',
+            '\u{E0041}',
+        ]) {
+            let mut s = Screen::new(4, 1);
+            s.put(0, 0, &format!("a{c}bc"), Style::DEFAULT);
+            let mut out = String::new();
+            s.flush_into(&mut out);
+            assert!(!out.contains(c) && s.row_text(0) == "abc ", "{c:?}");
+        }
+    }
+
+    #[test]
+    fn underlines_are_drawn_and_end() {
+        let mut s = Screen::new(2, 1);
+        let mut out = String::new();
+        s.put(0, 0, "a", Style::fg(Color::Red).bold().underlined(true));
+        s.put(1, 0, "b", Style::fg(Color::Red).underlined(false));
+        s.flush_into(&mut out);
+        assert!(out.ends_with("\x1b[0;31;49;1;4ma\x1b[0;31;49mb\x1b[0m"), "{out:?}");
+    }
+
+    #[test]
+    fn a_canvas_is_behind_what_has_no_colour_of_its_own() {
+        let mut s = Screen::new(3, 1);
+        let mut out = String::new();
+        s.set_canvas(Style::fg(Color::Indexed(252)).on(Color::Indexed(233)));
+        s.put(0, 0, "a", Style::DEFAULT);
+        s.put(1, 0, "b", Style::fg(Color::Red).bold());
+        s.flush_into(&mut out);
+        assert_eq!(
+            out,
+            "\x1b[0m\x1b[48;5;233m\x1b[2J\x1b[1;1H\x1b[0;38;5;252;48;5;233ma\x1b[0;31;48;5;233;1mb\x1b[0;38;5;252;48;5;233m \x1b[0m"
+        );
+        // It stays over a resize, and the same one again draws nothing anew.
+        s.resize(1, 1);
+        s.flush_into(&mut String::new());
+        s.set_canvas(Style::fg(Color::Indexed(252)).on(Color::Indexed(233)));
+        out.clear();
+        s.flush_into(&mut out);
+        assert_eq!(out, "");
+        // Another one draws everything in it.
+        s.set_canvas(Style::DEFAULT);
+        s.flush_into(&mut out);
+        assert_eq!(out, "\x1b[0m\x1b[2J\x1b[1;1H\x1b[0;39;49m \x1b[0m");
     }
 
     #[test]

@@ -207,7 +207,7 @@ impl Wavetable {
     }
 }
 
-/// The complex amplitudes of harmonics §1..=TOP§ of one cycle, those it is
+/// The complex amplitudes of harmonics `1..=TOP` of one cycle, those it is
 /// too short to hold left at zero. Of an even length, the harmonic at half
 /// of it is a cosine, counted once rather than with its mirror image.
 fn spectrum(cycle: &[f32]) -> Vec<(f64, f64)> {

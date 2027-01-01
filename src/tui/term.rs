@@ -6,6 +6,7 @@
 
 use super::input::{Decoded, Key, Mouse, decode};
 use std::io::{self, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -179,8 +180,7 @@ pub fn end_requested() -> bool {
 pub fn restore_now() {
     // The modes first: writing can wait on a terminal that reads nothing.
     sys::restore_now();
-    let _ = io::stdout().write_all(LEAVE_SEQ.as_bytes());
-    let _ = io::stdout().flush();
+    leave();
 }
 
 /// Enter alternate screen, hide cursor, disable line wrap.
@@ -197,8 +197,24 @@ const MOUSE_OFF: &str = "\x1b[?1006l\x1b[?1002l\x1b[?1000l";
 /// markers as typed keys.
 #[cfg(not(windows))]
 const PASTE_ON: &str = "\x1b[?2004h";
-/// Undo `ENTER_SEQ`, `MOUSE_ON` and `PASTE_ON`.
-const LEAVE_SEQ: &str = "\x1b[?2004l\x1b[?1006l\x1b[?1002l\x1b[?1000l\x1b[0m\x1b[?7h\x1b[?25h\x1b[?1049l";
+/// Undo `ENTER_SEQ` but for the alternate screen, `MOUSE_ON` and `PASTE_ON`.
+const RESET_SEQ: &str = "\x1b[?2004l\x1b[?1006l\x1b[?1002l\x1b[?1000l\x1b[0m\x1b[?7h\x1b[?25h";
+/// Leave the alternate screen, the cursor back where it was before it.
+const MAIN_SCREEN: &str = "\x1b[?1049l";
+
+/// Whether the alternate screen was left already. Leaving it twice would put
+/// the cursor back a second time, over the message of a panic.
+static LEFT: AtomicBool = AtomicBool::new(false);
+
+/// Gives the terminal back as it was.
+fn leave() {
+    let mut out = io::stdout();
+    let _ = out.write_all(RESET_SEQ.as_bytes());
+    if !LEFT.swap(true, Ordering::Relaxed) {
+        let _ = out.write_all(MAIN_SCREEN.as_bytes());
+    }
+    let _ = out.flush();
+}
 
 /// A terminal in raw mode. Dropping it restores the original state.
 pub struct Terminal {
@@ -210,6 +226,7 @@ impl Terminal {
     pub fn enter(mouse: bool) -> io::Result<Self> {
         let sys = sys::RawMode::enable(mouse)?;
         let mut t = Self { sys };
+        LEFT.store(false, Ordering::Relaxed);
         t.write(ENTER_SEQ)?;
         #[cfg(not(windows))]
         t.write(PASTE_ON)?;
@@ -259,7 +276,7 @@ impl Terminal {
 
 impl Drop for Terminal {
     fn drop(&mut self) {
-        let _ = self.write(LEAVE_SEQ);
+        leave();
         self.sys.restore();
     }
 }
@@ -306,9 +323,7 @@ pub fn check_descriptors(wake: &mut Wake) -> io::Result<()> {
 pub fn install_panic_hook() {
     let default = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        let mut out = io::stdout();
-        let _ = out.write_all(LEAVE_SEQ.as_bytes());
-        let _ = out.flush();
+        leave();
         default(info);
     }));
 }

@@ -1803,8 +1803,7 @@ impl Instance {
     }
 
     /// Moves its steady time on by `frames` not processed (CLAP's steady
-    /// time counts every frame since it started).
-    /// Parameter changes waiting (but those that need processing) reach
+    /// time counts every frame since it started). Parameter changes waiting (but those that need processing) reach
     /// it through `flush`, as does a flush the plugin asked for: on the
     /// audio thread (taken here), as CLAP asks of an active plugin.
     pub fn skip(&mut self, frames: usize) {
