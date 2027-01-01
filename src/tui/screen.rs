@@ -415,7 +415,7 @@ impl Screen {
                         out.push_str(";4");
                     }
                     out.push('m');
-                    style = Some(s);
+                    style = Some(cell.style);
                 }
                 out.push(cell.ch);
                 if cell.mark != '\0' {
@@ -598,6 +598,19 @@ mod tests {
         // Wide characters take two columns each.
         assert_eq!(shorten("鼓鼓鼓", 5), "鼓鼓…");
         assert_eq!(shorten("鼓鼓鼓", 4), "鼓…");
+    }
+
+    #[test]
+    fn cells_alike_share_one_colour_sequence() {
+        let canvas = Style { bg: Color::Indexed(233), ..Style::fg(Color::Indexed(252)) };
+        for canvas in [Style::fg(Color::Default), canvas] {
+            let mut s = Screen::new(100, 1);
+            s.set_canvas(canvas);
+            s.put(0, 0, &"x".repeat(100), Style::fg(Color::Default));
+            let mut out = String::new();
+            s.flush_into(&mut out);
+            assert_eq!(out.matches("\x1b[0;").count(), 1, "{out:?}");
+        }
     }
 
     #[test]
