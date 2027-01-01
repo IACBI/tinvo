@@ -20,7 +20,7 @@ It plays five short sweeps, finds them in what comes back, and saves the round t
 
 **Step entry** (`R`): each key you press writes its note on the step under the cursor, and keys held together write a chord; `→` moves on to the next step. Good for programming bass lines and chords without worrying about timing. `R` again turns it off.
 
-**Live recording** (`C`): plays the pattern (after a count-in, if one is set) and records what you play onto the selected track, each note on its nearest step, with its timing kept as micro-timing. `C` again stops. The whole take is one undo step. Three settings on the settings page (`F2`, Options) shape it:
+**Live recording** (`C`): plays the pattern (after a count-in, if one is set) and records what you play onto the selected track, each note on its nearest step, with its timing kept as micro-timing. `C` again stops. The whole take is one undo step. Four settings on the settings page (`F2`, Options) shape it:
 
 | Setting | Values | |
 |---|---|---|
@@ -95,15 +95,16 @@ Three keys in the clip view rework the clip under the cursor: `*` stretches it, 
 **Press:** `*` `Backspace` type `6` `Enter`
 <!-- wait -->
 
-<!-- screen 100x24 rows 24-24 -->
+<!-- screen 100x24 rows 23-24 -->
 ```text
-Stretched to 6.00 beats: vocal-stretched-01.wav · 3.00 s from its start · +0.0 dB · fades none / non
+Stretched to 6.00 beats: vocal-stretched-01.wav · 3.00 s from its start · +0.0 dB · fades none /
+none
 ```
 
 <!-- screen 100x24 rows 1-5 -->
 ```text
  TINVO ■ STOP  120 BPM  swing 50%  pattern A · 16 steps of 1/16 in 4/4  vocals.tvo*      ··········
- Clips · columns of 1/16 · Audio: vocal-stretched-01.wav · 3.00 s from its start · +0.0 dB · fades n
+ Clips · columns of 1/16 · Audio: vocal-stretched-01.wav · 3.00 s from its start · +0.0 dB · fades …
     Song      │A   ·   ·   ·   A   ·   ·   ·   A   ·   ·   ·   A   ·   ·   ·
 ▸ 5 Audio     │▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇
 

@@ -11,8 +11,14 @@ const fn bg(c: Color) -> Style {
     Style::DEFAULT.on(c)
 }
 
+/// A colour of xterm's palette past the 16 a terminal may set as it likes:
+/// every terminal shows the same one.
+const fn x(n: u8) -> Color {
+    Color::Indexed(n)
+}
+
 macro_rules! roles {
-    ($($name:ident $id:literal [$dark:expr] [$light:expr] $help:literal;)*) => {
+    ($($name:ident $id:literal [$dark:expr] [$light:expr] [$terminal:expr] $help:literal;)*) => {
         /// Something on screen that has its own style.
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         pub enum Role { $($name),* }
@@ -36,6 +42,10 @@ macro_rules! roles {
             fn light(self) -> Style {
                 match self { $(Role::$name => $light),* }
             }
+
+            fn terminal(self) -> Style {
+                match self { $(Role::$name => $terminal),* }
+            }
         }
     };
 }
@@ -46,57 +56,58 @@ use Color::{
 };
 
 roles! {
-    Text "text" [Style::DEFAULT] [Style::DEFAULT] "ordinary text";
-    Dim "dim" [fg(Gray)] [fg(Gray)] "separators, column heads, empty steps";
-    Beat "beat" [fg(White)] [fg(Black)] "empty steps on a beat, beat numbers, information lines";
-    Title "title" [fg(BrightWhite).bold()] [fg(Black).bold()] "the title of a view";
-    Header "header" [fg(BrightWhite).on(Blue)] [fg(Black).on(White)] "the top bar";
-    HeaderPlay "header_play" [fg(BrightGreen).on(Blue).bold()] [fg(Blue).on(White).bold()] "PLAY in the top bar";
-    Playhead "playhead" [fg(BrightGreen)] [fg(Blue)] "the marker above the playing step";
-    PlayColumn "play_column" [bg(Blue)] [bg(BrightCyan)] "the playing step (background only)";
-    Cursor "cursor" [fg(Black).on(BrightWhite)] [fg(BrightWhite).on(Black)] "the cursor";
-    CursorIdle "cursor_idle" [fg(Black).on(Gray)] [fg(BrightWhite).on(Gray)] "the grid cursor while the panel has the keys";
-    CursorColumn "cursor_column" [bg(Black)] [bg(White)] "the cursor's step in the piano roll (background only)";
-    Selected "selected" [fg(BrightYellow)] [fg(Blue)] "the marker of the selected track or lane";
-    SelectedName "selected_name" [fg(BrightWhite).bold()] [fg(Black).bold()] "the name of the selected track or lane";
-    ParamSelected "param_selected" [fg(BrightWhite)] [fg(Blue).bold()] "the selected parameter while the grid has the keys";
-    Note "note" [fg(BrightMagenta)] [fg(Magenta)] "a step with one note";
-    Chord "chord" [fg(BrightGreen)] [fg(Red)] "a step with a chord";
-    Drum "drum" [fg(BrightCyan)] [fg(Blue)] "a drum hit";
-    Chance "chance" [fg(Yellow)] [fg(Green)] "a step that plays by chance";
-    Held "held" [fg(Magenta)] [fg(BrightMagenta)] "a note still sounding, in the piano roll";
-    OffScale "off_scale" [fg(BrightWhite).on(Red)] [fg(BrightWhite).on(Red)] "a note outside the project's scale";
-    InScale "in_scale" [fg(BrightCyan)] [fg(Green)] "the rows in the project's scale, in the piano roll";
-    Muted "muted" [fg(Gray)] [fg(Gray)] "the steps of a muted track (foreground only)";
-    BlackKey "black_key" [fg(Black)] [fg(White)] "empty cells on black-key rows of the piano roll; with a scale set, on the rows outside it";
-    PitchCursor "pitch_cursor" [fg(BrightYellow).bold()] [fg(Blue).bold()] "the cursor's pitch in the piano roll";
-    PitchC "pitch_c" [fg(BrightWhite)] [fg(Black).bold()] "the C of each octave in the piano roll";
-    Point "point" [fg(BrightYellow).bold()] [fg(Blue).bold()] "an automation point";
-    Value "value" [fg(Yellow)] [fg(Green)] "an automated value between points";
-    Entry "entry" [fg(BrightCyan)] [fg(Green)] "a song entry";
-    EntryLoop "entry_loop" [fg(BrightGreen)] [fg(Blue).bold()] "a song entry in the loop region";
-    Marker "marker" [fg(BrightMagenta).bold()] [fg(Magenta).bold()] "a song marker and its name";
-    Clip "clip" [fg(Cyan)] [fg(Blue)] "an audio clip's waveform in the clip view";
-    ClipStart "clip_start" [fg(BrightYellow).bold()] [fg(Magenta).bold()] "where a clip starts, in the clip view";
-    ClipSelected "clip_selected" [fg(BrightGreen)] [fg(Green).bold()] "the clip under the cursor, in the clip view";
-    Warning "warning" [fg(Yellow)] [fg(Red)] "what to do when a view is empty";
-    Mute "mute" [fg(Black).on(Red)] [fg(BrightWhite).on(Red)] "M of a muted track";
-    Solo "solo" [fg(Black).on(Yellow)] [fg(Black).on(Yellow)] "S of a soloed track";
-    PanelFocus "panel_focus" [fg(BrightYellow).bold()] [fg(Blue).bold()] "the panel's title while it has the keys";
-    Panel "panel" [fg(White)] [fg(Black)] "the panel's title otherwise";
-    StatusBar "status_bar" [bg(Black)] [bg(White)] "the bottom line (background only)";
-    Prompt "prompt" [fg(BrightWhite).on(Black).bold()] [fg(Black).on(White).bold()] "a question or prompt on the bottom line";
-    Input "input" [fg(BrightWhite).on(Black)] [fg(Black).on(White)] "text being typed";
-    Message "message" [fg(BrightYellow).on(Black)] [fg(Blue).on(White).bold()] "news on the bottom line";
-    Hint "hint" [fg(Gray).on(Black)] [fg(Black).on(White)] "the key hints on the bottom line";
-    ListCursor "list_cursor" [fg(Black).on(BrightCyan)] [fg(Black).on(BrightCyan)] "the cursor in a list";
-    TabOn "tab_on" [fg(Black).on(BrightWhite).bold()] [fg(BrightWhite).on(Black).bold()] "the open page of the device list";
-    HelpKey "help_key" [fg(BrightYellow).bold()] [fg(Blue).bold()] "keys on the help screen";
-    AnswerKey "answer_key" [fg(BrightCyan).bold()] [fg(Blue).bold()] "the answers on the recovery screen";
-    MeterLow "meter_low" [fg(BrightGreen)] [fg(Blue)] "a level meter below -6 dBFS (foreground only)";
-    MeterHigh "meter_high" [fg(BrightYellow)] [fg(Magenta)] "a level meter from -6 dBFS (foreground only)";
-    MeterClip "meter_clip" [fg(BrightRed)] [fg(Red)] "a level meter at full scale (foreground only)";
-    MeterEmpty "meter_empty" [fg(Gray)] [fg(Gray)] "the empty part of a level meter (foreground only)";
+    Canvas "canvas" [fg(x(252)).on(x(233))] [fg(x(236)).on(x(255))] [Style::DEFAULT] "the screen behind everything, and text with no colour of its own";
+    Text "text" [Style::DEFAULT] [Style::DEFAULT] [Style::DEFAULT] "ordinary text";
+    Dim "dim" [fg(x(245))] [fg(x(241))] [fg(Gray)] "separators, column heads, empty steps";
+    Beat "beat" [fg(x(254))] [fg(x(16))] [fg(White)] "empty steps on a beat, beat numbers, information lines";
+    Title "title" [fg(x(231)).bold()] [fg(x(16)).bold()] [fg(BrightWhite).bold()] "the title of a view";
+    Header "header" [fg(x(231)).on(x(24))] [fg(x(16)).on(x(153))] [fg(BrightWhite).on(Blue)] "the top bar";
+    HeaderPlay "header_play" [fg(x(156)).on(x(24)).bold()] [fg(x(22)).on(x(153)).bold()] [fg(BrightGreen).on(Blue).bold()] "PLAY in the top bar";
+    Playhead "playhead" [fg(x(120))] [fg(x(22))] [fg(BrightGreen)] "the marker above the playing step";
+    PlayColumn "play_column" [bg(x(18))] [bg(x(228))] [bg(Blue)] "the playing step (background only)";
+    Cursor "cursor" [fg(x(16)).on(x(231))] [fg(x(231)).on(x(234))] [fg(Black).on(BrightWhite)] "the cursor";
+    CursorIdle "cursor_idle" [fg(x(16)).on(x(247))] [fg(x(231)).on(x(241))] [fg(Black).on(Gray)] "the grid cursor while the panel has the keys";
+    CursorColumn "cursor_column" [bg(x(236))] [bg(x(231))] [bg(Black)] "the cursor's step in the piano roll (background only)";
+    Selected "selected" [fg(x(221))] [fg(x(25))] [fg(BrightYellow)] "the marker of the selected track or lane";
+    SelectedName "selected_name" [fg(x(231)).bold()] [fg(x(16)).bold()] [fg(BrightWhite).bold()] "the name of the selected track or lane";
+    ParamSelected "param_selected" [fg(x(221))] [fg(x(25)).bold()] [fg(BrightWhite)] "the selected parameter while the grid has the keys";
+    Note "note" [fg(x(213))] [fg(x(90))] [fg(BrightMagenta)] "a step with one note";
+    Chord "chord" [fg(x(114)).bold()] [fg(x(22)).bold()] [fg(BrightGreen)] "a step with a chord";
+    Drum "drum" [fg(x(80))] [fg(x(24))] [fg(BrightCyan)] "a drum hit";
+    Chance "chance" [fg(x(215))] [fg(x(94))] [fg(Yellow)] "a step that plays by chance";
+    Held "held" [fg(x(170))] [fg(x(133))] [fg(Magenta)] "a note still sounding, in the piano roll";
+    OffScale "off_scale" [fg(x(231)).on(x(124))] [fg(x(231)).on(x(124))] [fg(BrightWhite).on(Red)] "a note outside the project's scale";
+    InScale "in_scale" [fg(x(80))] [fg(x(22))] [fg(BrightCyan)] "the rows in the project's scale, in the piano roll";
+    Muted "muted" [fg(x(247))] [fg(x(241))] [fg(Gray)] "the steps of a muted track (foreground only)";
+    BlackKey "black_key" [fg(x(239))] [fg(x(249))] [fg(Black)] "empty cells on black-key rows of the piano roll; with a scale set, on the rows outside it";
+    PitchCursor "pitch_cursor" [fg(x(221)).bold()] [fg(x(25)).bold()] [fg(BrightYellow).bold()] "the cursor's pitch in the piano roll";
+    PitchC "pitch_c" [fg(x(231))] [fg(x(16)).bold()] [fg(BrightWhite)] "the C of each octave in the piano roll";
+    Point "point" [fg(x(221)).bold()] [fg(x(25)).bold()] [fg(BrightYellow).bold()] "an automation point";
+    Value "value" [fg(x(179))] [fg(x(94))] [fg(Yellow)] "an automated value between points";
+    Entry "entry" [fg(x(80))] [fg(x(22))] [fg(BrightCyan)] "a song entry";
+    EntryLoop "entry_loop" [fg(x(120))] [fg(x(25)).bold()] [fg(BrightGreen)] "a song entry in the loop region";
+    Marker "marker" [fg(x(213)).bold()] [fg(x(90)).bold()] [fg(BrightMagenta).bold()] "a song marker and its name";
+    Clip "clip" [fg(x(74))] [fg(x(24))] [fg(Cyan)] "an audio clip's waveform in the clip view";
+    ClipStart "clip_start" [fg(x(221)).bold()] [fg(x(125)).bold()] [fg(BrightYellow).bold()] "where a clip starts, in the clip view";
+    ClipSelected "clip_selected" [fg(x(120))] [fg(x(22)).bold()] [fg(BrightGreen)] "the clip under the cursor, in the clip view";
+    Warning "warning" [fg(x(215))] [fg(x(94)).bold()] [fg(Yellow)] "what to do when a view is empty";
+    Mute "mute" [fg(x(16)).on(x(203))] [fg(x(231)).on(x(124))] [fg(Black).on(Red)] "M of a muted track";
+    Solo "solo" [fg(x(16)).on(x(221))] [fg(x(16)).on(x(178))] [fg(Black).on(Yellow)] "S of a soloed track";
+    PanelFocus "panel_focus" [fg(x(221)).bold()] [fg(x(25)).bold()] [fg(BrightYellow).bold()] "the panel's title while it has the keys";
+    Panel "panel" [fg(x(254))] [fg(x(16))] [fg(White)] "the panel's title otherwise";
+    StatusBar "status_bar" [bg(x(236))] [bg(x(252))] [bg(Black)] "the bottom line (background only)";
+    Prompt "prompt" [fg(x(231)).on(x(236)).bold()] [fg(x(16)).on(x(252)).bold()] [fg(BrightWhite).on(Black).bold()] "a question or prompt on the bottom line";
+    Input "input" [fg(x(231)).on(x(236))] [fg(x(16)).on(x(252))] [fg(BrightWhite).on(Black)] "text being typed";
+    Message "message" [fg(x(221)).on(x(236))] [fg(x(18)).on(x(252)).bold()] [fg(BrightYellow).on(Black)] "news on the bottom line";
+    Hint "hint" [fg(x(250)).on(x(236))] [fg(x(237)).on(x(252))] [fg(Gray).on(Black)] "the key hints on the bottom line";
+    ListCursor "list_cursor" [fg(x(16)).on(x(80))] [fg(x(231)).on(x(25))] [fg(Black).on(BrightCyan)] "the cursor in a list";
+    TabOn "tab_on" [fg(x(16)).on(x(231)).bold()] [fg(x(231)).on(x(234)).bold()] [fg(Black).on(BrightWhite).bold()] "the open page of the device list";
+    HelpKey "help_key" [fg(x(221)).bold()] [fg(x(25)).bold()] [fg(BrightYellow).bold()] "keys on the help screen";
+    AnswerKey "answer_key" [fg(x(80)).bold()] [fg(x(25)).bold()] [fg(BrightCyan).bold()] "the answers on the recovery screen";
+    MeterLow "meter_low" [fg(x(77))] [fg(x(28))] [fg(BrightGreen)] "a level meter below -6 dBFS (foreground only)";
+    MeterHigh "meter_high" [fg(x(221))] [fg(x(130))] [fg(BrightYellow)] "a level meter from -6 dBFS (foreground only)";
+    MeterClip "meter_clip" [fg(x(210))] [fg(x(160))] [fg(BrightRed)] "a level meter at full scale (foreground only)";
+    MeterEmpty "meter_empty" [fg(x(247))] [fg(x(243))] [fg(Gray)] "the empty part of a level meter (foreground only)";
 }
 
 impl Role {
@@ -106,7 +117,7 @@ impl Role {
 }
 
 /// The built-in themes, by name.
-pub const BUILT_IN: [&str; 2] = ["default", "light"];
+pub const BUILT_IN: [&str; 3] = ["default", "light", "terminal"];
 
 /// A style for every role.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -121,13 +132,18 @@ impl Default for Theme {
 }
 
 impl Theme {
-    /// A built-in theme: `default`, for dark terminals, or `light`.
+    /// A built-in theme: `default`, which is dark, `light`, or `terminal`.
+    /// The first two paint their own background and use colours every
+    /// terminal shows alike, so their contrast is known; `terminal` keeps to
+    /// the terminal's background and its own 16 colours, whatever they are.
     pub fn built_in(name: &str) -> Option<Theme> {
-        match name {
-            "default" => Some(Theme::default()),
-            "light" => Some(Theme { styles: Role::ALL.iter().map(|r| r.light()).collect() }),
-            _ => None,
-        }
+        let style: fn(Role) -> Style = match name {
+            "default" => Role::dark,
+            "light" => Role::light,
+            "terminal" => Role::terminal,
+            _ => return None,
+        };
+        Some(Theme { styles: Role::ALL.iter().map(|&r| style(r)).collect() })
     }
 
     pub fn get(&self, r: Role) -> Style {
@@ -239,7 +255,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn roles_seen_side_by_side_differ_in_both_themes() {
+    fn roles_seen_side_by_side_differ_in_every_theme() {
         // Each group is drawn in one view, where its roles must tell apart.
         let groups: [&[Role]; 6] = [
             &[Role::Dim, Role::Beat, Role::Note, Role::Chord, Role::Drum, Role::Chance],
@@ -257,6 +273,72 @@ mod tests {
                         assert_ne!(theme.get(a), theme.get(b), "{name}: {} and {}", a.id(), b.id());
                     }
                 }
+            }
+        }
+    }
+
+    /// The red, green and blue of a colour a theme with its own palette uses.
+    fn rgb(c: Color) -> [f64; 3] {
+        let Color::Indexed(n @ 16..) = c else { panic!("{c:?} is the terminal's to choose") };
+        if n >= 232 {
+            return [f64::from(8 + 10 * u16::from(n - 232)); 3];
+        }
+        let n = n - 16;
+        [n / 36, n / 6 % 6, n % 6].map(|k| if k == 0 { 0.0 } else { 55.0 + 40.0 * f64::from(k) })
+    }
+
+    /// The contrast ratio of WCAG 2.2.
+    fn contrast(a: Color, b: Color) -> f64 {
+        let luminance = |c: Color| {
+            let [r, g, b] = rgb(c)
+                .map(|v| v / 255.0)
+                .map(|v| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) });
+            0.2126 * r + 0.7152 * g + 0.0722 * b
+        };
+        let (a, b) = (luminance(a) + 0.05, luminance(b) + 0.05);
+        a.max(b) / a.min(b)
+    }
+
+    #[test]
+    fn text_and_marks_stand_out_in_the_themes_with_their_own_palette() {
+        use Role::*;
+        // Shapes, not text: WCAG asks 3:1 of them, and 4.5:1 of text.
+        let shapes =
+            [Playhead, Drum, Held, Point, Value, Clip, ClipStart, ClipSelected, MeterLow, MeterHigh, MeterClip];
+        // Faint on purpose: empty cells and the rest of a meter, which say
+        // nothing on their own.
+        let faint = [BlackKey, MeterEmpty];
+        let backgrounds = [PlayColumn, CursorColumn, StatusBar];
+        // Text the playing step's background, or the cursor's column, can be
+        // under.
+        let played = [Note, Chord, Chance, Muted, Entry, EntryLoop, Marker];
+        let on_cursor_column = [Note, Chord, Chance, Entry, EntryLoop, Marker];
+        for name in ["default", "light"] {
+            let t = Theme::built_in(name).unwrap();
+            let canvas = t.get(Canvas);
+            let or = |c: Color, otherwise: Color| if c == Color::Default { otherwise } else { c };
+            let check = |r: Role, bg: Color, on: &str| {
+                let least = if shapes.contains(&r) { 3.0 } else { 4.5 };
+                let got = contrast(or(t.get(r).fg, canvas.fg), bg);
+                assert!(got >= least, "{name}: {} on {on} is {got:.2}:1", r.id());
+            };
+            for &r in Role::ALL.iter().filter(|r| !faint.contains(r) && !backgrounds.contains(r)) {
+                check(r, or(t.get(r).bg, canvas.bg), "its background");
+            }
+            for r in played.into_iter().chain([Drum, Held, Point, Value, Clip, ClipStart, ClipSelected]) {
+                check(r, t.get(PlayColumn).bg, "the play column");
+            }
+            for r in on_cursor_column.into_iter().chain([Held]) {
+                check(r, t.get(CursorColumn).bg, "the cursor's column");
+            }
+            for r in [MeterLow, MeterHigh, MeterClip] {
+                check(r, t.get(Header).bg, "the top bar");
+            }
+            // The boxes that say where the keys go stand out from what is
+            // round them.
+            for r in [Cursor, CursorIdle, ListCursor, TabOn] {
+                let got = contrast(t.get(r).bg, canvas.bg);
+                assert!(got >= 3.0, "{name}: the box of {} is {got:.2}:1", r.id());
             }
         }
     }
