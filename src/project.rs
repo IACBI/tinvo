@@ -102,7 +102,8 @@ use crate::clip::{ClipBank, ClipData, ClipList};
 use crate::engine::{ChainId, PluginAt};
 use crate::engine::{
     DEFAULT_PATTERN_LEN, Division, Edit, LaneTarget, MAX_CHORD, MAX_LANES, MAX_PATTERNS, MAX_SONG, MAX_STEPS,
-    MAX_SWING, MAX_TEMPO, MAX_TRACKS, MIN_SWING, MIN_TEMPO, Meter, Part, Step, entry_tempo, loop_region, span_frames,
+    MAX_SWING, MAX_TEMPO, MAX_TRACKS, MIN_SWING, MIN_TEMPO, Meter, Part, Step, entry_tempo, entry_tempos, loop_region,
+    span_frames,
 };
 use crate::group::{GROUP_PARAMS, MAX_GROUPS, group_param};
 use crate::insert::{EffectKind, MAX_INSERT_PARAMS, MAX_INSERTS, MAX_SLOTS};
@@ -1341,6 +1342,14 @@ impl Project {
         entry_tempo(i, self.song.len(), self.tempo_ramp, self.tempo, |j| self.tempo_points[j], pulses)
     }
 
+    /// [`Project::entry_tempo`] of every song entry.
+    pub fn entry_tempos(&self) -> Vec<(f64, f64)> {
+        let mut all = vec![(0.0, 0.0); self.song.len()];
+        let pulses = |j: usize| self.pattern_pulses(self.song[j]);
+        entry_tempos(&mut all, self.song.len(), self.tempo_ramp, self.tempo, |j| self.tempo_points[j], pulses);
+        all
+    }
+
     /// The tempo `pulse` pulses into song entry `i`.
     pub fn tempo_in_entry(&self, i: usize, pulse: u64) -> f64 {
         let (bpm, slope) = self.entry_tempo(i);
@@ -1354,9 +1363,10 @@ impl Project {
             let sps = crate::engine::transport::Transport::samples_per_step(self.tempo, sample_rate);
             return sps * (self.entries_pulses(a, b) as f64 / 6.0);
         }
+        let tempos = self.entry_tempos();
         (a..=b.min(self.song.len().saturating_sub(1)))
             .map(|i| {
-                let (bpm, slope) = self.entry_tempo(i);
+                let (bpm, slope) = tempos[i];
                 span_frames(bpm, slope, self.pattern_pulses(self.song[i]) as f64 / 6.0, sample_rate)
             })
             .sum()
@@ -3213,9 +3223,6 @@ fn chord_text(st: &Step) -> String {
     if ivs.is_empty() { "-".into() } else { ivs.join(",") }
 }
 
-/// The words of `rest`, at most `max + 1` of them: enough to tell a line
-/// with too many from one with `max`, without collecting every word of a
-/// huge line.
 /// Reads a clip line: `<entry> <pulse> <start> <len> <gain_db> <fade_in>
 /// <fade_out> <path>`, the path to the end of the line.
 fn parse_clip(rest: &str) -> Result<ClipData, String> {
@@ -3283,6 +3290,9 @@ fn parse_take(rest: &str) -> Result<ClipData, String> {
     }
 }
 
+/// The words of `rest`, at most `max + 1` of them: enough to tell a line
+/// with too many from one with `max`, without collecting every word of a
+/// huge line.
 fn fields(rest: &str, max: usize) -> Vec<&str> {
     rest.split_whitespace().take(max + 1).collect()
 }

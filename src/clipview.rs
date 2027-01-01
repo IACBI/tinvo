@@ -35,9 +35,8 @@ impl Timeline {
         let (mut entries, mut first_col) = (Vec::with_capacity(p.song.len()), Vec::with_capacity(p.song.len() + 1));
         let mut prefix = Vec::with_capacity(p.song.len() + 1);
         let (mut t, mut col, mut pulse) = (0.0, 0, 0);
-        for (i, &pattern) in p.song.iter().enumerate() {
+        for (&pattern, (bpm, slope)) in p.song.iter().zip(p.entry_tempos()) {
             let pulses = p.pattern_pulses(pattern).max(1);
-            let (bpm, slope) = p.entry_tempo(i);
             entries.push((t, pulses, bpm, slope));
             first_col.push(col);
             prefix.push(pulse);
