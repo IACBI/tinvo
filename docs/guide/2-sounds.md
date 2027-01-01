@@ -122,7 +122,7 @@ The synth's parameters, top to bottom:
 - **Oscillators**: each plays a saw, a square (its width set by `Pulse width`), a triangle, a sine or a wavetable (`table`). Oscillator 2 can be tuned in semitones (`Osc2 semi`) and cents (`Osc2 fine`) against the first; `Osc mix` balances them. `Unison` stacks up to four copies of each, spread by `Detune`, and `Noise` adds white noise.
 - **Filter**: low-pass, high-pass or band-pass, with `Cutoff` and `Resonance`. The filter envelope moves the cutoff by `Env amount` octaves; `Vel>cutoff` makes harder notes brighter.
 - **Envelopes**: `Flt` and `Amp` attack, decay, sustain and release. A short amp attack and release make a pluck; long ones a pad.
-- **LFO**: a slow oscillator (sine, triangle, saw, square, sample-and-hold) that moves the pitch (vibrato), the pulse width, the cutoff (a wobble) or the level (tremolo). `LFO sync` ties its rate to the tempo, from 1/32 to four bars.
+- **LFO**: a slow oscillator (sine, triangle, saw, square, sample-and-hold) that moves the pitch (vibrato), the pulse width, the cutoff (a wobble) or the level (tremolo). `LFO sync` ties its rate to the tempo, from 1/32 to four whole notes.
 - **Playing**: `Glide` slides from one note to the next, `Bend range` sets how far a MIDI keyboard's pitch wheel bends, and `Mod wheel` chooses what its mod wheel moves.
 
 A wavetable is a set of single-cycle waves that `WT pos` moves through. Set an oscillator's wave to `table` and pick one of the four built-in tables with `Wavetable`, or load any WAV file as a table with `o`. The LFO, the filter envelope or the mod wheel can sweep the position.
@@ -139,7 +139,7 @@ A wavetable is a set of single-cycle waves that `WT pos` moves through. Set an o
 
 Each drum has a handful of parameters on its instrument page: the kick's decay, punch and click, the snare's tone decay, noise decay and snap, the hats' decay and tone, the clap's tone, decay and spread, and a tune for each. The closed hat cuts off an open hat that is still ringing, as on a drum machine.
 
-In the grid, a drum step's block is taller the harder it hits (its velocity). `/` turns a step into a ratchet: two to eight quick hits in the time of one, for rolls and trap hats. `-` and `=` lower and raise its chance from 100 % down to 1 %, so it plays only some of the time, and `(` `)` move it a little early or late. A step with a chance below 100 % has a colour of its own.
+In the grid, a drum step's block is taller the harder it hits (its velocity). `/` turns a step into a ratchet: two to eight quick hits in the time of one, for rolls and trap hats. `-` and `=` lower and raise its chance from 100 % down to 1 %, so it plays only some of the time, and `(` `)` move it a little early or late. A step with a chance below 100 % is underlined and has a colour of its own.
 
 ## The sampler
 
@@ -163,7 +163,7 @@ In the grid, a drum step's block is taller the harder it hits (its velocity). `/
 Loaded loop.wav: 2.00 s at 48000 Hz, mixed to mono
 ```
 
-The sample plays at its root note (`Root`) and is tuned for the others. `Start` and `End` trim it, `Loop` repeats the part from `Loop start` while the key is held, `Mode` is gate (stops when the note ends) or one-shot (plays to the end), and it has its own envelope and filter.
+The sample plays at its `Root note` and is tuned for the others. `Start` and `End` trim it, `Loop` repeats the part from `Loop start` while the key is held, `Mode` is gate (stops when the note ends) or one-shot (plays to the end), and it has its own envelope and filter.
 
 ### Slicing a loop
 

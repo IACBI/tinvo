@@ -114,9 +114,9 @@ Any parameter on these pages can have an automation lane, as chapter 2 shows: a 
 
 ```bash
 tinvo render song.tvo song.wav --loops 1               # the song, once
-tinvo render song.tvo chorus.wav --from chorus          # one section, from its marker
+tinvo render song.tvo chorus.wav --loops 1 --from chorus # one section, from its marker
 tinvo render song.tvo song.wav --loops 1 --stems        # and one file per track and group
-tinvo render song.tvo song.wav --format 16 --rate 44100 # for a CD
+tinvo render song.tvo song.wav --loops 1 --format 16 --rate 44100 # for a CD
 ```
 
 Stems come only from the command line: `--stems` writes, next to the mix, one file for each track that is heard outside a group and one for each group, for mixing elsewhere or for a mastering engineer. Stems leave out the master's inserts and limiter.

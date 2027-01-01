@@ -6,6 +6,30 @@ Author: 𝓐.𝓒.𝓑
 
 ## [Unreleased]
 
+### Added
+- A `terminal` theme, which keeps to your terminal's background and its own 16 colours. It looks as the default theme did until now.
+
+### Changed
+- The `default` and `light` themes have colours and a background of their own, so they look the same in every terminal and can be read in all of them. If you preferred the old look, set `base = terminal` (`F2`, Colours). Colours you set yourself stay as they are; the new role `canvas` is the background.
+- What a colour says can now be seen without it: in the grid a chord is bold and a step that may not play is underlined, the piano roll draws such a step lighter, and the clip view marks muted tracks with `M` and underlines the loop.
+- The level meters of tracks below each other no longer run into one block.
+- An empty project's bottom line shows how to add a track.
+
+### Fixed
+- Key hints were cut in the middle at the screen's edge, in narrow terminals with the key that leaves the page. Whole hints are left out now, and that key always shows. Titles and lists cut at the edge end in `…`.
+- Long news, such as an error with a path in it, was cut at the edge and gone after five seconds. It now takes up to three rows and stays longer the longer it is.
+- Long notes in a long song with ramped tempo points could make the audio drop out.
+- A plugin's parameter with a wide name (Japanese, say) covered its own value.
+- A click while a parameter waited for a MIDI knob ended the wait without saying so.
+- The panel of an audio track no longer offers a step it cannot have.
+- After a crash, some terminals put the shell's prompt over the error message.
+- `tinvo import` takes only a name ending in `.tvo`, as `tinvo demo` does, and not one a session has open. It wrote a project named `--help`, or into a new `.wav`.
+- A WAV export over a symbolic link replaces the file the link leads to, as saving does, instead of the link; on Linux and macOS the file keeps its permissions.
+- Invisible characters that turn the direction of text are left out on the screen and written as escapes by the commands, so a name in someone else's project cannot pass for another.
+- Settings files from TINVO 0.17 to 0.25 that give a key to an action are no longer refused where a later action has that key by default.
+- A MIDI export of an arpeggiator that is too large is refused before it takes hundreds of megabytes.
+- On macOS, a microphone that is gone is no longer reported as an output device.
+
 ## [0.33.0] - 2026-12-25
 
 Phase 18, writing music faster: sounds to start from, a scale to stay in, a tempo to tap and chords that play themselves.
