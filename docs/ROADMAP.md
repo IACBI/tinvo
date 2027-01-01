@@ -511,7 +511,7 @@ Known limits (left as they are):
 - On macOS, a MIDI device plugged in after the start may not be listed until TINVO is started again (read in the code, not seen on a Mac).
 - Not run on real hardware: a device unplugged with plugin windows open, the ALSA sequencer's port types, and X errors on a plugin's connection. Their logic is unit-tested.
 
-## Review: the whole project after 0.33.0 ✅
+## Review: the whole project after 0.33.0 ✅ (0.33.1)
 
 A review of all of 0.33.0 by three independent reviewers and by running the editor at three widths in every theme. Each finding was checked against the code, and each fix a test can show has one:
 - The editor's look: themes with colours and a background of their own, and their contrast computed by a test; chords, unsure steps, muted audio tracks and the loop are also shown by weight, an underline or a letter; key hints end with the way out at any width; long news is shown whole and for longer; the meters of neighbouring tracks stay apart; wide plugin names keep to their cell.
