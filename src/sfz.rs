@@ -279,7 +279,6 @@ struct Reader {
     unused: BTreeSet<String>,
     unused_over: usize,
     skipped: BTreeMap<String, usize>,
-    /// Lines it could not read, by line number and file.
     /// The first lines it could not read, as many as an import shows,
     /// and how many there were.
     unreadable: Vec<String>,

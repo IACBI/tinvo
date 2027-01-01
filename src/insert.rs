@@ -488,7 +488,6 @@ impl Insert {
         self.auto[index].unwrap_or(self.base[index])
     }
 
-    /// The tempo a delay's time follows.
     /// The tempo its delay follows.
     #[cfg(test)]
     pub fn tempo(&self) -> f32 {
@@ -969,7 +968,6 @@ impl Chain {
         self.slots.get_mut(i)?.as_deref_mut()
     }
 
-    /// Every insert it holds or will hold.
     /// Every insert it holds or waits to hold.
     pub fn each(&mut self) -> impl Iterator<Item = &mut Insert> {
         let pending = self.pending.iter_mut().flat_map(|p| p.new.iter_mut().flatten().flatten());
