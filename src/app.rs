@@ -9140,7 +9140,7 @@ impl App {
         for (col, e) in (first..(first + cap).min(p.song.len())).enumerate() {
             let x = LEFT + col as u16 * 2;
             let (c, mut st) = match self.entry_pattern(self.track, e) {
-                Some(q) if q == edited => (pattern_name(q), self.style(Role::Entry)),
+                Some(q) if q == edited => (pattern_name(q), self.style(Role::Entry).bold()),
                 Some(q) => (pattern_name(q), self.style(Role::Dim)),
                 None => ('-', self.style(Role::Dim)),
             };
@@ -14363,7 +14363,7 @@ mod tests {
         assert!(row.starts_with(" Song: A in 1 of 4 entries"), "{row}");
         assert_eq!(&row[row.find('│').unwrap() + '│'.len_utf8()..].trim_end(), &"A C B -");
         let x = |e: u16| LEFT + e * 2;
-        assert_eq!(s.style_at(x(0), y), a.style(Role::Entry), "the edited pattern stands out");
+        assert_eq!(s.style_at(x(0), y), a.style(Role::Entry).bold(), "the edited pattern stands out");
         assert_eq!(s.style_at(x(1), y), a.style(Role::Dim));
         // The entry playing now is marked, whatever the track plays there.
         a.play_pos = Some(PlayPosition { entry: Some(2), pattern: 1, step: 0, pulse: 0 });

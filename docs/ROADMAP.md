@@ -514,7 +514,7 @@ Known limits (left as they are):
 ## Review: the whole project after 0.33.0 ✅
 
 A review of all of 0.33.0 by three independent reviewers and by running the editor at three widths in every theme. Each finding was checked against the code, and each fix a test can show has one:
-- The editor's look: themes with colours and a background of their own, and their contrast computed by a test; what a colour says is also said by weight, an underline or a letter; key hints end with the way out at any width; long news is shown whole and for longer; the meters of neighbouring tracks stay apart; wide plugin names keep to their cell.
+- The editor's look: themes with colours and a background of their own, and their contrast computed by a test; chords, unsure steps, muted audio tracks and the loop are also shown by weight, an underline or a letter; key hints end with the way out at any width; long news is shown whole and for longer; the meters of neighbouring tracks stay apart; wide plugin names keep to their cell.
 - The engine: each song entry's tempo is in a table rebuilt by edits. Long notes under a tempo ramp searched the whole song for each entry ahead, on the audio thread, and could take longer than the buffer lasts.
 - The editor: a click that ends the wait for a MIDI knob says so, and a random walk of keys, clicks and notes checks that nothing panics, that the project saves and loads, and that undo and redo lead back and forth.
 - Documents: doc comments that had moved to the wrong item, and small mismatches in the guide.

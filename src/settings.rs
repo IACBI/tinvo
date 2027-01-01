@@ -327,12 +327,27 @@ pub fn parse(text: &str) -> Result<Settings, String> {
     }
     keys.yield_late_defaults(&bound);
     keys.check()?;
-    let base = base.unwrap_or(theme::BUILT_IN[0]);
+    let mut base = base.unwrap_or(theme::BUILT_IN[0]);
+    // A file that names every colour but the canvas was printed before there
+    // was one. Its colours are those `terminal` has now: as that theme they
+    // look as they did, and another theme replaces them.
+    if base == "default" && from_before_the_canvas(&styles) {
+        base = "terminal";
+    }
     let mut theme = Theme::built_in(base).unwrap_or_default();
     for (r, s) in styles {
         theme.set(r, s);
     }
     Ok(Settings { keys, base, theme, ..settings })
+}
+
+/// Whether `styles` names every role but the canvas, most of them in the
+/// colours the default theme had before there was one.
+fn from_before_the_canvas(styles: &[(Role, crate::tui::Style)]) -> bool {
+    let old = Theme::built_in("terminal").unwrap_or_default();
+    styles.len() == Role::ALL.len() - 1
+        && styles.iter().all(|&(r, _)| r != Role::Canvas)
+        && styles.iter().filter(|&&(r, s)| old.get(r) == s).count() > styles.len() / 2
 }
 
 impl Settings {
@@ -478,8 +493,8 @@ pub fn update_text(old: &str, new: &Settings) -> Result<String, String> {
                 "theme" => Section::Theme,
                 _ => Section::Options,
             };
-        } else if let Some((name, _)) = t.split_once('=') {
-            let name = name.trim().to_string();
+        } else if let Some((name, written)) = t.split_once('=') {
+            let (name, written) = (name.trim().to_string(), written.trim().to_string());
             let indent: String = line.chars().take_while(|c| c.is_whitespace()).collect();
             // A line is written again only when its setting changed: one
             // written another way (`left=h left`) stays as it is.
@@ -490,7 +505,9 @@ pub fn update_text(old: &str, new: &Settings) -> Result<String, String> {
                 }),
                 Section::Theme if name == "base" => {
                     has_base = true;
-                    (was.base != new.base).then(|| new.base.to_string())
+                    // By the line, as a file from before the canvas is read
+                    // as another theme than it names.
+                    (written != new.base).then(|| new.base.to_string())
                 }
                 Section::Theme => Role::from_id(&name).and_then(|r| {
                     has_role[r as usize] = true;
@@ -657,6 +674,34 @@ mod tests {
         let text = update_text("", &s).unwrap();
         assert_eq!(text, "[keys]\nundo = z ctrl+z\n\n[theme]\nbase = light\n");
         assert_eq!(parse(&text), Ok(s));
+    }
+
+    #[test]
+    fn a_full_file_from_before_the_canvas_keeps_its_look() {
+        // As 0.33.0 printed it, with one colour of the user's own.
+        let old = Settings { base: "terminal", theme: Theme::built_in("terminal").unwrap(), ..Settings::default() };
+        let text = old.to_text().replace("base = terminal", "base = default").replace("canvas = default\n", "");
+        let text = text.replace("drum = bright-cyan", "drum = red");
+        let mut s = parse(&text).unwrap();
+        assert_eq!(s.base, "terminal");
+        assert_eq!(s.theme.get(Role::Title), old.theme.get(Role::Title));
+        s.set_base("light");
+        let light = Theme::built_in("light").unwrap();
+        for &r in Role::ALL.iter().filter(|&&r| r != Role::Drum) {
+            assert_eq!(s.theme.get(r), light.get(r), "{}", r.id());
+        }
+        assert_eq!(s.theme.get(Role::Drum), theme::parse_style("red").unwrap());
+        // Whatever changes, the file still reads back as it was set.
+        let mut changed = vec![parse(&text).unwrap(); 5];
+        changed[0].mouse = false;
+        changed[1].theme.set(Role::Canvas, theme::parse_style("white on black").unwrap());
+        changed[2].set_base("default");
+        changed[3].set_base("light");
+        for s in &changed {
+            assert_eq!(parse(&update_text(&text, s).unwrap()).as_ref(), Ok(s));
+        }
+        // A file that names some colours keeps its base.
+        assert_eq!(parse("[theme]\nbase = default\ntitle = red\n").unwrap().base, "default");
     }
 
     #[test]
