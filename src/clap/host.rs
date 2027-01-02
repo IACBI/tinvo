@@ -499,9 +499,9 @@ unsafe extern "C" fn host_get_extension(host: *const ClapHost, id: *const c_char
     if id.is_null() {
         return null();
     }
-    // SAFETY: a plugin passes a NUL-terminated id, and the host pointer it
-    // was given.
+    // SAFETY: a plugin passes a NUL-terminated id.
     let id = unsafe { CStr::from_ptr(id) };
+    // SAFETY: and the host pointer it was given.
     let reactor = unsafe { host_data(host) }.is_some_and(|h| h.reactor);
     if id == CLAP_EXT_THREAD_CHECK {
         (&raw const THREAD_CHECK).cast()
@@ -744,6 +744,7 @@ impl PluginHost {
             // SAFETY: as above; `destroy` is the one function needed to
             // let go of it.
             match unsafe { (*plugin).destroy } {
+                // SAFETY: as above, called once: the plugin is not kept.
                 Some(destroy) => unsafe { destroy(plugin) },
                 None => {
                     // Leaked, with what it may still use: its host data and
@@ -848,6 +849,7 @@ impl PluginHost {
                     // `destroy`, which runs on this thread too); CLAP lets
                     // `on_main_thread` run while the audio thread processes.
                     if let Some(f) = unsafe { (*plugin).on_main_thread } {
+                        // SAFETY: as above.
                         unsafe { f(plugin) };
                     }
                 }
@@ -1313,6 +1315,7 @@ impl Instance {
             return Err("can only run in real time, not render a file".into());
         }
         match set {
+            // SAFETY: as above.
             Some(f) if unsafe { f(self.plugin, CLAP_RENDER_OFFLINE) } => Ok(()),
             _ => Err("refused to render offline".into()),
         }
@@ -1942,6 +1945,7 @@ impl Drop for Instance {
                 inbox: None,
                 // SAFETY: moved out once; this drop touches neither again.
                 host: ManuallyDrop::new(unsafe { ManuallyDrop::take(&mut self.host) }),
+                // SAFETY: as above.
                 dso: ManuallyDrop::new(unsafe { ManuallyDrop::take(&mut self.dso) }),
             };
             match inbox.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {

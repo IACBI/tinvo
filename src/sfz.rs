@@ -178,9 +178,14 @@ pub fn read_file(path: &Path) -> Result<Instrument, String> {
     parse(&read_text(path)?, |name| read_include(dir, name))
 }
 
-/// The text of the file an `#include` names, found from folder `dir`.
+/// The text of the file an `#include` names, found from folder `dir`; not
+/// one on a server not allowed ([`crate::servers`]).
 pub fn read_include(dir: &Path, name: &str) -> Result<String, String> {
-    read_text(&dir.join(name.replace('\\', "/")))
+    let path = dir.join(name.replace('\\', "/"));
+    match crate::servers::refusal(&path) {
+        Some(why) => Err(why),
+        None => read_text(&path),
+    }
 }
 
 /// A plain file's text, at most [`MAX_SFZ_BYTES`] of it, read without

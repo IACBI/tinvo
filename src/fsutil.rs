@@ -20,10 +20,14 @@ pub fn shown(path: &Path) -> String {
 /// Where `path` leads, as a key to compare paths spelled differently: its
 /// canonical form, or for a file not there (yet) its nearest existing
 /// folder's with the rest of it appended, `..` taken back by name (no
-/// link can be among folders not there).
+/// link can be among folders not there). A path on a server not allowed
+/// ([`crate::servers`]) stays as it is: following it would connect there.
 pub fn resolved(path: &Path) -> PathBuf {
     use std::path::Component;
     let mut abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    if crate::servers::refusal(&abs).is_some() {
+        return abs;
+    }
     // A link to a file gone leads where that file was.
     for _ in 0..40 {
         if std::fs::canonicalize(&abs).is_ok() {

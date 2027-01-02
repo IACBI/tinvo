@@ -155,6 +155,10 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    // What the user names here they chose, and where they stand too: its
+    // server, if it is on one, may be connected to.
+    args.iter().for_each(|a| tinvo::servers::allow_named(a.as_ref()));
+    std::env::current_dir().iter().for_each(|d| tinvo::servers::allow_named(d));
     let result = match args.first().map(String::as_str) {
         None => cmd_edit(&[]),
         Some("-h" | "--help" | "help") => {
@@ -270,6 +274,7 @@ fn cmd_render(args: &[String]) -> Result<(), String> {
         return Err(format!("render needs PROJECT and OUT.wav (or OUT.mid){SEE_HELP}"));
     };
     let project_path = std::path::Path::new(project);
+    trust_servers_of_settings();
     let mut project = Project::load(project_path)?;
     render::check_destination(&project, Some(project_path), out.as_ref()).map_err(|e| format!("{} {e}", shown(out)))?;
     let mut range_name = None;
@@ -416,6 +421,7 @@ fn cmd_import(args: &[String]) -> Result<(), String> {
 fn cmd_sfz(args: &[String]) -> Result<(), String> {
     let [input] = args else { return Err(format!("sfz needs one INSTRUMENT.sfz{SEE_HELP}")) };
     let path = std::path::Path::new(input);
+    trust_servers_of_settings();
     let inst = tinvo::sfz::read_file(path).map_err(|e| format!("{}: {e}", shown(input)))?;
     let dir = path.parent().unwrap_or(std::path::Path::new(""));
     // Each file once, by the name the editor gives it, and its header as
@@ -712,6 +718,17 @@ fn read_settings(file: Option<PathBuf>) -> Result<(Settings, Option<PathBuf>, bo
             Some(p) => settings::load(&p).map(|(s, found)| (s, Some(p), found)),
             None => Ok((Settings::default(), None, false)),
         },
+    }
+}
+
+/// Allows the servers the settings trust, for a command that reads files
+/// other files name. One that does not read settings otherwise goes on
+/// without them if they have a mistake.
+fn trust_servers_of_settings() {
+    if cfg!(windows) {
+        if let Ok((s, ..)) = read_settings(None) {
+            s.trusted_servers.iter().for_each(|n| tinvo::servers::allow(n));
+        }
     }
 }
 

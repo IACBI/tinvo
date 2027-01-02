@@ -52,6 +52,8 @@ What to try when something does not work, roughly in the order people run into i
 
 **A sample or clip is missing.** A project stores the paths of its WAV files, not the audio. Keep them in the project's folder (or below it), and move or share the whole folder; paths there are stored relative to the project. A clip whose file is missing shows as `?` in the clip view, and a WAV export is refused until it is back.
 
+**"This project plays files on another computer" (Windows).** The project names files on a server, such as `\\nas\music\kick.wav`. Opening them makes Windows connect to that server and may sign you in to it, so TINVO asks before it does. Say `y` if you know the server. `n` opens the project without those files; type a file's path yourself to load it after all. To always allow a server, name it in the settings file under `[options]`, as in `trusted_servers = nas`; `tinvo render` and `tinvo sfz`, which cannot ask, go by that list too.
+
 **TINVO crashed, or the computer did.** Unsaved changes are autosaved every few seconds, beside the project as `NAME.tvo.autosave` (for a project never saved, in TINVO's own folder: `%LOCALAPPDATA%\tinvo` on Windows, `~/Library/Application Support/tinvo` on macOS, `~/.local/state/tinvo` on Linux). The next start asks whether to recover them.
 
 **Saved with a newer TINVO, cannot open with an older one.** A project saved by a newer version can use a newer format. Use the newer version, or keep a copy saved before you upgraded.

@@ -24,6 +24,7 @@ pub struct Mailbox<T> {
 // producer and at most one the consumer at any time, which is exactly the
 // SPSC ring's contract. Values of `T` cross threads, hence `T: Send`.
 unsafe impl<T: Send> Sync for Mailbox<T> {}
+// SAFETY: as above.
 unsafe impl<T: Send> Send for Mailbox<T> {}
 
 impl<T: Send> Mailbox<T> {
@@ -89,7 +90,8 @@ mod tests {
     /// exactly once, and each pusher's values come out in its own order.
     #[test]
     fn concurrent_ends_lose_and_duplicate_nothing() {
-        const N: u32 = 200_000;
+        // Miri takes a second for a few thousand, and tries them in many orders.
+        const N: u32 = if cfg!(miri) { 500 } else { 200_000 };
         let m = Arc::new(Mailbox::<u32>::new(64));
         let accepted = Arc::new(AtomicUsize::new(0));
         let done = Arc::new(AtomicBool::new(false));

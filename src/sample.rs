@@ -236,8 +236,12 @@ pub fn load_within(path: &Path, max_frames: usize) -> Result<Sample, String> {
 /// Opens the plain file `path` for reading. Opening a named pipe or a
 /// device would wait for it, with the editor stopped until it gave in:
 /// checked by name first, and again on what was opened, in case the name
-/// changed in between.
+/// changed in between. One on a server not allowed is refused before
+/// anything asks for it ([`crate::servers`]).
 pub fn open_plain(path: &Path) -> Result<std::fs::File, String> {
+    if let Some(why) = crate::servers::refusal(path) {
+        return Err(why);
+    }
     if !std::fs::metadata(path).map_err(|e| e.to_string())?.is_file() {
         return Err("not a file".into());
     }

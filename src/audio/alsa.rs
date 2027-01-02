@@ -78,8 +78,9 @@ unsafe fn take_string(p: *mut c_char) -> Option<String> {
     if p.is_null() {
         return None;
     }
-    // SAFETY: a NUL-terminated string from snd_device_name_get_hint, freed here once.
+    // SAFETY: a NUL-terminated string from snd_device_name_get_hint.
     let s = unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned();
+    // SAFETY: allocated by it for the caller to free, here once.
     unsafe { free(p.cast()) };
     Some(s)
 }

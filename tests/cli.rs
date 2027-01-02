@@ -47,6 +47,41 @@ fn import_writes_only_a_project_file() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A server no one has: names under `.invalid` lead nowhere.
+#[cfg(windows)]
+const NOWHERE: &str = r"\\tinvo-test.invalid\music";
+
+#[test]
+#[cfg(windows)]
+fn a_file_s_word_alone_does_not_connect_to_a_server() {
+    let dir = temp_dir("servers");
+    // Settings of the test's own, which the user's must not decide.
+    let settings = dir.join("tinvo");
+    std::fs::create_dir_all(&settings).unwrap();
+    let run = |args: &[&str]| Command::new(TINVO).args(args).current_dir(&dir).env("APPDATA", &dir).output().unwrap();
+    let song =
+        format!("tinvo 19\ntempo 120\ntrack sampler\nsample {NOWHERE}\\kick.wav\nstep 0 60 100 1 100 1 0 -\nend\n");
+    std::fs::write(dir.join("song.tvo"), song).unwrap();
+    let refused = "on the server tinvo-test.invalid, which is not among the trusted_servers of the settings";
+    let out = run(&["render", "song.tvo", "song.wav"]);
+    assert!(!out.status.success() && stderr(&out).contains(refused), "{}", stderr(&out));
+    assert!(!dir.join("song.wav").exists());
+    // Nor what an SFZ instrument plays or includes.
+    std::fs::write(dir.join("kit.sfz"), format!("<region> sample={NOWHERE}\\kick.wav\n")).unwrap();
+    let out = run(&["sfz", "kit.sfz"]);
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(said.contains(refused), "{said}{}", stderr(&out));
+    std::fs::write(dir.join("more.sfz"), format!("#include \"{NOWHERE}\\kit.sfz\"\n<region> sample=a.wav\n")).unwrap();
+    let out = run(&["sfz", "more.sfz"]);
+    let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), stderr(&out));
+    assert!(said.contains(refused), "{said}");
+    // Trusted, it is asked for, and not found.
+    std::fs::write(settings.join("tinvo.conf"), "[options]\ntrusted_servers = TINVO-test.invalid\n").unwrap();
+    let out = run(&["render", "song.tvo", "song.wav"]);
+    assert!(!out.status.success() && !stderr(&out).contains(refused), "{}", stderr(&out));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[test]
 fn demo_writes_only_a_project_file() {
     let dir = temp_dir("demo");

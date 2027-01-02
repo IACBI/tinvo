@@ -25,6 +25,7 @@ struct Ring<T> {
 // acquire/release ordering so each slot is owned by exactly one side at a
 // time; values of `T` move between threads, hence `T: Send`.
 unsafe impl<T: Send> Sync for Ring<T> {}
+// SAFETY: as above.
 unsafe impl<T: Send> Send for Ring<T> {}
 
 impl<T> Drop for Ring<T> {
@@ -143,7 +144,8 @@ mod tests {
 
     #[test]
     fn threaded_stress_preserves_order() {
-        const N: u64 = 1_000_000;
+        // Miri takes a second for a few thousand, and tries them in many orders.
+        const N: u64 = if cfg!(miri) { 1_000 } else { 1_000_000 };
         let (mut tx, mut rx) = channel::<u64>(64);
         let producer = std::thread::spawn(move || {
             let mut i = 0;

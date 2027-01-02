@@ -471,6 +471,7 @@ unsafe extern "C" fn gui_get_preferred_api(p: *const ClapPlugin, api: *mut *cons
     // SAFETY: as above, with room for the answers.
     let me = unsafe { me(p) };
     me.on_main();
+    // SAFETY: room for both answers, as the host gives.
     unsafe {
         api.write(PLATFORM_API.as_ptr());
         floating.write(mode() == Mode::FloatGui);
@@ -543,6 +544,7 @@ unsafe extern "C" fn gui_get_size(p: *const ClapPlugin, width: *mut u32, height:
     me.on_window();
     let g = me.gui();
     me.require(g.made.is_some());
+    // SAFETY: room for the size, as the host gives.
     unsafe {
         width.write(g.size.0);
         height.write(g.size.1);
@@ -567,6 +569,7 @@ unsafe extern "C" fn gui_get_resize_hints(p: *const ClapPlugin, hints: *mut Clap
     me.on_window();
     me.require(embedded(me));
     let both = ClapGuiResizeHints { can_resize_horizontally: true, can_resize_vertically: true, ..Default::default() };
+    // SAFETY: room for the hints, as the host gives.
     unsafe { hints.write(both) };
     true
 }
@@ -579,6 +582,7 @@ unsafe extern "C" fn gui_adjust_size(p: *const ClapPlugin, width: *mut u32, heig
     me.require(embedded(me));
     // Trap 8: a width narrower than any window of TINVO's can be.
     let least = me.sprung(8);
+    // SAFETY: the size to adjust, as the host gives it.
     unsafe {
         width.write(if least { 10 } else { (*width / 10 * 10).max(10) });
         height.write((*height / 10 * 10).max(10));
@@ -602,6 +606,7 @@ unsafe extern "C" fn gui_set_size(p: *const ClapPlugin, width: u32, height: u32)
     if me.sprung(3) {
         // SAFETY: the host's own extension.
         let host = unsafe { me.host_extension(CLAP_EXT_GUI).cast::<ClapHostGui>().as_ref() };
+        // SAFETY: its own function, which any thread may call.
         me.require(host.and_then(|h| h.request_resize).is_some_and(|f| unsafe { f(me.host, 777, 555) }));
     }
     true
@@ -611,6 +616,7 @@ unsafe extern "C" fn gui_set_parent(p: *const ClapPlugin, window: *const ClapWin
     // SAFETY: as above, and the host's window.
     let me = unsafe { me(p) };
     me.on_window();
+    // SAFETY: the window the host gives, valid during this call.
     let w = unsafe { window.as_ref() };
     me.require(embedded(me) && w.is_some_and(|w| supported(w.api, false) && !w.handle.is_null()));
     let mut g = me.gui();
@@ -633,6 +639,7 @@ unsafe extern "C" fn gui_suggest_title(p: *const ClapPlugin, title: *const c_cha
     let me = unsafe { me(p) };
     me.on_window();
     me.require(me.gui().made == Some(true) && !title.is_null());
+    // SAFETY: not null as checked, and NUL-terminated.
     let title = unsafe { CStr::from_ptr(title) }.to_string_lossy().into_owned();
     me.logged(format!("title {title}"));
 }
@@ -652,6 +659,7 @@ unsafe extern "C" fn gui_show(p: *const ClapPlugin) -> bool {
     if me.sprung(6) {
         // SAFETY: the host's own extension.
         let host = unsafe { me.host_extension(CLAP_EXT_GUI).cast::<ClapHostGui>().as_ref() };
+        // SAFETY: its own function, which any thread may call.
         me.require(host.and_then(|h| h.request_resize).is_some_and(|f| unsafe { f(me.host, 777, 555) }));
     }
     true
@@ -702,6 +710,7 @@ unsafe extern "C" fn gui_log(p: *const ClapPlugin, out: *mut u8, cap: usize) -> 
     let me = unsafe { me(p) };
     let text = me.gui().log.join("\n");
     let n = text.len().min(cap);
+    // SAFETY: `n` bytes at most `cap`, into room the test owns.
     unsafe { std::ptr::copy_nonoverlapping(text.as_ptr(), out, n) };
     n
 }
@@ -719,6 +728,7 @@ unsafe extern "C" fn gui_stats(p: *const ClapPlugin, out: *mut GuiStats) {
         broken: BROKEN.load(Ordering::Relaxed),
         parent: g.parent as u64,
     };
+    // SAFETY: room for the answer, as the test gives.
     unsafe { out.write(stats) };
 }
 
@@ -728,6 +738,7 @@ unsafe extern "C" fn gui_poke(p: *const ClapPlugin, what: u32, a: u32, b: u32) -
     let host = me.host_extension(CLAP_EXT_GUI).cast::<ClapHostGui>();
     // SAFETY: the host's own extension; these calls are thread-safe.
     let Some(h) = (unsafe { host.as_ref() }) else { return false };
+    // SAFETY: the host's own functions, on the thread the test asks for.
     unsafe {
         match what {
             // Taken, it is the plugin's size, as a plugin sizes itself then.
@@ -1230,6 +1241,7 @@ unsafe extern "C" fn plugin_activate(p: *const ClapPlugin, sample_rate: f64, min
                     // SAFETY: the host's thread-safe callback, while the
                     // plugin is active.
                     if let Some(f) = unsafe { (*host).request_process } {
+                        // SAFETY: as above.
                         unsafe { f(host) };
                     }
                 }
@@ -1355,6 +1367,7 @@ unsafe extern "C" fn plugin_process(p: *const ClapPlugin, process: *const ClapPr
     // SAFETY: arrays of the counts just checked; the outputs are the
     // plugin's to write, masks included.
     let ins = unsafe { std::slice::from_raw_parts(pr.audio_inputs, inputs.len()) };
+    // SAFETY: as above.
     let outs = unsafe { std::slice::from_raw_parts_mut(pr.audio_outputs, outputs.len()) };
     for (b, &c) in ins.iter().zip(inputs).chain(outs.iter().zip(outputs)) {
         if b.channel_count != c || b.data32.is_null() || b.constant_mask != 0 {
@@ -1367,6 +1380,7 @@ unsafe extern "C" fn plugin_process(p: *const ClapPlugin, process: *const ClapPr
         let events = unsafe { &*pr.in_events };
         // SAFETY: the main output, stereo as checked.
         let (l, r) = unsafe { (channel(&outs[0], 0, frames), channel(&outs[0], 1, frames)) };
+        // SAFETY: the host's own list, read above.
         let count = events.size.map_or(0, |f| unsafe { f(events) });
         let mut next = 0;
         let mut last_time = 0;
@@ -1415,6 +1429,7 @@ unsafe extern "C" fn plugin_process(p: *const ClapPlugin, process: *const ClapPr
     } else {
         // SAFETY: the host's event list for this call.
         let events = unsafe { &*pr.in_events };
+        // SAFETY: as above.
         let count = events.size.map_or(0, |f| unsafe { f(events) });
         for n in 0..count {
             // SAFETY: an index below the list's size.
@@ -1792,6 +1807,7 @@ unsafe extern "C" fn params_flush(p: *const ClapPlugin, input: *const ClapInputE
     me.flushes.fetch_add(1, Ordering::Relaxed);
     // SAFETY: the host's list, valid during this call.
     let events = unsafe { &*input };
+    // SAFETY: as above.
     let count = events.size.map_or(0, |f| unsafe { f(events) });
     for n in 0..count {
         // SAFETY: an index below the list's size.
@@ -1897,6 +1913,7 @@ unsafe extern "C" fn state_load(p: *const ClapPlugin, stream: *const ClapIStream
     }
     // SAFETY: the host's own function, on the main thread.
     if let Some(rescan) = me.host_params().and_then(|h| h.rescan) {
+        // SAFETY: as above.
         unsafe { rescan(me.host, CLAP_PARAM_RESCAN_VALUES) };
     }
     true
@@ -1959,6 +1976,7 @@ unsafe extern "C" fn plugin_on_main_thread(p: *const ClapPlugin) {
         let state = me.host_extension(CLAP_EXT_STATE).cast::<ClapHostState>();
         // SAFETY: the host's own extension, on the main thread.
         if let Some(dirty) = unsafe { state.as_ref() }.and_then(|h| h.mark_dirty) {
+            // SAFETY: as above.
             unsafe { dirty(me.host) };
         }
     }

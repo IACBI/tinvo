@@ -16,6 +16,10 @@ publish = false
 # the Rust standard library plus direct FFI to native operating-system APIs.
 [dependencies]
 
+[lints.clippy]
+# Each unsafe block says why it is sound, where it stands.
+undocumented_unsafe_blocks = "deny"
+
 [[test]]
 name = "realtime"
 # Its own allocator counts calls on one thread; the harness adds threads.

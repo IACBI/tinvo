@@ -1940,6 +1940,7 @@ fn a_saved_state_is_loaded_before_the_plugin_starts() {
     assert_eq!(host.poll(), []);
     let saved = gain.handle().save_state().unwrap().unwrap();
     assert_eq!(gain.save_state().unwrap().as_deref(), Some(&saved[..]));
+    // SAFETY: the test plugin, loaded only through this host.
     let make = |host: &mut PluginHost, state: &[u8]| unsafe {
         host.create_with_state(&file, GAIN, Role::Effect, Mode::Realtime, RATE, 64, Some(state))
     };
@@ -1966,6 +1967,7 @@ fn a_saved_state_is_loaded_before_the_plugin_starts() {
         assert_eq!(gain.handle().save_state().err().as_deref(), Some(error), "{stem}");
     }
     let file = install(&dir, "loadfail");
+    // SAFETY: the test plugin, loaded only through this host.
     let made = unsafe { host.create_with_state(&file, GAIN, Role::Effect, Mode::Realtime, RATE, 64, Some(&saved)) };
     assert_eq!(made.err().as_deref(), Some("could not load its saved state"));
     drop(host);

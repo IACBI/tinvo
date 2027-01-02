@@ -33,6 +33,8 @@ If you changed the project format, the WAV reader or the slicer, the edit model,
 
 A new editor key is an `Action` in `src/keymap.rs`, with its context and default keys, and a new colour is a `Role` in `src/theme.rs`, with a style for each built-in theme (a test computes the contrast of the two with colours of their own). The handlers and drawing use these, never a key code or a colour directly, so the settings file and the key list pick them up. The keymap's tests fail if a default key clashes with another in the same view. Something new the mouse should reach is a `Target` in `src/app.rs`: the code that draws it records where (`App::hit`), and `click` or `wheel` says what it does, through the same functions as its keys.
 
+An `unsafe` block says why it is sound in a `// SAFETY:` comment right above it, or Clippy fails. CI runs the lock-free queues' tests (`src/rt`) under Miri, and the CLAP, ALSA and JACK tests under Valgrind's memcheck, on Linux. A path that a file names (a project's sample, an SFZ's include) is opened through `sample::open_plain`, or checked with `servers::refusal` before anything touches it.
+
 If you changed an audio backend, run `tinvo probe` on that platform and say in the pull request what you tested on. Clippy for other platforms can be run with `--target x86_64-unknown-linux-gnu` or `--target aarch64-apple-darwin` once the target is installed with `rustup target add`.
 
 ## Releasing
