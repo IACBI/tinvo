@@ -120,6 +120,7 @@ pub struct GuiProbe {
 // SAFETY: the test plugin's probe functions may be called from any thread
 // while its instance lives.
 unsafe impl Send for GuiProbe {}
+// SAFETY: as above.
 unsafe impl Sync for GuiProbe {}
 
 impl GuiProbe {

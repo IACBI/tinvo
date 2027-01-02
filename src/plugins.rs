@@ -183,10 +183,10 @@ impl Plugins {
     ) -> Result<Instance, String> {
         let Some(catalog) = &self.catalog else { return Err(self.why_no_catalog()) };
         let (file, _) = catalog.find(plugin.id()).ok_or("not found in the plugin catalog")?;
+        let sr = f64::from(sample_rate);
         // SAFETY: a file of the catalog, which whoever gave it promised
         // could be trusted; on the thread this was made on, which they
         // promised plays CLAP's main thread.
-        let sr = f64::from(sample_rate);
         let instance =
             unsafe { self.host.create_with_state(file, plugin.id(), role, Mode::Realtime, sr, BLOCK, state) }?;
         self.made.insert(instance.token(), plugin);

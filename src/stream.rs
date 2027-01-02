@@ -231,6 +231,7 @@ struct Buffers(Box<[UnsafeCell<Vec<f32>>]>);
 // release/acquire pairs make everything one side did to a buffer happen
 // before the other side gets it.
 unsafe impl Sync for Buffers {}
+// SAFETY: as above.
 unsafe impl Send for Buffers {}
 
 impl Buffers {

@@ -472,6 +472,7 @@ fn list(flow: i32) -> Result<Vec<Device>, String> {
     };
     check(hr, "listing devices")?;
     let collection = Com(p);
+    // SAFETY: the collection the call above returned, of that interface.
     let vt = unsafe { collection.vtbl::<IMMDeviceCollectionVtbl>() };
     let mut count = 0u32;
     // SAFETY: valid collection and out-pointer.
@@ -529,6 +530,7 @@ where
     C: AudioCallback,
 {
     let mut reported = false;
+    // SAFETY: on the stream's own thread, as the caller promises.
     let result = unsafe { run_inner(config, factory, stop, report, &mut reported) };
     match result {
         Err(e) if !reported => {
@@ -584,7 +586,7 @@ where
     F: FnOnce(u32) -> C,
     C: AudioCallback,
 {
-    // SAFETY (whole function): raw COM/Win32 calls with valid arguments; every
+    // SAFETY: for the whole function, raw COM/Win32 calls with valid arguments; every
     // out-pointer refers to a live local.
     unsafe {
         let _apartment = ComApartment::enter()?;
@@ -751,7 +753,7 @@ where
     F: FnOnce(u32, u16) -> C,
     C: CaptureCallback,
 {
-    // SAFETY (whole function): raw COM/Win32 calls with valid arguments; every
+    // SAFETY: for the whole function, raw COM/Win32 calls with valid arguments; every
     // out-pointer refers to a live local.
     unsafe {
         let _apartment = ComApartment::enter()?;

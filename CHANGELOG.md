@@ -6,6 +6,15 @@ Author: 𝓐.𝓒.𝓑
 
 ## [Unreleased]
 
+### Added
+- `trusted_servers` in the settings file: the servers whose files a project, a sound or an SFZ instrument may always name, such as `trusted_servers = nas`.
+
+### Changed
+- On Windows, a project or an SFZ instrument that names a file on another computer (`\\server\share\kick.wav`) no longer makes Windows connect there by being opened. Opening a project, the editor names the servers and asks first. `tinvo render` cannot ask and stops, saying why; an SFZ instrument or a sound loaded in the editor, and `tinvo sfz`, go without such samples, and an instrument that includes such a file does not load. Nothing changes for a project that is on that server itself, a path you type, a server in `trusted_servers`, or a drive letter such as `Z:`.
+
+### Security
+- A project or an SFZ instrument from someone else could make Windows connect to a computer of its choice, and sign you in there, as soon as it was opened, rendered or compared with an export's name.
+
 ## [0.33.1] - 2027-01-01
 
 Themes with colours and a background of their own, and fixes from a review of the whole project after 0.33.0. The project format is unchanged (24).

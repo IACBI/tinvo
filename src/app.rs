@@ -1696,6 +1696,7 @@ impl App {
             recording: self.recording,
             metronome: self.metronome_option,
             midi_out: self.midi_out,
+            trusted_servers: self.settings_saved.trusted_servers.clone(),
         }
     }
 
@@ -1875,15 +1876,18 @@ impl App {
 
     /// A path typed in a prompt, made absolute from the folder the session
     /// started in, whatever the working folder is now: as statuses and
-    /// prompts name paths from there, `song.tvo` is the project's own.
+    /// prompts name paths from there, `song.tvo` is the project's own. A
+    /// server it is on may be connected to: the user named it.
     fn typed_path(&self, text: &str) -> PathBuf {
-        if Path::new(text).has_root() {
+        let path = if Path::new(text).has_root() {
             sample_mod::absolute(text)
         } else {
             // Not by way of text: the folder's name need not be Unicode.
             let path = self.home.join(text);
             std::path::absolute(&path).unwrap_or(path)
-        }
+        };
+        crate::servers::allow_named(&path);
+        path
     }
 
     /// Whether a path leads where a file the project, its saved file or its
@@ -6916,7 +6920,7 @@ impl App {
             Action::LoadSample => {
                 if matches!(self.project.tracks[self.track].kind, InstrumentKind::Sampler | InstrumentKind::Synth) {
                     let current = self.project.tracks[self.track].sample.clone().unwrap_or_default();
-                    self.mode = Mode::Prompt(PromptKind::LoadSample, current);
+                    self.mode = Mode::Prompt(PromptKind::LoadSample, offered(current));
                 } else {
                     let add = self.k(Action::AddTrack);
                     self.set_status(format!(
@@ -7383,7 +7387,7 @@ impl App {
                     let clips = &self.project.tracks[t].clips;
                     let near = self.cursor_clip(t, &tl).or(clips.len().checked_sub(1));
                     let current = near.map(|k| clips[k].path.clone()).unwrap_or_default();
-                    self.mode = Mode::Prompt(PromptKind::PlaceClip, current);
+                    self.mode = Mode::Prompt(PromptKind::PlaceClip, offered(current));
                 }
             },
             Action::Clear => self.change_clip(None),
@@ -11141,6 +11145,16 @@ pub unsafe fn run(
             }
         },
     };
+    settings.trusted_servers.iter().for_each(|n| crate::servers::allow(n));
+    let servers = project.servers_not_allowed();
+    if !servers.is_empty() {
+        screen.invalidate();
+        match ask_servers(&mut term, &mut screen, &mut out, &servers, &settings.theme)? {
+            Some(true) => servers.iter().take(SERVERS_ASKED).for_each(|n| crate::servers::allow(n)),
+            Some(false) => {}
+            None => return Ok(()),
+        }
+    }
     screen.invalidate();
 
     let (samples, mut errors) = project.load_samples();
@@ -11458,37 +11472,60 @@ fn ask_recovery(
 ) -> Result<Option<Recovery>, String> {
     let when = found.modified.and_then(|m| m.elapsed().ok()).map_or(String::new(), |d| format!(" {}", age(d)));
     let text = theme.get(Role::Text);
-    let key = theme.get(Role::AnswerKey);
-    loop {
-        if term::end_requested() {
-            return Err("ended by a signal; the autosave stays for the next start".into());
-        }
-        let (w, h) = term.size();
-        screen.resize(w, h);
-        screen.set_canvas(theme.get(Role::Canvas));
-        screen.clear();
+    ask(term, screen, out, theme, |screen| {
         // Too short to show the answers, only quitting is taken: the
         // autosave stays for the next start.
-        let small = h < RECOVERY_ROWS;
+        let small = screen.height() < RECOVERY_ROWS;
         screen.put(2, 1, "Unsaved changes found", theme.get(Role::Warning).bold());
         if small {
-            screen.put(2, 2, "Make the terminal taller to answer; q quits", text);
+            screen.put(2, 2, TOO_SHORT, text);
         }
         screen.put(2, 3, "The last session ended without saving. Its edits were autosaved", text);
         screen.put(2, 4, &format!("{when} to {}", found.path.display()), text);
         let discard =
             if damaged.is_some() { "quit; the autosave stays" } else { "discard them and delete the autosave" };
-        for (y, k, what) in [
-            (6, "y", "recover them; they stay unsaved until you save"),
-            (7, "n", discard),
-            (8, "q", "quit and decide next time"),
-        ] {
-            let x = screen.put(4, y, k, key);
-            screen.put(4 + x + 2, y, what, text);
-        }
+        let answers = [
+            ("y", "recover them; they stay unsaved until you save"),
+            ("n", discard),
+            ("q", "quit and decide next time"),
+        ];
+        put_answers(screen, 6, &answers, theme);
         if let Some(e) = damaged {
             screen.put(2, 10, &format!("The project itself could not be read: {e}"), theme.get(Role::Warning));
         }
+        move |key| recovery_answer(key, small)
+    })
+}
+
+/// What a question says on a screen too short for its answers.
+const TOO_SHORT: &str = "Make the terminal taller to answer; q quits";
+
+/// A question's answers from row `y` on: each its key and what it does.
+fn put_answers(screen: &mut Screen, y: u16, answers: &[(&str, &str)], theme: &Theme) {
+    for (y, (k, what)) in (y..).zip(answers) {
+        let x = screen.put(4, y, k, theme.get(Role::AnswerKey));
+        screen.put(4 + x + 2, y, what, theme.get(Role::Text));
+    }
+}
+
+/// Asks a question, full screen, before the editor opens: `draw` draws it
+/// and gives what each key answers on the screen as it is.
+fn ask<T, F: Fn(Key) -> Option<T>>(
+    term: &mut Terminal,
+    screen: &mut Screen,
+    out: &mut String,
+    theme: &Theme,
+    draw: impl Fn(&mut Screen) -> F,
+) -> Result<T, String> {
+    loop {
+        if term::end_requested() {
+            return Err("ended by a signal; an autosave stays for the next start".into());
+        }
+        let (w, h) = term.size();
+        screen.resize(w, h);
+        screen.set_canvas(theme.get(Role::Canvas));
+        screen.clear();
+        let answer = draw(screen);
         out.clear();
         screen.flush_into(out);
         term.write(out).map_err(|e| e.to_string())?;
@@ -11499,8 +11536,8 @@ fn ask_recovery(
             }
             match ev {
                 Event::Key(k) | Event::Repeat(k) => {
-                    if let Some(answer) = recovery_answer(k, small) {
-                        return Ok(answer);
+                    if let Some(a) = answer(k) {
+                        return Ok(a);
                     }
                 }
                 Event::Resize => screen.invalidate(),
@@ -11509,6 +11546,86 @@ fn ask_recovery(
             }
         }
     }
+}
+
+/// The most servers one question names. An answer is only about those
+/// shown: what is on any more stays out.
+const SERVERS_ASKED: usize = 5;
+
+/// What a prompt for a path starts with: `path`, which the project names,
+/// unless its server is not allowed. Taken as it stands it would count as
+/// one the user typed, and allow the server.
+fn offered(path: String) -> String {
+    if crate::servers::refusal(Path::new(&path)).is_some() { String::new() } else { path }
+}
+
+/// Asks, full screen, whether to connect to the servers a project names.
+/// `None`: quit.
+fn ask_servers(
+    term: &mut Terminal,
+    screen: &mut Screen,
+    out: &mut String,
+    servers: &[String],
+    theme: &Theme,
+) -> Result<Option<bool>, String> {
+    ask(term, screen, out, theme, |screen| {
+        let small = draw_servers(screen, servers, theme);
+        move |key| servers_answer(key, small)
+    })
+}
+
+/// Draws the question about `servers`; whether the screen is too short for
+/// its answers.
+fn draw_servers(screen: &mut Screen, servers: &[String], theme: &Theme) -> bool {
+    let text = theme.get(Role::Text);
+    let (w, h) = (screen.width(), screen.height());
+    let shown = &servers[..servers.len().min(SERVERS_ASKED)];
+    let answers = 7 + shown.len() as u16;
+    let small = h < answers + 3;
+    screen.put(2, 1, "This project plays files on another computer", theme.get(Role::Warning).bold());
+    if small {
+        screen.put(2, 2, TOO_SHORT, text);
+        return true;
+    }
+    screen.put(2, 3, "Opening them makes Windows connect there, and may sign you in", text);
+    screen.put(2, 4, "to it. Say yes only if you know it.", text);
+    for (y, name) in (6..).zip(shown) {
+        let name = crate::tui::printable_line(name);
+        screen.put(4, y, &keep_end(&name, usize::from(w.saturating_sub(6))), text.bold());
+    }
+    if servers.len() > shown.len() {
+        let more = format!("and {} more, which stay out", servers.len() - shown.len());
+        screen.put(4, answers - 1, &more, text);
+    }
+    let what =
+        [("y", "connect there until TINVO closes"), ("n", "open the project without these files"), ("q", "quit")];
+    put_answers(screen, answers, &what, theme);
+    let always = "To always allow one, see trusted_servers in the settings file";
+    screen.put(2, answers + 3, always, theme.get(Role::Dim));
+    false
+}
+
+/// What `key` answers to the question about servers, `None` if nothing: on
+/// a screen `small`, only quitting.
+fn servers_answer(key: Key, small: bool) -> Option<Option<bool>> {
+    let answer = match key {
+        Key::Char('y' | 'Y') => Some(true),
+        Key::Char('n' | 'N') => Some(false),
+        Key::Char('q') | Key::Esc | Key::Ctrl('c' | 'q') => None,
+        _ => return None,
+    };
+    (!small || answer.is_none()).then_some(answer)
+}
+
+/// `text` in at most `width` columns, its start cut: whose server a name
+/// gives is said at its end.
+fn keep_end(text: &str, width: usize) -> String {
+    if screen::text_width(text) <= width {
+        return text.to_string();
+    }
+    let mut from = text.char_indices().map(|(i, _)| i);
+    let end = from.find(|&i| screen::text_width(&text[i..]) < width).unwrap_or(text.len());
+    format!("…{}", &text[end..])
 }
 
 /// The ruler's labels for `beats` (column, bar, beat), with a space between
@@ -11661,6 +11778,60 @@ mod tests {
         assert_eq!(recovery_answer(Key::Char('n'), true), None);
         assert_eq!(recovery_answer(Key::Char('y'), true), None);
         assert_eq!(recovery_answer(Key::Char('q'), true), Some(None));
+    }
+
+    #[test]
+    fn the_question_about_servers_names_each_and_takes_clear_answers() {
+        let theme = Theme::default();
+        let names = |n: usize| (0..n).map(|i| format!("nas{i}.example")).collect::<Vec<_>>();
+        let drawn = |servers: &[String], w: u16, h: u16| {
+            let mut s = Screen::new(w, h);
+            let small = draw_servers(&mut s, servers, &theme);
+            (small, (0..h).map(|y| s.row_text(y).trim_end().to_string()).collect::<Vec<_>>())
+        };
+        // At the smallest size, with as many as are named at once, and more.
+        let (small, rows) = drawn(&names(7), MIN_W, MIN_H);
+        let text = rows.join("\n");
+        assert!(!small && (0..SERVERS_ASKED).all(|i| text.contains(&format!("nas{i}.example"))), "{text}");
+        assert!(!text.contains("nas5") && text.contains("and 2 more, which stay out"), "{text}");
+        for answer in ["y  connect", "n  open the project without", "q  quit"] {
+            assert!(text.contains(answer), "{answer}: {text}");
+        }
+        assert!(text.contains("see trusted_servers in the settings file"), "{text}");
+        assert!(rows.iter().all(|r| screen::text_width(r) < usize::from(MIN_W)), "cut: {text}");
+        // Whose server a long name gives is not cut off.
+        let long = format!("nas.studio.{}.evil.example", "a".repeat(90));
+        let (_, rows) = drawn(&[long], MIN_W, MIN_H);
+        assert!(rows[6].trim_start().starts_with('…') && rows[6].ends_with(".evil.example"), "{}", rows[6]);
+        // Nor can one pass for another by what does not show.
+        let (_, rows) = drawn(&["nas\u{2066}".to_string()], MIN_W, MIN_H);
+        assert_ne!(rows[6].trim(), "nas");
+
+        assert_eq!(servers_answer(Key::Char('y'), false), Some(Some(true)));
+        assert_eq!(servers_answer(Key::Char('N'), false), Some(Some(false)));
+        assert_eq!(servers_answer(Key::Esc, false), Some(None));
+        assert_eq!(servers_answer(Key::Enter, false), None);
+        // Too short to read, it takes only quitting.
+        assert!(drawn(&names(1), MIN_W, 8).0);
+        assert_eq!(servers_answer(Key::Char('y'), true), None);
+        assert_eq!(servers_answer(Key::Char('q'), true), Some(None));
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn a_path_typed_allows_its_server_and_one_a_project_names_does_not() {
+        let named = r"\\typed-server\music\kick.wav";
+        let mut a = app();
+        a.project.tracks[0].kind = InstrumentKind::Sampler;
+        a.project.tracks[0].sample = Some(named.to_string());
+        assert_eq!(a.project.servers_not_allowed(), ["typed-server"]);
+        // Nor does Enter on the path a prompt would offer.
+        keys(&mut a, &[Key::Esc, Key::Char('o')]);
+        assert_eq!(a.mode, Mode::Prompt(PromptKind::LoadSample, String::new()));
+        a.typed_path(r"\\typed-server\other\snare.wav");
+        assert!(a.project.servers_not_allowed().is_empty());
+        keys(&mut a, &[Key::Esc, Key::Char('o')]);
+        assert_eq!(a.mode, Mode::Prompt(PromptKind::LoadSample, named.to_string()));
     }
 
     #[test]

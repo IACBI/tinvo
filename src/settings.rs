@@ -47,6 +47,9 @@ pub struct Settings {
     /// When a session starts with the metronome clicking.
     pub metronome: Metronome,
     pub midi_out: MidiOut,
+    /// The servers a project's or an instrument's files may be on without
+    /// asking ([`crate::servers`]).
+    pub trusted_servers: Vec<String>,
 }
 
 impl Default for Settings {
@@ -59,6 +62,7 @@ impl Default for Settings {
             recording: Recording::default(),
             metronome: Metronome::default(),
             midi_out: MidiOut::default(),
+            trusted_servers: Vec::new(),
         }
     }
 }
@@ -86,6 +90,26 @@ pub const ROUND_TRIP: &str = "round_trip";
 const ROUND_TRIP_HELP: &str = "milliseconds from TINVO handing a frame to the output to the input handing it back, as tinvo loopback measures it (tinvo loopback --save sets it); a take recorded onto an audio track is moved that much earlier (0: not measured)";
 /// The longest round trip it holds, in milliseconds.
 pub const MAX_ROUND_TRIP_MS: u32 = 1000;
+
+/// The option holding [`Settings::trusted_servers`]: names, so not one of
+/// [`OPTIONS`].
+pub const TRUSTED_SERVERS: &str = "trusted_servers";
+/// What it says, in the settings file.
+const TRUSTED_SERVERS_HELP: &str = r"Windows: servers whose files a project, a sound or an SFZ instrument may always name, such as nas for \\nas\music\kick.wav, with a space between two; opening a file there signs you in to that server";
+/// The most servers it names.
+pub const MAX_TRUSTED_SERVERS: usize = 64;
+
+/// The servers named in the settings file.
+fn parse_servers(value: &str) -> Result<Vec<String>, String> {
+    let names: Vec<&str> = value.split_whitespace().take(MAX_TRUSTED_SERVERS + 1).collect();
+    if names.len() > MAX_TRUSTED_SERVERS {
+        return Err(format!("{TRUSTED_SERVERS} has more than {MAX_TRUSTED_SERVERS} servers"));
+    }
+    match names.iter().find(|n| !crate::servers::is_name(n)) {
+        Some(bad) => Err(format!("{TRUSTED_SERVERS} takes servers' names alone, such as nas, not '{bad}'")),
+        None => Ok(names.into_iter().map(str::to_string).collect()),
+    }
+}
 
 /// `us` microseconds as milliseconds, with no trailing zeros.
 pub fn round_trip_text(us: u32) -> String {
@@ -247,7 +271,7 @@ pub fn parse(text: &str) -> Result<Settings, String> {
     let mut base: Option<&'static str> = None;
     let mut settings = Settings::default();
     let mut options_set = [false; OPTIONS.len()];
-    let mut round_trip_set = false;
+    let (mut round_trip_set, mut servers_set) = (false, false);
     let mut styles: Vec<(Role, crate::tui::Style)> = Vec::new();
     for (n, line) in text.lines().enumerate() {
         let at = |e: String| format!("line {}: {e}", n + 1);
@@ -278,9 +302,15 @@ pub fn parse(text: &str) -> Result<Settings, String> {
                 }
                 settings.recording.round_trip_us = parse_round_trip(value).map_err(at)?;
             }
+            Section::Options if name == TRUSTED_SERVERS => {
+                if std::mem::replace(&mut servers_set, true) {
+                    return Err(at(format!("{name} is set twice")));
+                }
+                settings.trusted_servers = parse_servers(value).map_err(at)?;
+            }
             Section::Options => {
                 let mut names: Vec<&str> = OPTIONS.iter().map(|o| o.0).collect();
-                names.push(ROUND_TRIP);
+                names.extend([ROUND_TRIP, TRUSTED_SERVERS]);
                 let Some(i) = OPTIONS.iter().position(|o| o.0 == name) else {
                     return Err(at(format!("unknown option '{name}' (there are {})", listing(&names, "and"))));
                 };
@@ -386,6 +416,7 @@ impl Settings {
             out += &format!("# {help} ({}).\n{name} = {}\n", listing(values, "or"), values[self.option(i)]);
         }
         out += &format!("# {ROUND_TRIP_HELP}.\n{ROUND_TRIP} = {}\n", round_trip_text(self.recording.round_trip_us));
+        out += &format!("# {TRUSTED_SERVERS_HELP}.\n{}\n", servers_line(&self.trusted_servers));
         out
     }
 }
@@ -445,6 +476,11 @@ pub fn merge(base: &Settings, ours: &Settings, theirs: &Settings) -> Settings {
     out
 }
 
+/// The line that names the trusted servers.
+fn servers_line(names: &[String]) -> String {
+    format!("{TRUSTED_SERVERS} = {}", names.join(" ")).trim_end().to_string()
+}
+
 /// What a setting's line says, as the file writes it.
 fn keys_value(keys: &Keymap, a: Action) -> String {
     keys.keys(a).iter().map(|&k| keymap::key_name(k)).collect::<Vec<_>>().join(" ")
@@ -479,7 +515,7 @@ pub fn update_text(old: &str, new: &Settings) -> Result<String, String> {
     let mut has_role = vec![false; Role::ALL.len()];
     let mut has_base = false;
     let mut has_option = [false; OPTIONS.len()];
-    let mut has_round_trip = false;
+    let (mut has_round_trip, mut has_servers) = (false, false);
     let mut ends: [Option<usize>; 3] = [None; 3];
     let mut section = Section::None;
     for (i, line) in lines.iter_mut().enumerate() {
@@ -517,6 +553,10 @@ pub fn update_text(old: &str, new: &Settings) -> Result<String, String> {
                     has_round_trip = true;
                     let (a, b) = (was.recording.round_trip_us, new.recording.round_trip_us);
                     (a != b).then(|| round_trip_text(b))
+                }
+                Section::Options if name == TRUSTED_SERVERS => {
+                    has_servers = true;
+                    (was.trusted_servers != new.trusted_servers).then(|| new.trusted_servers.join(" "))
                 }
                 Section::Options => OPTIONS.iter().position(|o| o.0 == name).and_then(|i| {
                     has_option[i] = true;
@@ -559,6 +599,9 @@ pub fn update_text(old: &str, new: &Settings) -> Result<String, String> {
     }
     if !has_round_trip && new.recording.round_trip_us != 0 {
         add[2].push(format!("{ROUND_TRIP} = {}", round_trip_text(new.recording.round_trip_us)));
+    }
+    if !has_servers && !new.trusted_servers.is_empty() {
+        add[2].push(servers_line(&new.trusted_servers));
     }
     // From the last section in the file back, so earlier positions hold.
     let mut order: Vec<usize> = (0..3).collect();
@@ -609,6 +652,37 @@ pub fn update_text(old: &str, new: &Settings) -> Result<String, String> {
 mod tests {
     use super::*;
     use crate::tui::{Color, Key, Style};
+
+    #[test]
+    fn trusted_servers_are_read_kept_and_written() {
+        let old = "[options]\n# ours\ntrusted_servers = nas studio.local\nmouse = on\n";
+        let s = parse(old).unwrap();
+        assert_eq!(s.trusted_servers, ["nas", "studio.local"]);
+        assert_eq!(parse(&s.to_text()).unwrap(), s);
+        assert_eq!(parse(&Settings::default().to_text()).unwrap(), Settings::default());
+        // Another setting saved leaves them, and another session's, alone.
+        let ours = Settings { mouse: false, ..Settings::default() };
+        let merged = merge(&Settings::default(), &ours, &s);
+        assert_eq!(update_text(old, &merged).unwrap(), old.replace("mouse = on", "mouse = off"));
+        // Changed, added and taken away.
+        let with = |names: &[&str]| Settings {
+            trusted_servers: names.iter().map(|n| n.to_string()).collect(),
+            ..Settings::default()
+        };
+        assert_eq!(update_text("", &with(&["nas"])).unwrap(), "[options]\ntrusted_servers = nas\n");
+        assert_eq!(
+            update_text("[options]\ntrusted_servers = nas\n", &with(&[])).unwrap(),
+            "[options]\ntrusted_servers =\n"
+        );
+        for (line, why) in [
+            (r"trusted_servers = \\nas\music", "line 2: trusted_servers takes servers' names alone"),
+            ("trusted_servers = nas\ntrusted_servers = b", "line 3: trusted_servers is set twice"),
+        ] {
+            assert!(parse(&format!("[options]\n{line}\n")).unwrap_err().starts_with(why), "{line}");
+        }
+        let many = "nas ".repeat(MAX_TRUSTED_SERVERS + 1);
+        assert!(parse(&format!("[options]\ntrusted_servers = {many}\n")).unwrap_err().contains("more than 64"));
+    }
 
     #[test]
     fn a_byte_order_mark_before_the_settings_is_not_part_of_them() {
@@ -796,7 +870,7 @@ mod tests {
             ("[options]\nmouse = yes", "line 2: mouse is on or off, not 'yes'"),
             (
                 "[options]\nmice = on",
-                "line 2: unknown option 'mice' (there are mouse, record_mode, record_timing, count_in, metronome, midi_clock, midi_delay and round_trip)",
+                "line 2: unknown option 'mice' (there are mouse, record_mode, record_timing, count_in, metronome, midi_clock, midi_delay, round_trip and trusted_servers)",
             ),
             ("[options]\ncount_in = 3", "line 2: count_in is off, 1 or 2, not '3'"),
             ("[options]\nround_trip = fast", "line 2: round_trip is a number of milliseconds, not 'fast'"),

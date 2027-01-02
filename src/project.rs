@@ -2744,13 +2744,22 @@ impl Project {
         self.tracks.iter().map(|t| t.sample_map(bank)).collect()
     }
 
-    /// Loads a project file; sample paths come back absolute.
+    /// The servers its samples, clips and takes are on that are not allowed
+    /// yet ([`crate::servers`]), each once.
+    pub fn servers_not_allowed(&self) -> Vec<String> {
+        let paths = |t| TrackData::sample_paths(t).chain(TrackData::clip_paths(t)).chain(TrackData::take_paths(t));
+        crate::servers::not_allowed(self.tracks.iter().flat_map(paths))
+    }
+
+    /// Loads a project file the user chose; sample paths come back absolute.
+    /// If it is on a server, so may its samples be.
     pub fn load(path: &Path) -> Result<Self, String> {
         unicode_path(path).map_err(|e| format!("{}: {e}", crate::fsutil::shown(path)))?;
         let text = crate::fsutil::read_text(path, MAX_FILE_BYTES)
             .map_err(|e| format!("{}: {e}", crate::fsutil::shown(path)))?;
         let mut p = Self::from_text(&text).map_err(|e| format!("{}: {e}", crate::fsutil::shown(path)))?;
         let dir = project_dir(path);
+        dir.iter().for_each(|d| crate::servers::allow_named(d));
         let resolve = |s: &str| crate::sample::resolve(s, dir.as_deref()).to_string_lossy().into_owned();
         for t in &mut p.tracks {
             if let Some(s) = &mut t.sample {

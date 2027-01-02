@@ -178,6 +178,52 @@ jobs:
       # bench/instructions.txt for how the budgets are kept.
       - run: ./target/release/tinvo bench --instructions bench/instructions.txt
 
+  memory:
+    name: Memory checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Miri comes with nightly Rust alone. The date is fixed so that a new
+      # nightly cannot fail a change that did nothing wrong.
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup toolchain install nightly-2026-12-31 --profile minimal --component miri,rust-src
+          rustup default stable
+      - name: Install ALSA headers, Valgrind and a JACK server
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y libasound2-dev valgrind jackd2
+      # The queues between the threads, each test under 32 orders of events.
+      - name: Miri on the lock-free queues
+        env:
+          MIRIFLAGS: -Zmiri-many-seeds=0..32
+          RUSTFLAGS: ""
+        run: |
+          cargo +nightly-2026-12-31 miri test --lib -- rt::spsc rt::mailbox
+      # What Miri cannot run: calls into C. Memcheck fails a test program
+      # that reads or writes memory it should not, or acts on unset bytes.
+      - name: Memcheck on the plugin host
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: valgrind --quiet --fair-sched=yes --error-exitcode=99
+        run: |
+          cargo build --example clap_fixture
+          # Left out: it starts a program that is not there, which Valgrind
+          # reports as started (bugs.kde.org/show_bug.cgi?id=481679).
+          cargo test --test clap -- --skip the_cache_is_used_until_a_file_changes
+      - name: Memcheck on ALSA and JACK
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: valgrind --quiet --fair-sched=yes --error-exitcode=99
+          TINVO_REQUIRE_JACK: 1
+        run: |
+          nohup setsid jackd --no-realtime -d dummy -r 48000 -p 1024 > "$RUNNER_TEMP/jackd.log" 2>&1 &
+          sleep 3
+          cat "$RUNNER_TEMP/jackd.log"
+          cargo test --lib audio::
+
   msrv:
     # The Linux job keeps the name the ruleset requires.
     name: Minimum Rust version (1.85)${{ matrix.os != 'ubuntu-latest' && format(', {0}', matrix.os) || '' }}

@@ -12,6 +12,7 @@
 //!   render     offline rendering, sharing the exact real-time code path
 //!   project    document model, edits, persistence
 //!   smf        Standard MIDI File export and import
+//!   servers    which other computers files may be opened on
 //!   sounds     sound files, and the sounds that come with TINVO
 //!   engine     real-time audio graph: transport, tracks, mixer
 //!   instrument synthesizers, sampler and drum voices
@@ -63,6 +64,7 @@ pub mod rework;
 pub mod rt;
 pub mod sample;
 pub mod scale;
+pub mod servers;
 pub mod settings;
 pub mod sfz;
 pub mod slice;

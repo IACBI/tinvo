@@ -20,10 +20,14 @@ pub fn shown(path: &Path) -> String {
 /// Where `path` leads, as a key to compare paths spelled differently: its
 /// canonical form, or for a file not there (yet) its nearest existing
 /// folder's with the rest of it appended, `..` taken back by name (no
-/// link can be among folders not there).
+/// link can be among folders not there). A path on a server not allowed
+/// ([`crate::servers`]) stays as it is: following it would connect there.
 pub fn resolved(path: &Path) -> PathBuf {
     use std::path::Component;
     let mut abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    if crate::servers::refusal(&abs).is_some() {
+        return abs;
+    }
     // A link to a file gone leads where that file was.
     for _ in 0..40 {
         if std::fs::canonicalize(&abs).is_ok() {
@@ -388,6 +392,17 @@ pub(crate) mod tests {
     #[test]
     fn a_path_is_named_on_one_line() {
         assert_eq!(shown(Path::new("a\nb\u{1b}[2J.wav")), "a\\nb\\u{1b}[2J.wav");
+    }
+
+    /// 192.0.2.1 is set aside for examples (RFC 5737). Without the check
+    /// Windows tries to connect there for some 20 seconds.
+    #[test]
+    #[cfg(windows)]
+    fn comparing_a_path_on_a_server_not_allowed_does_not_ask_for_it() {
+        let path = Path::new(r"\\192.0.2.1\music\kick.wav");
+        let start = std::time::Instant::now();
+        assert_eq!(resolved(path), path);
+        assert!(start.elapsed() < std::time::Duration::from_secs(5), "{:?}", start.elapsed());
     }
 
     #[test]

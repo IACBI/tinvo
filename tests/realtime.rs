@@ -66,21 +66,25 @@ impl Counting {
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         self.note();
+        // SAFETY: as the caller promises.
         unsafe { System.alloc(layout) }
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
         self.note();
+        // SAFETY: as the caller promises.
         unsafe { System.alloc_zeroed(layout) }
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
         self.note();
+        // SAFETY: as the caller promises.
         unsafe { System.dealloc(ptr, layout) }
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
         self.note();
+        // SAFETY: as the caller promises.
         unsafe { System.realloc(ptr, layout, new_size) }
     }
 }
@@ -815,8 +819,8 @@ fn plugins_in_the_engine() -> usize {
     let mut host = PluginHost::new();
     let (file, late) = (fixture(), late_fixture());
     let (sine, gain) = (PluginRef::new("org.tinvo.test.sine").unwrap(), PluginRef::new("org.tinvo.test.gain").unwrap());
-    // SAFETY: the test plugin, loaded only through this host.
     let mut make_from = |file: &std::path::Path, id: PluginRef, role| {
+        // SAFETY: the test plugin, loaded only through this host.
         Box::new(unsafe { host.create(file, id.id(), role, Mode::Realtime, SR as f64, 64) }.unwrap())
     };
     let mut edits = vec![Edit::AddTrack(InstrumentKind::Plugin(sine)), Edit::AddTrack(InstrumentKind::Synth)];
