@@ -51,8 +51,9 @@ fn windows_place(path: &str) -> Place {
     let rooted = start.next().is_some_and(slash);
     let Some(first) = parts.next().filter(|_| rooted) else { return Place::Here };
     let double = start.next().is_some_and(slash);
-    // The internal names' own root, which no file's path starts with.
-    if first == "??" {
+    // The internal names' own root, and a server with no name: no file's
+    // path starts so.
+    if first == "??" || (double && start.next().is_some_and(slash)) {
         return Place::Device;
     }
     // `\\?\` and `\\.\` lead there too.
@@ -64,8 +65,9 @@ fn windows_place(path: &str) -> Place {
         };
     }
     // Windows takes `..` back past the drive and past the server here:
-    // `\\.\C:\..\UNC\nas` is on `nas`.
-    if parts.clone().any(dots) {
+    // `\\.\C:\..\UNC\nas` is on `nas`. After `\\?\` it takes nothing back,
+    // but a `/` is part of a name there, not the end of one.
+    if parts.clone().any(dots) || (path.starts_with(r"\\?\") && path.contains('/')) {
         return Place::Device;
     }
     let name = parts.next().unwrap_or_default();
@@ -149,7 +151,6 @@ mod tests {
             "//nas/music/kick.wav",
             r"\/nas\music",
             r"\\nas",
-            r"\\\nas\music",
             r"\\nas.\music",
             r"\\?\UNC\nas\music\kick.wav",
             r"\\?\unc\nas\music",
@@ -192,8 +193,11 @@ mod tests {
             r"\\.\UNC\other\..\nas\music",
             "//?/UNC/other/../nas/music",
             r"\??\C:\kick.wav",
+            r"\\\nas\music",
             r"\??\UNC\nas\music",
             r"\\other\..\nas\music",
+            // The server's name, to Windows: `nas/x.example`.
+            r"\\?\UNC\nas/x.example\music\kick.wav",
             r"\\..\nas\music",
             // The name that connects, before the server's.
             r"\\;LanmanRedirector\nas\music",
@@ -205,14 +209,18 @@ mod tests {
 
     /// Every path of a few pieces, as Windows itself writes it out before
     /// opening it: it leads where its text was taken to, or was not trusted.
+    /// (One that starts with `\\?\` it opens as written.)
     #[test]
     #[cfg(windows)]
     fn windows_makes_no_path_lead_elsewhere_than_its_text_says() {
-        let pieces = ["\\", "/", "?", ".", "..", ".. ", "...", " ", "C:", "UNC", "nas", "b.wav", ";Lanman", "??"];
+        let starts =
+            ["", r"\\", "//", r"\\.\", "//?/", r"\\.\C:\", "//?/C:/", r"\\.\UNC\", "//?/UNC/", r"\\?\", r"\??\"];
+        let pieces =
+            ["\\", "/", "?", ".", "..", ".. ", "...", " ", "C:", "UNC", "nas", ";Lanman", r"\..\", "/UNC/other/"];
         let mut servers = 0;
-        for n in 0..pieces.len().pow(6) {
-            let (mut n, mut path) = (n, String::new());
-            for _ in 0..6 {
+        for n in 0..starts.len() * pieces.len().pow(5) {
+            let (mut n, mut path) = (n / starts.len(), starts[n % starts.len()].to_string());
+            for _ in 0..5 {
                 path.push_str(pieces[n % pieces.len()]);
                 n /= pieces.len();
             }

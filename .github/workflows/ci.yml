@@ -211,7 +211,9 @@ jobs:
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: valgrind --quiet --fair-sched=yes --error-exitcode=99
         run: |
           cargo build --example clap_fixture
-          cargo test --test clap
+          # Left out: it starts a program that is not there, which Valgrind
+          # reports as started (bugs.kde.org/show_bug.cgi?id=481679).
+          cargo test --test clap -- --skip the_cache_is_used_until_a_file_changes
       - name: Memcheck on ALSA and JACK
         env:
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: valgrind --quiet --fair-sched=yes --error-exitcode=99
