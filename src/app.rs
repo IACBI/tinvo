@@ -6920,7 +6920,7 @@ impl App {
             Action::LoadSample => {
                 if matches!(self.project.tracks[self.track].kind, InstrumentKind::Sampler | InstrumentKind::Synth) {
                     let current = self.project.tracks[self.track].sample.clone().unwrap_or_default();
-                    self.mode = Mode::Prompt(PromptKind::LoadSample, current);
+                    self.mode = Mode::Prompt(PromptKind::LoadSample, offered(current));
                 } else {
                     let add = self.k(Action::AddTrack);
                     self.set_status(format!(
@@ -7387,7 +7387,7 @@ impl App {
                     let clips = &self.project.tracks[t].clips;
                     let near = self.cursor_clip(t, &tl).or(clips.len().checked_sub(1));
                     let current = near.map(|k| clips[k].path.clone()).unwrap_or_default();
-                    self.mode = Mode::Prompt(PromptKind::PlaceClip, current);
+                    self.mode = Mode::Prompt(PromptKind::PlaceClip, offered(current));
                 }
             },
             Action::Clear => self.change_clip(None),
@@ -11552,6 +11552,13 @@ fn ask<T, F: Fn(Key) -> Option<T>>(
 /// shown: what is on any more stays out.
 const SERVERS_ASKED: usize = 5;
 
+/// What a prompt for a path starts with: `path`, which the project names,
+/// unless its server is not allowed. Taken as it stands it would count as
+/// one the user typed, and allow the server.
+fn offered(path: String) -> String {
+    if crate::servers::refusal(Path::new(&path)).is_some() { String::new() } else { path }
+}
+
 /// Asks, full screen, whether to connect to the servers a project names.
 /// `None`: quit.
 fn ask_servers(
@@ -11815,10 +11822,16 @@ mod tests {
     fn a_path_typed_allows_its_server_and_one_a_project_names_does_not() {
         let named = r"\\typed-server\music\kick.wav";
         let mut a = app();
+        a.project.tracks[0].kind = InstrumentKind::Sampler;
         a.project.tracks[0].sample = Some(named.to_string());
         assert_eq!(a.project.servers_not_allowed(), ["typed-server"]);
+        // Nor does Enter on the path a prompt would offer.
+        keys(&mut a, &[Key::Esc, Key::Char('o')]);
+        assert_eq!(a.mode, Mode::Prompt(PromptKind::LoadSample, String::new()));
         a.typed_path(r"\\typed-server\other\snare.wav");
         assert!(a.project.servers_not_allowed().is_empty());
+        keys(&mut a, &[Key::Esc, Key::Char('o')]);
+        assert_eq!(a.mode, Mode::Prompt(PromptKind::LoadSample, named.to_string()));
     }
 
     #[test]

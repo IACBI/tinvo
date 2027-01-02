@@ -723,11 +723,12 @@ fn read_settings(file: Option<PathBuf>) -> Result<(Settings, Option<PathBuf>, bo
 
 /// Allows the servers the settings trust, for a command that reads files
 /// other files name. One that does not read settings otherwise goes on
-/// without them if they have a mistake.
+/// without them if they have a mistake, and says so.
 fn trust_servers_of_settings() {
     if cfg!(windows) {
-        if let Ok((s, ..)) = read_settings(None) {
-            s.trusted_servers.iter().for_each(|n| tinvo::servers::allow(n));
+        match read_settings(None) {
+            Ok((s, ..)) => s.trusted_servers.iter().for_each(|n| tinvo::servers::allow(n)),
+            Err(e) => eprintln!("warning: no server is trusted, as the settings have a mistake: {e}"),
         }
     }
 }

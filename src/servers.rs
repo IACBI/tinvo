@@ -22,8 +22,8 @@ enum Place {
     Here,
     /// On the server of this name.
     Server(String),
-    /// To a device by Windows' internal names, by which a server can be
-    /// reached without being named as one.
+    /// By Windows' internal names, or in a form no one types, to where the
+    /// text does not say: a server can be reached without being named.
     Device,
 }
 
@@ -38,14 +38,35 @@ fn place(path: &Path) -> Place {
 /// they do there.
 fn windows_place(path: &str) -> Place {
     let slash = |c: char| c == '\\' || c == '/';
+    // `.`, `..` and what Windows may read as one.
+    let dots = |p: &str| trimmed(p).is_empty();
+    // `\\;LanmanRedirector\nas`: the server comes after the first name.
+    let server = |p: &str| match trimmed(p) {
+        "" => Place::Device,
+        p if p.starts_with(';') || p.contains('?') => Place::Device,
+        p => Place::Server(p.to_string()),
+    };
     let mut parts = path.split(slash).filter(|p| !p.is_empty());
     let mut start = path.chars();
     let rooted = start.next().is_some_and(slash);
     let Some(first) = parts.next().filter(|_| rooted) else { return Place::Here };
     let double = start.next().is_some_and(slash);
-    // `\\?\`, `\\.\` and `\??\` all lead to the internal names.
-    if !(double && matches!(first, "?" | ".")) && first != "??" {
-        return if double { Place::Server(first.to_string()) } else { Place::Here };
+    // The internal names' own root, which no file's path starts with.
+    if first == "??" {
+        return Place::Device;
+    }
+    // `\\?\` and `\\.\` lead there too.
+    if !(double && matches!(first, "?" | ".")) {
+        return match parts.next() {
+            _ if !double => Place::Here,
+            Some(share) if dots(share) => Place::Device,
+            _ => server(first),
+        };
+    }
+    // Windows takes `..` back past the drive and past the server here:
+    // `\\.\C:\..\UNC\nas` is on `nas`.
+    if parts.clone().any(dots) {
+        return Place::Device;
     }
     let name = parts.next().unwrap_or_default();
     let drive = name.len() == 2 && name.ends_with(':') && name.as_bytes()[0].is_ascii_alphabetic();
@@ -54,18 +75,23 @@ fn windows_place(path: &str) -> Place {
         return Place::Here;
     }
     match parts.next() {
-        Some(server) if name.eq_ignore_ascii_case("unc") => Place::Server(server.to_string()),
+        Some(s) if name.eq_ignore_ascii_case("unc") => server(s),
         _ => Place::Device,
     }
 }
 
+/// A name without the dots and spaces at its end, which Windows drops.
+fn trimmed(name: &str) -> &str {
+    name.trim_end_matches(['.', ' '])
+}
+
 fn is_allowed(key: &str) -> bool {
-    ALLOWED.read().unwrap_or_else(PoisonError::into_inner).contains(&key.to_lowercase())
+    ALLOWED.read().unwrap_or_else(PoisonError::into_inner).contains(&trimmed(key).to_lowercase())
 }
 
 /// Allows the server called `name` until the program ends.
 pub fn allow(name: &str) {
-    ALLOWED.write().unwrap_or_else(PoisonError::into_inner).insert(name.to_lowercase());
+    ALLOWED.write().unwrap_or_else(PoisonError::into_inner).insert(trimmed(name).to_lowercase());
 }
 
 /// Allows the server `path` is on, if it is on one: for a path the user
@@ -106,9 +132,9 @@ pub fn not_allowed<'a>(paths: impl IntoIterator<Item = &'a str>) -> Vec<String> 
 /// Whether `name` can be a server's: what stands between `\\` and the next
 /// slash of a path there.
 pub fn is_name(name: &str) -> bool {
-    !name.is_empty()
-        && !matches!(name, "?" | "." | "??")
-        && !name.contains(|c: char| matches!(c, '\\' | '/') || c.is_whitespace() || c.is_control())
+    !name.starts_with(';')
+        && !trimmed(name).is_empty()
+        && !name.contains(|c: char| matches!(c, '\\' | '/' | '?') || c.is_whitespace() || c.is_control())
 }
 
 #[cfg(test)]
@@ -124,11 +150,13 @@ mod tests {
             r"\/nas\music",
             r"\\nas",
             r"\\\nas\music",
+            r"\\nas.\music",
             r"\\?\UNC\nas\music\kick.wav",
             r"\\?\unc\nas\music",
             "//?/UNC/nas/music",
             r"\\.\UNC\nas\music",
-            r"\??\UNC\nas\music",
+            // No way out of the share, this way.
+            r"\\nas\music\..\..\other\kick.wav",
         ] {
             server(p, "nas");
         }
@@ -146,7 +174,6 @@ mod tests {
             r"\\?\C:\kits\kick.wav",
             r"\\.\C:\kits\kick.wav",
             r"\\?\Volume{b75e2c83-0000-0000-0000-602f00000000}\kick.wav",
-            r"\??\C:\kick.wav",
         ] {
             assert_eq!(windows_place(p), Place::Here, "{p}");
         }
@@ -157,9 +184,45 @@ mod tests {
             r"\\?\UNC",
             r"\\?\",
             r"\\?\é",
+            // `..` leads from the drive, or the server named, to another.
+            "//?/C:/../UNC/nas/music/kick.wav",
+            r"\\?\C:\..\UNC\nas\music",
+            r"\\.\C:\..\UNC\nas\music",
+            r"\\.\C:\kits\..\.. \UNC\nas\music",
+            r"\\.\UNC\other\..\nas\music",
+            "//?/UNC/other/../nas/music",
+            r"\??\C:\kick.wav",
+            r"\??\UNC\nas\music",
+            r"\\other\..\nas\music",
+            r"\\..\nas\music",
+            // The name that connects, before the server's.
+            r"\\;LanmanRedirector\nas\music",
+            r"\\?\UNC\;LanmanRedirector\nas\music",
         ] {
             assert_eq!(windows_place(p), Place::Device, "{p}");
         }
+    }
+
+    /// Every path of a few pieces, as Windows itself writes it out before
+    /// opening it: it leads where its text was taken to, or was not trusted.
+    #[test]
+    #[cfg(windows)]
+    fn windows_makes_no_path_lead_elsewhere_than_its_text_says() {
+        let pieces = ["\\", "/", "?", ".", "..", ".. ", "...", " ", "C:", "UNC", "nas", "b.wav", ";Lanman", "??"];
+        let mut servers = 0;
+        for n in 0..pieces.len().pow(6) {
+            let (mut n, mut path) = (n, String::new());
+            for _ in 0..6 {
+                path.push_str(pieces[n % pieces.len()]);
+                n /= pieces.len();
+            }
+            let said = windows_place(&path);
+            servers += usize::from(matches!(said, Place::Server(_)));
+            let Ok(full) = std::path::absolute(&path) else { continue };
+            let full = full.to_str().unwrap();
+            assert!(said == Place::Device || windows_place(full) == said, "{path:?} ({said:?}) is {full:?}");
+        }
+        assert!(servers > 1000, "{servers}");
     }
 
     #[test]
@@ -190,7 +253,7 @@ mod tests {
         for name in ["nas", "nas.local", "192.168.1.5", "nas@SSL@8443"] {
             assert!(is_name(name), "{name}");
         }
-        for name in ["", "?", ".", "??", r"\\nas", "nas/music", "my nas", "nas\u{7}"] {
+        for name in ["", "?", ".", "..", "??", ";LanmanRedirector", r"\\nas", "nas/music", "my nas", "nas\u{7}"] {
             assert!(!is_name(name), "{name:?}");
         }
     }

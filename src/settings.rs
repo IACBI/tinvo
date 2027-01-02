@@ -95,7 +95,7 @@ pub const MAX_ROUND_TRIP_MS: u32 = 1000;
 /// [`OPTIONS`].
 pub const TRUSTED_SERVERS: &str = "trusted_servers";
 /// What it says, in the settings file.
-const TRUSTED_SERVERS_HELP: &str = r"Windows: servers whose files a project or an SFZ instrument may name without TINVO asking, such as nas for \\nas\music\kick.wav, with a space between two; opening a file there signs you in to that server";
+const TRUSTED_SERVERS_HELP: &str = r"Windows: servers whose files a project, a sound or an SFZ instrument may always name, such as nas for \\nas\music\kick.wav, with a space between two; opening a file there signs you in to that server";
 /// The most servers it names.
 pub const MAX_TRUSTED_SERVERS: usize = 64;
 

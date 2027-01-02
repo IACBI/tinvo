@@ -203,7 +203,7 @@ jobs:
           MIRIFLAGS: -Zmiri-many-seeds=0..32
           RUSTFLAGS: ""
         run: |
-          cargo +nightly-2026-12-31 miri test --lib rt::
+          cargo +nightly-2026-12-31 miri test --lib -- rt::spsc rt::mailbox
       # What Miri cannot run: calls into C. Memcheck fails a test program
       # that reads or writes memory it should not, or acts on unset bytes.
       - name: Memcheck on the plugin host

@@ -47,9 +47,9 @@ fn import_writes_only_a_project_file() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// A server no one has: names under `.invalid` lead nowhere.
+/// A share this computer does not have, asked for as another's would be.
 #[cfg(windows)]
-const NOWHERE: &str = r"\\tinvo-test.invalid\music";
+const NOWHERE: &str = r"\\localhost\tinvo-test-no-such-share";
 
 #[test]
 #[cfg(windows)]
@@ -62,7 +62,7 @@ fn a_file_s_word_alone_does_not_connect_to_a_server() {
     let song =
         format!("tinvo 19\ntempo 120\ntrack sampler\nsample {NOWHERE}\\kick.wav\nstep 0 60 100 1 100 1 0 -\nend\n");
     std::fs::write(dir.join("song.tvo"), song).unwrap();
-    let refused = "on the server tinvo-test.invalid, which is not among the trusted_servers of the settings";
+    let refused = "on the server localhost, which is not among the trusted_servers of the settings";
     let out = run(&["render", "song.tvo", "song.wav"]);
     assert!(!out.status.success() && stderr(&out).contains(refused), "{}", stderr(&out));
     assert!(!dir.join("song.wav").exists());
@@ -75,8 +75,19 @@ fn a_file_s_word_alone_does_not_connect_to_a_server() {
     let out = run(&["sfz", "more.sfz"]);
     let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), stderr(&out));
     assert!(said.contains(refused), "{said}");
+    // Nor in a spelling Windows makes the same path of.
+    for prefix in ["//?/C:/../UNC/localhost", r"\\.\C:\..\UNC\localhost", r"\\?\UNC\x\..\localhost"] {
+        let share = "tinvo-test-no-such-share";
+        let song = format!("tinvo 19\ntempo 120\ntrack sampler\nsample {prefix}/{share}/kick.wav\nend\n");
+        std::fs::write(dir.join("odd.tvo"), song).unwrap();
+        let out = run(&["render", "odd.tvo", "song.wav"]);
+        assert!(stderr(&out).contains("a device's path, not a file's"), "{prefix}: {}", stderr(&out));
+        std::fs::write(dir.join("odd.sfz"), format!("#include \"{prefix}/{share}/kit.sfz\"\n")).unwrap();
+        let out = run(&["sfz", "odd.sfz"]);
+        assert!(stderr(&out).contains("a device's path, not a file's"), "{prefix}: {}", stderr(&out));
+    }
     // Trusted, it is asked for, and not found.
-    std::fs::write(settings.join("tinvo.conf"), "[options]\ntrusted_servers = TINVO-test.invalid\n").unwrap();
+    std::fs::write(settings.join("tinvo.conf"), "[options]\ntrusted_servers = LocalHost\n").unwrap();
     let out = run(&["render", "song.tvo", "song.wav"]);
     assert!(!out.status.success() && !stderr(&out).contains(refused), "{}", stderr(&out));
     std::fs::remove_dir_all(&dir).unwrap();

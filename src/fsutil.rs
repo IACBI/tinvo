@@ -394,6 +394,17 @@ pub(crate) mod tests {
         assert_eq!(shown(Path::new("a\nb\u{1b}[2J.wav")), "a\\nb\\u{1b}[2J.wav");
     }
 
+    /// 192.0.2.1 is set aside for examples (RFC 5737). Without the check
+    /// Windows tries to connect there for some 20 seconds.
+    #[test]
+    #[cfg(windows)]
+    fn comparing_a_path_on_a_server_not_allowed_does_not_ask_for_it() {
+        let path = Path::new(r"\\192.0.2.1\music\kick.wav");
+        let start = std::time::Instant::now();
+        assert_eq!(resolved(path), path);
+        assert!(start.elapsed() < std::time::Duration::from_secs(5), "{:?}", start.elapsed());
+    }
+
     #[test]
     fn a_file_with_a_name_as_long_as_names_go_is_written() {
         let dir = std::env::temp_dir().join(format!("tinvo-fsutil-long-{}", std::process::id()));
