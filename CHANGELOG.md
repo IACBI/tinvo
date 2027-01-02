@@ -6,6 +6,10 @@ Author: 𝓐.𝓒.𝓑
 
 ## [Unreleased]
 
+## [0.34.0] - 2027-01-02
+
+On Windows, a project no longer makes your computer connect to another one without asking. Nothing changes on Linux and macOS, and the project format is unchanged (24).
+
 ### Added
 - `trusted_servers` in the settings file: the servers whose files a project, a sound or an SFZ instrument may always name, such as `trusted_servers = nas`.
 
@@ -816,7 +820,8 @@ A review of the 0.13.0 backends against their documentation and sources (alsa-li
 - `.tvo` project files and WAV export.
 - Command-line tools: `render`, `demo`, `probe` and `bench`.
 
-[Unreleased]: https://github.com/IACBI/tinvo/compare/v0.33.1...HEAD
+[Unreleased]: https://github.com/IACBI/tinvo/compare/v0.34.0...HEAD
+[0.34.0]: https://github.com/IACBI/tinvo/compare/v0.33.1...v0.34.0
 [0.33.1]: https://github.com/IACBI/tinvo/compare/v0.33.0...v0.33.1
 [0.33.0]: https://github.com/IACBI/tinvo/compare/v0.32.0...v0.33.0
 [0.32.0]: https://github.com/IACBI/tinvo/compare/v0.31.1...v0.32.0

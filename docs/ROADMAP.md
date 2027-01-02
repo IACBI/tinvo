@@ -524,6 +524,15 @@ Known limits (left as they are):
 - In a terminal with only 16 colours, `default` and `light` look as it rounds them; `terminal` is made for it.
 - A panic in a thread other than the editor's leaves the alternate screen while the editor goes on.
 
+## Network paths and memory checks ✅ (0.34.0)
+
+- On Windows, a file that a project, a sound or an SFZ instrument names on another computer is touched only once its server is allowed (`src/servers.rs`): by the user, by the project being there, or by `trusted_servers`. A test compares what it says of a path with how Windows writes the path out.
+- CI runs the lock-free queues' tests under Miri, and the CLAP, ALSA and JACK tests under Valgrind's memcheck; Clippy wants a reason at every `unsafe` block.
+
+Known limits (left as they are):
+- A link or a drive letter on the user's computer that leads to another one is followed.
+- Tried with this computer's own shares and an address that leads nowhere, not with a real file server.
+
 ## More kinds of music
 
 TINVO is at home with pattern-based electronic music: techno, house, electro, synthwave, lo-fi and boom bap, ambient loops. Phase 9 added triplet and 32nd-note grids, time signatures and tempo changes, and Phase 10 live-played parts: recording, the pedal and wheels, MIDI files and MIDI output. The phases below take it further, toward larger arrangements, plugins, sampled instruments and recorded vocals and instruments. Phases 11 to 17 have shipped. They are ordered so that each builds on the ones before. Like every phase so far, each ends with a usable, tested program and adds no dependency. Sizes are relative.
